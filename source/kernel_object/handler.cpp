@@ -188,7 +188,10 @@ template <> void KERNEL_OBJECT::init() {
   kernel_instance.set_thread_storage((void *)table, table_bytes);
 
   // オブジェクト用 arena: 非特権からも届く必要があるのでヒープ側から取る。
-  constexpr uintptr_t OBJECT_ARENA_BYTES = 128 * 1024;
+#ifndef SHIZUKU_OBJECT_ARENA_BYTES
+#define SHIZUKU_OBJECT_ARENA_BYTES (128 * 1024)
+#endif
+  constexpr uintptr_t OBJECT_ARENA_BYTES = SHIZUKU_OBJECT_ARENA_BYTES;
   auto heap = kernel_instance.memory_manager.kernel_malloc(OBJECT_ARENA_BYTES);
   if (!heap)
     KERNEL::BOARD::panic("no room for the object arena");

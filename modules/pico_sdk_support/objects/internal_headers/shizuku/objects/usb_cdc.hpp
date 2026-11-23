@@ -28,6 +28,17 @@ uint32_t usb_cdc_write_available(uint32_t channel);
 bool usb_cdc_connected(uint32_t channel);
 uint32_t usb_cdc_read_available(uint32_t channel);
 
+// ★スレッドから CDC を書くときはこの 2 本を使う。usb_cdc_write / usb_cdc_flush は
+//   排他なしで、1ms ごとの tud_task (IRQ) と同じ FIFO・エンドポイントを同時に触りうる。
+//   割込み禁止 + tud_task と同じ spinlock の下で 1 回だけ tud_cdc_n_write を呼び、
+//   書けたバイト数を返す (満杯なら 0。捨てず、呼ぶ側がロックの外で待って再試行する)。
+//   flush = true なら同じロックの下で tud_cdc_n_write_flush も呼ぶ。
+//   ロックが取れなかったときも 0 を返す。
+uint32_t usb_cdc_write_locked(uint32_t channel, const char *data,
+                              uint32_t length, bool flush);
+// 同じ排他の下での空き容量。ロックが取れなければ 0。
+uint32_t usb_cdc_write_available_locked(uint32_t channel);
+
 // 診断 1 行を他コア・tud_task と排他して CDC 0 へ書く (溢れたら捨てる)。
 void usb_cdc_diag_write_line(const char *line, uint32_t length);
 

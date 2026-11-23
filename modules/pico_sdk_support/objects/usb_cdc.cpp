@@ -267,6 +267,46 @@ void usb_cdc_diag_write_line(const char *line, uint32_t length) {
   restore_interrupts(state);
 }
 
+// ★スレッドからの書き込み用。診断と同じ排他 (割込み禁止 + g_diag_lock) の下で、
+//   tud_cdc_n_write を 1 回だけ呼ぶ。待たない・溢れた分は書かずに返す。
+//   ロックはコア間の競合でしか埋まらず、tud_task は 1 回で終わるので、
+//   短い有界の回数だけ取りにいく。取れなければ 0 を返して呼ぶ側に再試行させる。
+uint32_t usb_cdc_write_locked(uint32_t channel, const char *data,
+                              uint32_t length, bool flush) {
+  uint32_t written = 0;
+  const uint32_t state = save_and_disable_interrupts();
+  if (g_diag_lock != nullptr) {
+    bool locked = false;
+    for (uint32_t attempt = 0; attempt < 4096 && !locked; ++attempt)
+      locked = spin_try_lock_unsafe(g_diag_lock);
+    if (locked) {
+      if (length > 0)
+        written = tud_cdc_n_write(channel, data, length);
+      if (flush)
+        tud_cdc_n_write_flush(channel);
+      spin_unlock_unsafe(g_diag_lock);
+    }
+  }
+  restore_interrupts(state);
+  return written;
+}
+
+uint32_t usb_cdc_write_available_locked(uint32_t channel) {
+  uint32_t available = 0;
+  const uint32_t state = save_and_disable_interrupts();
+  if (g_diag_lock != nullptr) {
+    bool locked = false;
+    for (uint32_t attempt = 0; attempt < 4096 && !locked; ++attempt)
+      locked = spin_try_lock_unsafe(g_diag_lock);
+    if (locked) {
+      available = tud_cdc_n_write_available(channel);
+      spin_unlock_unsafe(g_diag_lock);
+    }
+  }
+  restore_interrupts(state);
+  return available;
+}
+
 // ★panic からしか呼ばない (board.cpp)。USB を生かすのに要る 3 本の IRQ だけ
 //   残して、他を全部止める:
 //     - USBCTRL_IRQ    ハードウェアが実際のイベントを起こす所
