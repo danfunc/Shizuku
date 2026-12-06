@@ -1384,14 +1384,27 @@ void rp2350_u_cost() {
 #if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_COMPARE)
     auto &mtime_ctrl = *reinterpret_cast<volatile uint32_t *>(0xd00001a4u);
     const uint32_t saved_mtime_ctrl = mtime_ctrl;
+    constexpr uintptr_t mtime_window_begin = 0xd00001a0u;
+    constexpr uintptr_t mtime_window_end = 0xd00001bfu;
     uint32_t saved_sio_rbar, saved_sio_rlar;
     ARCH::region_get(7, saved_sio_rbar, saved_sio_rlar);
-    // Only the 32-byte MTIME block; no GPIO, spinlock or control writes from U.
-    ARCH::region_set(7, 0xd00001a0u, 0xd00001bfu, ARCH::ACCESS_RO_ALL, true, 2);
-    mtime_ctrl = saved_mtime_ctrl | 3u;
+    bool mtime_window_available = (saved_sio_rlar & 1u) == 0;
+    for (uint32_t i = 0; i < 7; ++i) {
+      uint32_t rbar, rlar;
+      ARCH::region_get(i, rbar, rlar);
+      if ((rlar & 1u) && (rbar & ~31u) <= mtime_window_end &&
+          ((rlar & ~31u) | 31u) >= mtime_window_begin)
+        mtime_window_available = false;
+    }
+    BOARD::diag_printf("[IPC-CLOCK] configuring MTIME before opening the MPU window\n");
+    drain_diag_if_supported<BOARD>();
+    // MTIME_CTRL shares the 32-byte MPU granule with MTIME. AP=RO_ALL
+    // blocks even privileged writes, so configure before installing it.
+    if (mtime_window_available)
+      mtime_ctrl = saved_mtime_ctrl | 3u;
     asm volatile("dsb\nisb" ::: "memory");
     const uint32_t ctrl_readback = mtime_ctrl;
-    bool mtime_ok = (ctrl_readback & 3u) == 3u;
+    bool mtime_ok = mtime_window_available && (ctrl_readback & 3u) == 3u;
     for (uint32_t n : {128u, 1024u, 8192u}) {
       const uint32_t m0 = ipc_mtime();
       const uint32_t d0 = cycles_now<ARCH>();
@@ -1405,15 +1418,25 @@ void rp2350_u_cost() {
           (unsigned long)(m1-m0), (unsigned long)(d1-d0), (long)offset, unsigned(PICO_USE_SW_SPIN_LOCKS));
       drain_diag_if_supported<BOARD>();
     }
+    if (mtime_ok) {
+      ARCH::region_set(7, mtime_window_begin, mtime_window_end, ARCH::ACCESS_RO_ALL, true, 2);
+      asm volatile("dsb\nisb" ::: "memory");
+      BOARD::diag_printf("[IPC-CLOCK-U] testing the read-only window\n");
+      drain_diag_if_supported<BOARD>();
+    }
+    const bool mtime_probe_enabled = mtime_ok;
     shared[63] = 0;
     const auto faults_before_mtime = kernel_instance.faults().count;
-    const auto mtime_probe = ARCH::syscall(static_cast<uintptr_t>(object_api::SPAWN), OBJECT_U_COST_P, 1, 92);
-    for (unsigned guard = 0; guard < 200 && shared[63] == 0 &&
-         kernel_instance.faults().count == faults_before_mtime; ++guard)
-      ARCH::syscall(static_cast<uintptr_t>(object_api::YIELD));
-    mtime_ok &= mtime_probe.error == 0 && shared[63] == 0x4d54494du &&
-                (shared[52] & 1u) != 0 && shared[51] != shared[50] &&
-                kernel_instance.faults().count == faults_before_mtime;
+    if (mtime_probe_enabled) {
+      const auto mtime_probe =
+          ARCH::syscall(static_cast<uintptr_t>(object_api::SPAWN), OBJECT_U_COST_P, 1, 92);
+      for (unsigned guard = 0; guard < 200 && shared[63] == 0 &&
+           kernel_instance.faults().count == faults_before_mtime; ++guard)
+        ARCH::syscall(static_cast<uintptr_t>(object_api::YIELD));
+      mtime_ok = mtime_probe.error == 0 && shared[63] == 0x4d54494du &&
+                 (shared[52] & 1u) != 0 && shared[51] != shared[50] &&
+                 kernel_instance.faults().count == faults_before_mtime;
+    }
     BOARD::diag_printf("[IPC-CLOCK-U] ok=%u ctrl=%08lx a=%lu b=%lu faults=%lu\n", unsigned(mtime_ok),
         (unsigned long)shared[52], (unsigned long)shared[50], (unsigned long)shared[51],
         (unsigned long)(kernel_instance.faults().count - faults_before_mtime));
@@ -1622,9 +1645,14 @@ void rp2350_u_cost() {
       set_boot_fpca(default_fpca);
     }
     }
-    ARCH::region_restore(7, saved_sio_rbar, saved_sio_rlar);
-    mtime_ctrl = saved_mtime_ctrl;
-    asm volatile("dsb\nisb" ::: "memory");
+    if (mtime_probe_enabled) {
+      ARCH::region_restore(7, saved_sio_rbar, saved_sio_rlar);
+      asm volatile("dsb\nisb" ::: "memory");
+    }
+    if (mtime_window_available) {
+      mtime_ctrl = saved_mtime_ctrl;
+      asm volatile("dsb\nisb" ::: "memory");
+    }
 #endif
     shizuku_rp2350_u_cost_stage = 0xC050FFu;
   }
