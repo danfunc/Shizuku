@@ -102,6 +102,11 @@ build:esp32c6 --action_env=PATH
 build:esp32c6 --per_file_copt=^source/(kernel|kernel_object|cpu_manager)/,^chips/esp32_c6/trap\.cpp$@-O2
 # C6 のカーネルは既定で部分リンク LTO。比較時は esp32c6 の後に kernel_no_lto を指定する。
 build:esp32c6 --config=kernel_lto
+# C6 の ECALL を速くする build (IPC の実測・本番向け)。ecall_run の ECALL ごとの診断記録を落とす
+# (chips/esp32_c6/trap.cpp の SHIZUKU_C6_ECALL_FAST)。stop capture の精度と引き換えなので
+# 既定にはしない。
+build:esp32c6_fast --config=esp32c6
+build:esp32c6_fast --copt=-DSHIZUKU_C6_ECALL_FAST=1
 # ESP32-C6 U-mode + PMP 無効化オプション (既定は enabled)
 build:c6_umode_off --//configs:c6_umode=disabled
 

@@ -716,8 +716,16 @@ static uintptr_t s_u_ecall_frame_latch = 0;
   arch::record_u_mode_ecall_diag(*frame, shizuku_c6_u_ecall_diag, shizuku_c6_u_mode_diag);
 }
 #endif
+// ★SHIZUKU_C6_ECALL_FAST (--config=esp32c6_fast): ecall_run の ECALL ごとの診断記録
+//   (stack probe の間引き検査・trap_diag・U-mode 診断記録・stop capture 用の active_* /
+//   active_mstatus の更新) を落とし、安全性の検査 (trap 深さ・MPP) と文脈の往復だけを
+//   残す速い入口。診断が要る通常 build では定義しない。代償: FAST build では ECALL の
+//   処理中に止まると、stop capture が 1 つ前の trap の frame を指すことがある。
+//   割込み・例外の入口 (shizuku_rv32_trap_dispatch) と、切替えが起きない API の
+//   ecall_direct は従来どおり (ecall_direct は元々 active_* / trap_diag を書かない)。
 template <class Body>
 SHIZUKU_HOT inline arch::exception_frame_t *ecall_run(arch::exception_frame_t *frame, Body body) {
+#if !defined(SHIZUKU_C6_ECALL_FAST)
   // stack probe は従来どおり 1024 回の trap に 1 回 (ECALL も数える)。
   if (shizuku_c6_stack_diag[0] == kStackDiagMagic &&
       shizuku_c6_stack_diag[1] == kStackDiagVersion &&
@@ -728,28 +736,37 @@ SHIZUKU_HOT inline arch::exception_frame_t *ecall_run(arch::exception_frame_t *f
   active_stop_phase = 0xC6F0u;
   const uint32_t previous_mstatus = active_mstatus;
   active_mstatus = frame->mstatus;
+#endif
   shizuku_c6_trap_depth = shizuku_c6_trap_depth + 1;
+#if !defined(SHIZUKU_C6_ECALL_FAST)
   shizuku_c6_trap_diag[1] = frame->mcause;
   shizuku_c6_trap_diag[2] = frame->mepc - 4;  // diag は ECALL 命令の PC (frame の mepc は次の命令)
   shizuku_c6_trap_diag[3] = frame->mtval;
+#endif
   // ECALL from inside the kernel must never overwrite the current thread.
   if (shizuku_c6_trap_depth != 1) stop(0xE003);
 #if !defined(SHIZUKU_C6_UMODE)
   if ((frame->mstatus & RV32_MSTATUS_MPP) != RV32_MSTATUS_MPP) stop(0xE004);
-#else
+#elif !defined(SHIZUKU_C6_ECALL_FAST)
   record_u_mode_ecall_diag(frame);
 #endif
   auto &kernel = shizuku::kernel_instance;
   auto *context = kernel.current_context();
   const auto *const entered = context;
+#if !defined(SHIZUKU_C6_ECALL_FAST)
   active_context = context;
+#endif
   frame_to_context(*frame, *context);
+#if !defined(SHIZUKU_C6_ECALL_FAST)
   shizuku_c6_trap_diag[4] = shizuku_c6_trap_diag[4] + 1;
+#endif
   body(kernel, context);
   run_pending_switch();
   context = kernel.current_context();
+#if !defined(SHIZUKU_C6_ECALL_FAST)
   active_context = context;
   active_frame = context->sp;
+#endif
   // 呼び先の入口フレーム (RV32_TAG_ENTRY) は s*/gp/tp を caller の値のまま通す出口を使うので、
   // この trap の中で別のスレッドへ切り替わってはならない (切り替わるとそれらは別のスレッドの値)。
   if (frame->mcause == RV32_TAG_ENTRY && context->sp != frame) stop(0xE00B);
@@ -757,11 +774,15 @@ SHIZUKU_HOT inline arch::exception_frame_t *ecall_run(arch::exception_frame_t *f
   if (context != entered) arch::scrub_on_switch(*context);
   context_to_frame(*context);
   auto *result = context->sp;
+#if !defined(SHIZUKU_C6_ECALL_FAST)
   active_mstatus = previous_mstatus;
+#endif
   shizuku_c6_trap_depth = shizuku_c6_trap_depth - 1;
+#if !defined(SHIZUKU_C6_ECALL_FAST)
   active_frame = nullptr;
   active_context = nullptr;
   active_stop_phase = 0u;
+#endif
 #if defined(SHIZUKU_C6_UMODE)
   s_u_ecall_frame_latch = 0;
 #endif
