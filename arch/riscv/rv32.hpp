@@ -235,6 +235,12 @@ public:
   // 書く。ほかのレジスタは 0 にする — 呼び先の値を caller に見せない。呼び先が返ってきたときの
   // trap フレームと重なることがある (返りの SP が caller の SP のすぐ下のとき) ので、呼び出し側は
   // 戻り値などを先に読んでおくこと。ヘッダ自身はフレームの上にあり、重ならない。
+  // ★実機ではフレーム全体を 0 で埋めない (従来は 144 バイトの memset になった)。RV32_TAG_ECALL の
+  //   出口 (rv32_trap.S) が読むのは mepc / mstatus / a0 / a1 だけで、ほかのレジスタは出口側が
+  //   明示的に 0 を入れて mret する。だからここで書くのは出口が読む欄と、context_to_frame が
+  //   上書き前提で読む mstatus (= 0 から組み立てる) だけにする。フレームの残りの欄は誰も
+  //   読まない (入口 asm は ECALL では a0–a7 と CSR だけを書く)。host 試験には asm の出口が
+  //   無く、フレームそのものがレジスタ像なので、従来どおり全体を消してから組み立てる。
   static exception_frame_t *call_resume(context_t &context, const call_header_t *header) {
     auto *frame = reinterpret_cast<exception_frame_t *>(
         reinterpret_cast<uintptr_t>(header) - sizeof(exception_frame_t));
@@ -242,7 +248,14 @@ public:
     const uintptr_t region_base = header->region_base;
     const uintptr_t region_limit = header->region_limit;
     const bool privileged = header->privileged != 0;
+#if defined(__riscv)
+    frame->a0 = 0;
+    frame->a1 = 0;
+    frame->mstatus = 0;
+    frame->mtval = 0;
+#else
     *frame = {};
+#endif
     frame->mepc = pc;
     frame->mcause = RV32_TAG_ECALL; // 戻りの出口: a0/a1 以外を消す
     context.sp = frame;
