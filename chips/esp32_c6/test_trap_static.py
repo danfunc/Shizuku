@@ -305,6 +305,39 @@ assert 'shizuku_rv32_ecall_table = make_ecall_table()' in trap_src
 assert 'ecall_table_consistent(' in trap_src
 ecall_run = trap_src.split('inline arch::exception_frame_t *ecall_run(')[1].split('template <bool (shizuku::KERNEL::*Body)')[0]
 assert 'check_stack_canary(0u)' in ecall_run and 'kStackProbeInterval' in ecall_run
+assert 'SHIZUKU_C6_ECALL_FAST' in ecall_run
+# FAST build (--config=esp32c6_fast) でも stack probe の間引き検査・canary 検査と
+# active_mstatus の退避・更新・復元は残す (FAST ガードの中に入れてはいけない)。
+fast_guarded_lines = []
+fast_kept_lines = []
+pp_stack = []
+for line in ecall_run.splitlines():
+    stripped = line.strip()
+    if stripped.startswith('#if'):
+        pp_stack.append('fast_off' if '!defined(SHIZUKU_C6_ECALL_FAST)' in stripped else 'other')
+    elif stripped.startswith('#elif'):
+        if pp_stack:
+            pp_stack[-1] = 'fast_off' if '!defined(SHIZUKU_C6_ECALL_FAST)' in stripped else 'other'
+    elif stripped.startswith('#else'):
+        if pp_stack and pp_stack[-1] == 'fast_off':
+            pp_stack[-1] = 'other'
+    elif stripped.startswith('#endif'):
+        if pp_stack:
+            pp_stack.pop()
+    else:
+        (fast_guarded_lines if 'fast_off' in pp_stack else fast_kept_lines).append(line)
+fast_guarded = '\n'.join(fast_guarded_lines)
+fast_kept = '\n'.join(fast_kept_lines)
+for kept in ('trap_probe_interval_count', 'check_stack_canary', 'active_mstatus'):
+    assert kept not in fast_guarded, kept
+    assert kept in fast_kept, kept
+assert '++trap_probe_interval_count' in fast_kept
+assert 'check_stack_canary(0u)' in fast_kept
+assert 'active_mstatus = frame->mstatus;' in fast_kept
+assert 'active_mstatus = previous_mstatus;' in fast_kept
+for dropped in ('shizuku_c6_trap_diag', 'active_frame', 'active_context', 'active_stop_phase', 'record_u_mode_ecall_diag'):
+    assert dropped in fast_guarded, dropped
+    assert dropped not in fast_kept, dropped
 # 実行権を渡す API (切替えが起きる) だけが記帳つきの ecall_run を通る (ecall_native)。
 assert trap_src.count('ecall_native<&K::svc_') == 2
 assert '&ecall_native<&K::svc_yield>' in trap_src and '&ecall_native<&K::svc_run_for>' in trap_src
