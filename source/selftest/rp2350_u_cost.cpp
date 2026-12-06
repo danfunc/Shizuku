@@ -21,9 +21,11 @@
 #include "shizuku/ipc_breakdown_probe.hpp"
 
 #if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
-extern "C" void shizuku_ipc_arm(uint32_t bank, uint32_t parent, uint32_t child, uint32_t api);
+extern "C" void shizuku_ipc_arm(uint32_t parent, uint32_t child, uint32_t api);
 extern "C" void shizuku_ipc_disarm();
-extern "C" bool shizuku_ipc_report(uint32_t bank);
+extern "C" bool shizuku_ipc_report(const char *route_name);
+extern "C" void shizuku_ipc_route_begin(uint32_t parent, uint32_t child);
+extern "C" void shizuku_ipc_route_report(const char *tag, const char *window);
 #endif
 
 // --//configs:layout_pad_bytes=N の詰め物。flash のコードと .bss を N バイト動かして、
@@ -125,18 +127,46 @@ SHIZUKU_U_COST_CODE uintptr_t u_cost_parent_worker(uintptr_t cmd, uintptr_t arg1
   const uintptr_t child = data[0];
   const uintptr_t rounds = data[3];
 #if defined(SHIZUKU_RP2350_IPC_COMPARE)
-  // IDs are reserved for the RISC-V descriptor benchmark and unused on ARM.
-  if (cmd == 19) return syscall(1, data[54], data[1], 0).error;
-  if (cmd == 7 || cmd == 8) {
-    const uintptr_t target = cmd == 7 ? data[54] : child;
+  if (cmd == 19) {
+    const auto cr = syscall(1, data[54], data[1], data[57]);
+    if (cr.error) return cr.error;
+    const auto dr = syscall(32, data[54], 0);
+    data[58] = dr.value;
+    return dr.error;
+  }
+  if (cmd == 7 || cmd == 8 || cmd == 9) {
+    const uintptr_t target = cmd == 8 ? data[62] : data[54];
+    const uintptr_t n = data[61] ? data[61] : rounds;
+    uint32_t ctrl_b = 0;
+    asm volatile("mrs %0, control" : "=r"(ctrl_b));
     uintptr_t errors = 0, bad_values = 0;
-    for (uintptr_t i = 0; i < rounds; ++i) {
-      const auto result = syscall(4, target, 0, 41);
-      errors |= result.error;
-      bad_values += result.value != 42;
+    if (cmd == 7) {
+      for (uintptr_t i = 0; i < n; ++i) {
+        const auto result = syscall(4, target, 0, 41);
+        errors |= result.error;
+        bad_values += result.value != 42;
+      }
+    } else if (cmd == 8) {
+      for (uintptr_t i = 0; i < n; ++i) {
+        const auto result = syscall(33, target, 41);
+        errors |= result.error;
+        bad_values += result.value != 42;
+      }
+    } else {
+      for (uintptr_t i = 0; i < n; ++i) {
+        uintptr_t v = 42, e = 0;
+        asm volatile("" : "+r"(v), "+r"(e) : "r"(target) : "memory");
+        errors |= e;
+        bad_values += v != 42;
+      }
     }
-    data[55] = errors; data[56] = bad_values;
-    return rounds;
+    uint32_t ctrl_a = 0;
+    asm volatile("mrs %0, control" : "=r"(ctrl_a));
+    data[55] = errors;
+    data[56] = bad_values;
+    data[59] = ctrl_b;
+    data[60] = ctrl_a;
+    return n;
   }
 #endif
   if (cmd == 1) return syscall(1, child, data[1], 2).error;
@@ -306,8 +336,8 @@ constexpr uintptr_t OBJECT_U_COST_P = object_id::cost_u_parent;
 constexpr uintptr_t OBJECT_U_COST_C = object_id::cost_u_child;
 constexpr uint32_t ROUNDS = 2048;
 #if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_COMPARE)
-static uint32_t ipc_compare_samples[ipc_breakdown::capacity];
-static uint32_t ipc_compare_scratch[ipc_breakdown::capacity];
+static ipc_breakdown::histogram ipc_compare_total;
+static ipc_breakdown::histogram ipc_compare_empty;
 #endif
 
 // 例外の入口別カウンタ (fault 各種と SysTick) の前後差。DWT 窓の外で読むだけで、
@@ -765,17 +795,11 @@ void rp2350_u_cost() {
     shizuku_rp2350_u_cost_stage = 0xC05120u;
     route_measure::begin<ARCH>(5);
     const auto corr_meth_xip_before = xip_cost_start();
-#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
-    shizuku_ipc_arm(0, OBJECT_U_COST_P, OBJECT_U_COST_C, 4);
-#endif
     const uint32_t t_corr_meth_start = cycles_now<ARCH>();
     const auto corr_meth_res = ARCH::syscall(
         static_cast<uintptr_t>(object_api::CALL_METHOD),
         OBJECT_U_COST_P, 0, 13 /* cmd=13 */);
     const uint32_t t_corr_meth_end = cycles_now<ARCH>();
-#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
-    shizuku_ipc_disarm();
-#endif
     const auto corr_meth_xip_after = xip_cost_snapshot();
     route_measure::end<ARCH>(5);
     const uint32_t corr_meth_cycles = t_corr_meth_end - t_corr_meth_start;
@@ -807,17 +831,11 @@ void rp2350_u_cost() {
     shizuku_rp2350_u_cost_stage = 0xC05150u;
     route_measure::begin<ARCH>(7);
     const auto corr_desc_xip_before = xip_cost_start();
-#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
-    shizuku_ipc_arm(1, OBJECT_U_COST_P, OBJECT_U_COST_C, 33);
-#endif
     const uint32_t t_corr_desc_start = cycles_now<ARCH>();
     const auto corr_desc_res = ARCH::syscall(
         static_cast<uintptr_t>(object_api::CALL_METHOD),
         OBJECT_U_COST_P, 0, 16 /* cmd=16 */);
     const uint32_t t_corr_desc_end = cycles_now<ARCH>();
-#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
-    shizuku_ipc_disarm();
-#endif
     const auto corr_desc_xip_after = xip_cost_snapshot();
     route_measure::end<ARCH>(7);
     const uint32_t corr_desc_cycles = t_corr_desc_end - t_corr_desc_start;
@@ -829,12 +847,6 @@ void rp2350_u_cost() {
     route_measure::report<BOARD>(5, "U-U method corrected");
     route_measure::report<BOARD>(6, "U-U desc baseline corrected");
     route_measure::report<BOARD>(7, "U-U desc corrected");
-#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
-    const bool ipc_method_ok = shizuku_ipc_report(0);
-    const bool ipc_descriptor_ok = shizuku_ipc_report(1);
-    record_check("IPC breakdown method: 1024 matched pairs", ipc_method_ok, ipc_method_ok, 1);
-    record_check("IPC breakdown descriptor: 1024 matched pairs", ipc_descriptor_ok, ipc_descriptor_ok, 1);
-#endif
 
     // 18. 親 P に cmd=17 (verify desc check 41->42: 計測区間外) を実行させる
     shizuku_rp2350_u_cost_stage = 0xC05160u;
@@ -1330,61 +1342,178 @@ void rp2350_u_cost() {
 
 #if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_COMPARE)
     // These IDs are used only by the RISC-V benchmark in call_cost.cpp. On
-    // ARM they give the two privilege routes distinct parent relationships.
-    constexpr uintptr_t P_LEAF = object_id::cost_dleaf;
+    // ARM they give the symmetric P/U 4-way matrix distinct parent relationships.
+    constexpr uintptr_t P_LEGACY_LEAF = object_id::cost_owner;
+    constexpr uintptr_t P_CALLER = object_id::cost_driver;
+    constexpr uintptr_t P_P_LEAF = object_id::cost_dleaf;
+    constexpr uintptr_t P_U_LEAF = object_id::cost_dnest;
     constexpr uintptr_t U_P_LEAF = object_id::cost_dinner;
-    shared[54] = U_P_LEAF;
-    const auto create_priv_child = ARCH::syscall(
-        static_cast<uintptr_t>(object_api::CALL_METHOD), OBJECT_U_COST_P, 0, 19);
-    const auto create_priv_leaf = ARCH::syscall(
-        static_cast<uintptr_t>(object_api::CREATE_OBJECT), P_LEAF,
+
+    const auto create_legacy_leaf = ARCH::syscall(
+        static_cast<uintptr_t>(object_api::CREATE_OBJECT), P_LEGACY_LEAF,
         reinterpret_cast<uintptr_t>(&u_cost_child_worker), 0);
-    const bool objects_ok = create_priv_child.error == 0 && create_priv_child.value == 0 &&
-                            create_priv_leaf.error == 0;
-    record_check("IPC compare: privileged targets created", objects_ok, objects_ok, 1);
+    const auto create_p_caller = ARCH::syscall(
+        static_cast<uintptr_t>(object_api::CREATE_OBJECT), P_CALLER,
+        reinterpret_cast<uintptr_t>(&u_cost_parent_worker), 0);
+
+    shared[54] = P_P_LEAF;
+    shared[57] = 0;
+    const auto create_pp_child = ARCH::syscall(
+        static_cast<uintptr_t>(object_api::CALL_METHOD), P_CALLER, 0, 19);
+    const uint32_t desc_pp = shared[58];
+
+    shared[54] = P_U_LEAF;
+    shared[57] = OBJECT_UNPRIVILEGED;
+    const auto create_pu_child = ARCH::syscall(
+        static_cast<uintptr_t>(object_api::CALL_METHOD), P_CALLER, 0, 19);
+    const uint32_t desc_pu = shared[58];
+    if constexpr (requires { ARCH::set_object_bounds(0, 0, 0, 0, 0); }) {
+      ARCH::set_object_bounds(
+          P_U_LEAF,
+          reinterpret_cast<uintptr_t>(u_cost_c_data_pool),
+          reinterpret_cast<uintptr_t>(u_cost_c_data_pool) + sizeof(u_cost_c_data_pool),
+          0, 0);
+    }
+
+    shared[54] = U_P_LEAF;
+    shared[57] = 0;
+    const auto create_up_child = ARCH::syscall(
+        static_cast<uintptr_t>(object_api::CALL_METHOD), OBJECT_U_COST_P, 0, 19);
+    const uint32_t desc_up = shared[58];
+    const uint32_t desc_uu = shared[2];
+
+    const bool objects_ok =
+        create_legacy_leaf.error == 0 && create_p_caller.error == 0 &&
+        create_pp_child.error == 0 && create_pp_child.value == 0 &&
+        create_pu_child.error == 0 && create_pu_child.value == 0 &&
+        create_up_child.error == 0 && create_up_child.value == 0;
+    record_check("IPC compare: symmetric targets and descriptors created", objects_ok, objects_ok, 1);
+
     if (objects_ok) {
-      for (uint32_t i = 0; i < ipc_breakdown::capacity; ++i) {
-        const uint32_t t0 = cycles_now<ARCH>();
-        const uint32_t t1 = cycles_now<ARCH>();
-        ipc_compare_scratch[i] = t1 - t0;
-      }
-      const auto read_cost = ipc_breakdown::summarize(ipc_compare_scratch, ipc_breakdown::capacity, 0);
-      uint32_t bad = 0;
-      for (uint32_t i = 0; i < ipc_breakdown::capacity; ++i) {
-        const uint32_t t0 = cycles_now<ARCH>();
-        const auto result = ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD), P_LEAF, 0, 41);
-        const uint32_t t1 = cycles_now<ARCH>();
-        ipc_compare_samples[i] = t1 - t0;
-        ipc_compare_scratch[i] = t1 - t0;
-        if (result.error != 0 || result.value != 42) ++bad;
-      }
-      const auto p_stats = ipc_breakdown::summarize(ipc_compare_scratch, ipc_breakdown::capacity, read_cost.median);
-      BOARD::diag_printf("[IPC-COMPARE] P-P n=%lu bad=%lu read=%lu/%lu/%lu raw=%lu/%lu/%lu corrected=%lld/%lld/%lld\n",
-          (unsigned long)ipc_breakdown::capacity, (unsigned long)bad,
-          (unsigned long)read_cost.min, (unsigned long)read_cost.median, (unsigned long)read_cost.max,
-          (unsigned long)p_stats.min, (unsigned long)p_stats.median, (unsigned long)p_stats.max,
-          (long long)p_stats.corrected_min, (long long)p_stats.corrected_median, (long long)p_stats.corrected_max);
-      drain_diag_if_supported<BOARD>();
-      record_check("IPC compare P-P: 1024 returns 42", bad == 0, bad, 0);
-      BOARD::diag_printf("[IPC-TOTAL-BEGIN] route=P-P count=%lu\n", (unsigned long)ipc_breakdown::capacity);
-      drain_diag_if_supported<BOARD>();
-      for (uint32_t i = 0; i < ipc_breakdown::capacity; ++i) {
-        BOARD::diag_printf("[IPC-TOTAL] P-P %lu %lu\n", (unsigned long)i, (unsigned long)ipc_compare_samples[i]);
+      auto run_legacy_root_pp = [&](uint32_t want_fpca, const char *label, const char *check_label) {
+        set_boot_fpca(want_fpca);
+        ipc_compare_empty = {};
+        ipc_compare_total = {};
+        for (uint32_t i = 0; i < ipc_breakdown::capacity; ++i) {
+          const uint32_t t0 = cycles_now<ARCH>();
+          const uint32_t t1 = cycles_now<ARCH>();
+          ipc_breakdown::add(ipc_compare_empty, static_cast<int64_t>(t1 - t0));
+        }
+        const auto read_median = ipc_breakdown::median(ipc_compare_empty);
+        for (uint32_t i = 0; i < 32; ++i)
+          (void)ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD), P_LEGACY_LEAF, 0, 41);
+        uint32_t bad = 0;
+        for (uint32_t i = 0; i < ipc_breakdown::capacity; ++i) {
+          const uint32_t t0 = cycles_now<ARCH>();
+          const auto result = ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD), P_LEGACY_LEAF, 0, 41);
+          const uint32_t t1 = cycles_now<ARCH>();
+          ipc_breakdown::add(ipc_compare_total, static_cast<int64_t>(t1 - t0));
+          if (result.error != 0 || result.value != 42) ++bad;
+        }
+        BOARD::diag_printf("[IPC-COMPARE] %s fpca=%lu n=%lu bad=%lu\n",
+            label, (unsigned long)want_fpca, (unsigned long)ipc_compare_total.count, (unsigned long)bad);
         drain_diag_if_supported<BOARD>();
-      }
-      BOARD::diag_printf("[IPC-TOTAL-END] route=P-P count=%lu\n", (unsigned long)ipc_breakdown::capacity);
-      drain_diag_if_supported<BOARD>();
-      for (uint32_t cmd = 7; cmd <= 8; ++cmd) {
-        const uint32_t t0 = cycles_now<ARCH>();
-        const auto result = ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD), OBJECT_U_COST_P, 0, cmd);
-        const uint32_t t1 = cycles_now<ARCH>();
-        const bool ok = result.error == 0 && result.value == ROUNDS && shared[55] == 0 && shared[56] == 0;
-        BOARD::diag_printf("[IPC-COMPARE] %s outer-window=%lu rounds=%lu errors=%lu bad_values=%lu; per-call total unavailable\n",
-            cmd == 7 ? "U-P" : "U-U", (unsigned long)(t1 - t0), (unsigned long)ROUNDS,
-            (unsigned long)shared[55], (unsigned long)shared[56]);
+        ipc_breakdown::report_histogram_simple<BOARD>("ROOT-P-P empty-read", ipc_compare_empty, false, 0);
+        ipc_breakdown::report_histogram_simple<BOARD>(label, ipc_compare_total, read_median.known, read_median.lo);
+        record_check(check_label, bad == 0 && ipc_compare_total.count == ipc_breakdown::capacity, bad, 0);
+      };
+
+      run_legacy_root_pp(default_fpca, "ROOT-P-P default_fpca", "IPC compare ROOT P-P default_fpca returns 42");
+      run_legacy_root_pp(0, "ROOT-P-P fpca=0", "IPC compare ROOT P-P fpca=0 returns 42");
+
+      struct route_spec {
+        const char *tag;
+        uintptr_t caller;
+        uintptr_t callee;
+        uint32_t desc;
+        uint32_t fpca;
+        bool priv_caller;
+        bool use_desc;
+        const char *val_check;
+        const char *probe_check;
+      };
+      const route_spec routes[] = {
+          {"P-P_m4_fp0",  P_CALLER,        P_P_LEAF,        0,       0, true,  false, "IPC compare P-P m4 fpca=0 ok",  "IPC breakdown P-P m4 fpca=0 1024 pairs"},
+          {"P-U_m4_fp0",  P_CALLER,        P_U_LEAF,        0,       0, true,  false, "IPC compare P-U m4 fpca=0 ok",  "IPC breakdown P-U m4 fpca=0 1024 pairs"},
+          {"U-P_m4_fp0",  OBJECT_U_COST_P, U_P_LEAF,        0,       0, false, false, "IPC compare U-P m4 fpca=0 ok",  "IPC breakdown U-P m4 fpca=0 1024 pairs"},
+          {"U-U_m4_fp0",  OBJECT_U_COST_P, OBJECT_U_COST_C, 0,       0, false, false, "IPC compare U-U m4 fpca=0 ok",  "IPC breakdown U-U m4 fpca=0 1024 pairs"},
+          {"P-P_d33_fp0", P_CALLER,        P_P_LEAF,        desc_pp, 0, true,  true,  "IPC compare P-P d33 fpca=0 ok", "IPC breakdown P-P d33 fpca=0 1024 pairs"},
+          {"P-U_d33_fp0", P_CALLER,        P_U_LEAF,        desc_pu, 0, true,  true,  "IPC compare P-U d33 fpca=0 ok", "IPC breakdown P-U d33 fpca=0 1024 pairs"},
+          {"U-P_d33_fp0", OBJECT_U_COST_P, U_P_LEAF,        desc_up, 0, false, true,  "IPC compare U-P d33 fpca=0 ok", "IPC breakdown U-P d33 fpca=0 1024 pairs"},
+          {"U-U_d33_fp0", OBJECT_U_COST_P, OBJECT_U_COST_C, desc_uu, 0, false, true,  "IPC compare U-U d33 fpca=0 ok", "IPC breakdown U-U d33 fpca=0 1024 pairs"},
+          {"P-P_m4_fp1",  P_CALLER,        P_P_LEAF,        0,       1, true,  false, "IPC compare P-P m4 fpca=1 ok",  "IPC breakdown P-P m4 fpca=1 1024 pairs"},
+          {"U-U_m4_fp1",  OBJECT_U_COST_P, OBJECT_U_COST_C, 0,       1, false, false, "IPC compare U-U m4 fpca=1 ok",  "IPC breakdown U-U m4 fpca=1 1024 pairs"},
+      };
+
+      auto ctrl_matches = [](uint32_t c, bool want_priv, uint32_t want_fpca) {
+        return ((c & 1u) == (want_priv ? 0u : 1u)) && (((c >> 2) & 1u) == want_fpca);
+      };
+
+      for (const auto &r : routes) {
+        set_boot_fpca(r.fpca);
+        shared[54] = r.callee;
+        shared[62] = r.desc;
+        shared[61] = 32;
+        (void)ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD), r.caller, 0, r.use_desc ? 8 : 7);
+
+        set_boot_fpca(r.fpca);
+        shared[54] = r.callee;
+        shared[62] = r.desc;
+        shared[61] = ROUNDS;
+#if defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+        shizuku_ipc_route_begin(r.caller, r.callee);
+#endif
+        const uint32_t tb0 = cycles_now<ARCH>();
+        const auto res_base = ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD), r.caller, 0, 9);
+        const uint32_t tb1 = cycles_now<ARCH>();
+#if defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+        shizuku_ipc_route_report(r.tag, "baseline");
+#endif
+        const uint32_t base_cyc = tb1 - tb0;
+        const bool base_ok = res_base.error == 0 && res_base.value == ROUNDS &&
+                             shared[55] == 0 && shared[56] == 0 &&
+                             ctrl_matches(shared[59], r.priv_caller, r.fpca) &&
+                             ctrl_matches(shared[60], r.priv_caller, r.fpca);
+
+        set_boot_fpca(r.fpca);
+        shared[54] = r.callee;
+        shared[62] = r.desc;
+        shared[61] = ROUNDS;
+#if defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+        shizuku_ipc_arm(r.caller, r.callee, r.use_desc ? 33u : 4u);
+        shizuku_ipc_route_begin(r.caller, r.callee);
+#endif
+        const uint32_t tm0 = cycles_now<ARCH>();
+        const auto res_meas = ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD), r.caller, 0, r.use_desc ? 8 : 7);
+        const uint32_t tm1 = cycles_now<ARCH>();
+#if defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+        shizuku_ipc_disarm();
+        shizuku_ipc_route_report(r.tag, "measurement");
+#endif
+        const uint32_t meas_cyc = tm1 - tm0;
+        const bool meas_ok = res_meas.error == 0 && res_meas.value == ROUNDS &&
+                             shared[55] == 0 && shared[56] == 0 &&
+                             ctrl_matches(shared[59], r.priv_caller, r.fpca) &&
+                             ctrl_matches(shared[60], r.priv_caller, r.fpca);
+        const uint32_t outer_net = meas_cyc > base_cyc ? (meas_cyc - base_cyc) / ROUNDS : 0;
+        const uint32_t outer_raw = meas_cyc / ROUNDS;
+        const uint32_t base_mean = base_cyc / ROUNDS;
+        BOARD::diag_printf(
+            "[IPC-COMPARE] route=%s api=%u fpca=%lu priv=%u rounds=%lu base_cyc=%lu meas_cyc=%lu "
+            "outer_net_mean=%lu outer_raw_mean=%lu base_mean=%lu ctrl_b=0x%08lx ctrl_a=0x%08lx ok=%u\n",
+            r.tag, r.use_desc ? 33u : 4u, (unsigned long)r.fpca, r.priv_caller ? 1u : 0u,
+            (unsigned long)ROUNDS, (unsigned long)base_cyc, (unsigned long)meas_cyc,
+            (unsigned long)outer_net, (unsigned long)outer_raw, (unsigned long)base_mean,
+            (unsigned long)shared[59], (unsigned long)shared[60],
+            (unsigned)(base_ok && meas_ok));
         drain_diag_if_supported<BOARD>();
-        record_check(cmd == 7 ? "IPC compare U-P returns 42" : "IPC compare U-U returns 42", ok, ok, 1);
+        record_check(r.val_check, base_ok && meas_ok, base_ok && meas_ok, 1);
+#if defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+        const bool probe_ok = shizuku_ipc_report(r.tag);
+        record_check(r.probe_check, probe_ok, probe_ok, 1);
+#endif
       }
+      set_boot_fpca(default_fpca);
     }
 #endif
     shizuku_rp2350_u_cost_stage = 0xC050FFu;

@@ -45,8 +45,13 @@ shizuku_armv8m_context *shizuku_current_context();
 void shizuku_svc_dispatch(shizuku_armv8m_context *context);
 void shizuku_pendsv_dispatch(shizuku_armv8m_context *context);
 #if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
-void shizuku_ipc_descriptor_probe(uint32_t core, bool end, uint32_t timestamp);
-void shizuku_ipc_mpu_probe(uint32_t core, uint32_t cycles, uint32_t writes, bool dsb);
+void shizuku_ipc_entry_hook(uint32_t core);
+void shizuku_ipc_body_begin(uint32_t core, uint32_t api, uintptr_t context,
+                            uint32_t owner, uint32_t depth);
+void shizuku_ipc_mark(uint32_t core, uint32_t slot);
+void shizuku_ipc_mark_resume(uint32_t core, bool after_sync);
+void shizuku_ipc_mark_resumed(uint32_t core);
+void shizuku_ipc_mpu_count(uint32_t core, uint32_t writes, bool dsb);
 #endif
 }
 
@@ -91,8 +96,11 @@ public:
   };
   using core_num = shizuku::basic_core_num<sio_cpuid_reader>;
 #if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
-  static void ipc_descriptor_probe(core_num core, bool end) {
-    shizuku_ipc_descriptor_probe(core.index(), end, cycle_counter_read());
+  static void ipc_mark(core_num core, uint32_t slot) {
+    shizuku_ipc_mark(core.index(), slot);
+  }
+  static void ipc_mark_resume(core_num core, bool after_sync) {
+    shizuku_ipc_mark_resume(core.index(), after_sync);
   }
 #endif
 
@@ -261,7 +269,21 @@ public:
   // (concepts/arch.hpp が条件付きで要求する)。TRCENA が元栓、DWT_CTRL bit0 が CYCCNT。
   static constexpr uintptr_t DWT_CTRL_ADDRESS = 0xE0001000u;
   static constexpr uintptr_t DWT_CYCCNT_ADDRESS = 0xE0001004u;
+  static constexpr uintptr_t DWT_CPICNT_ADDRESS = 0xE0001008u;
+  static constexpr uintptr_t DWT_EXCCNT_ADDRESS = 0xE000100Cu;
+  static constexpr uintptr_t DWT_SLEEPCNT_ADDRESS = 0xE0001010u;
+  static constexpr uintptr_t DWT_LSUCNT_ADDRESS = 0xE0001014u;
+  static constexpr uintptr_t DWT_FOLDCNT_ADDRESS = 0xE0001018u;
   static constexpr uint32_t DWT_CTRL_CYCCNTENA = 1u << 0;
+  static constexpr uint32_t DWT_CTRL_CPIEVTENA = 1u << 17;
+  static constexpr uint32_t DWT_CTRL_EXCEVTENA = 1u << 18;
+  static constexpr uint32_t DWT_CTRL_SLEEPEVTENA = 1u << 19;
+  static constexpr uint32_t DWT_CTRL_LSUEVTENA = 1u << 20;
+  static constexpr uint32_t DWT_CTRL_FOLDEVTENA = 1u << 21;
+  static constexpr uint32_t DWT_CTRL_PRFEVT_ALL =
+      DWT_CTRL_CPIEVTENA | DWT_CTRL_EXCEVTENA | DWT_CTRL_SLEEPEVTENA |
+      DWT_CTRL_LSUEVTENA | DWT_CTRL_FOLDEVTENA;
+  static constexpr uint32_t DWT_CTRL_NOPRFCNT = 1u << 24;
 
   // 動いていることを確かめてから true を返す。実装されていない / 元栓が閉まって
   // いると 0 のままで、気づかないと「0 サイクルで呼べた」と報告してしまう。
@@ -899,13 +921,10 @@ private:
 
   [[gnu::always_inline]] static inline bool region_program(uint32_t core, uint32_t index,
                                                            uint32_t rbar, uint32_t rlar) {
-#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
-    const uint32_t started = cycle_counter_read();
-#endif
     auto &shadow = s_programmed_region[core][index];
     if (region_matches(shadow, rbar, rlar)) {
 #if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
-      shizuku_ipc_mpu_probe(core, cycle_counter_read() - started, 0, false);
+      shizuku_ipc_mpu_count(core, 0, false);
 #endif
       return false;
     }
@@ -921,7 +940,7 @@ private:
     shadow.rlar = want.rlar;
     s_mpu_dirty[core] = true;
 #if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
-    shizuku_ipc_mpu_probe(core, cycle_counter_read() - started, rlar != 0 ? 3 : 2, false);
+    shizuku_ipc_mpu_count(core, rlar != 0 ? 3 : 2, false);
 #endif
     return true;
   }
@@ -929,12 +948,9 @@ private:
   [[gnu::always_inline]] static inline void mpu_sync(uint32_t core) {
     if (!s_mpu_dirty[core]) return;
     s_mpu_dirty[core] = false;
-#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
-    const uint32_t started = cycle_counter_read();
-#endif
     asm volatile("dsb" ::: "memory");
 #if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
-    shizuku_ipc_mpu_probe(core, cycle_counter_read() - started, 0, true);
+    shizuku_ipc_mpu_count(core, 0, true);
 #endif
   }
 

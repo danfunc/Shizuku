@@ -5,6 +5,20 @@
 using namespace shizuku::cost_probe;
 
 int main() {
+  shizuku::cost_probe::ipc_routes ipc{};
+  ipc.record(10, shizuku::cost_probe::route::direct, 4);
+  assert(ipc.counts[0][0][1] == 0);
+  ipc.begin(10, 11);
+  ipc.record(10, shizuku::cost_probe::route::direct, 4);
+  ipc.record(11, shizuku::cost_probe::route::generic, 2);
+  ipc.record(1, shizuku::cost_probe::route::generic, 33);
+  ipc.record(10, shizuku::cost_probe::route::direct, 99);
+  assert(ipc.counts[0][0][1] == 1 && ipc.counts[1][1][0] == 1 && ipc.counts[2][1][2] == 1);
+  ipc.counts[0][0][1] = UINT32_MAX;
+  ipc.record(10, shizuku::cost_probe::route::direct, 4);
+  assert(ipc.counts[0][0][1] == UINT32_MAX);
+  ipc.begin(20, 21);
+  assert(ipc.counts[0][0][1] == 0 && ipc.parent == 20 && ipc.child == 21);
   static_assert(bucket(0) == 0 && bucket(33) == 33);
   static_assert(bucket(34) == 34 && bucket(35) == unknown_api && bucket(UINT32_MAX) == unknown_api);
   constexpr auto normal = difference(xip_snapshot{100, 200}, xip_snapshot{106, 210});

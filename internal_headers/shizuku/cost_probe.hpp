@@ -27,6 +27,22 @@ inline constexpr unsigned bucket_count = api_count + 1;
 constexpr unsigned bucket(uint32_t api) { return api < api_count ? api : unknown_api; }
 enum class route { direct, generic };
 
+// One benchmark window, distinguished by the identity at SVC entry.
+struct ipc_routes {
+  uint32_t parent = 0, child = 0;
+  uint32_t counts[3][2][3]{}; // parent, child, other; direct, generic; API 2, 4, 33
+  bool armed = false;
+  void begin(uint32_t p, uint32_t c) { *this = {}; parent = p; child = c; armed = true; }
+  void record(uint32_t caller, route r, uint32_t api) {
+    if (!armed) return;
+    const unsigned a = api == 2 ? 0 : api == 4 ? 1 : api == 33 ? 2 : 3;
+    if (a == 3) return;
+    const unsigned who = caller == parent ? 0 : caller == child ? 1 : 2;
+    auto &v = counts[who][r == route::direct ? 0 : 1][a];
+    if (v != UINT32_MAX) ++v;
+  }
+};
+
 struct route_snapshot {
   uint32_t direct[bucket_count]{};
   uint32_t generic[bucket_count]{};

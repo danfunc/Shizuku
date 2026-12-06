@@ -19,6 +19,8 @@
 #include "shizuku/selftest.hpp"
 #include "shizuku/svc_breakdown_probe.hpp"
 #include "shizuku/ipc_breakdown_probe.hpp"
+#include "shizuku/cost_probe.hpp"
+#include "shizuku/hot.hpp"
 
 namespace shizuku::selftest {
 
@@ -28,105 +30,179 @@ static constexpr uint32_t ROUNDS = 128;
 static svc_breakdown_probe_state_t g_probe_states[2] = {};
 
 #if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
-// Separate method/descriptor banks survive the measurement for raw extraction.
+#define SHIZUKU_IPC_HOT SHIZUKU_SVC_RAM __attribute__((optimize("O2")))
+// Single reusable bank: CDC report runs outside timing windows after disarm().
 extern "C" {
-__attribute__((used)) ipc_breakdown::sample shizuku_ipc_raw[2][ipc_breakdown::capacity] = {};
 __attribute__((used)) ipc_breakdown::state shizuku_ipc_state = {};
-__attribute__((used)) ipc_breakdown::state shizuku_ipc_results[2] = {};
-__attribute__((used)) ipc_breakdown::statistics shizuku_ipc_stats[2][6] = {};
-__attribute__((used)) ipc_breakdown::statistics shizuku_ipc_read_cost[2] = {};
-static uint32_t g_ipc_scratch[ipc_breakdown::capacity];
-static uint32_t g_ipc_bank;
-static uint32_t g_ipc_core;
-void shizuku_ipc_arm(uint32_t bank, uint32_t parent, uint32_t child, uint32_t api) {
-  if (bank >= 2) return;
-  g_ipc_bank = bank;
-  g_ipc_core = shizuku::KERNEL::BOARD::core_num();
-  for (uint32_t i = 0; i < ipc_breakdown::capacity; ++i) {
-    const uint32_t start = shizuku::KERNEL::ARCH::cycle_counter_read();
-    asm volatile("" ::: "memory");
-    const uint32_t end = shizuku::KERNEL::ARCH::cycle_counter_read();
-    g_ipc_scratch[i] = end - start;
+__attribute__((used)) ipc_breakdown::interval_metrics shizuku_ipc_metrics[ipc_breakdown::interval_count] = {};
+__attribute__((used)) ipc_breakdown::interval_metrics shizuku_ipc_empty_read = {};
+static uint32_t g_ipc_core = 0;
+static cost_probe::ipc_routes g_ipc_routes{};
+static uint32_t g_route_core = 0;
+
+SHIZUKU_IPC_HOT void shizuku_ipc_route(uint32_t core, uint32_t caller, uint32_t api, bool direct) {
+  if (core == g_route_core)
+    g_ipc_routes.record(caller, direct ? cost_probe::route::direct : cost_probe::route::generic, api);
+}
+void shizuku_ipc_route_begin(uint32_t parent, uint32_t child) {
+  g_route_core = shizuku::KERNEL::BOARD::core_num();
+  g_ipc_routes.begin(parent, child);
+}
+void shizuku_ipc_route_report(const char *tag, const char *window) {
+  g_ipc_routes.armed = false;
+  constexpr uint32_t apis[] = {2, 4, 33};
+  constexpr const char *callers[] = {"parent", "child", "other"};
+  for (unsigned c = 0; c < 3; ++c)
+    for (unsigned a = 0; a < 3; ++a) {
+      const auto d = g_ipc_routes.counts[c][0][a], g = g_ipc_routes.counts[c][1][a];
+      shizuku::KERNEL::BOARD::diag_printf(
+          "[IPC-ROUTE] route=%s window=%s core=%lu caller=%s api=%lu direct=%lu generic=%lu valid=%u\n",
+          tag, window, (unsigned long)g_route_core, callers[c], (unsigned long)apis[a],
+          (unsigned long)d, (unsigned long)g, (unsigned)(d != UINT32_MAX && g != UINT32_MAX));
+      if constexpr (requires { shizuku::KERNEL::BOARD::diag_drain(); }) shizuku::KERNEL::BOARD::diag_drain();
+    }
+}
+static bool g_dwt_prfcnt_supported = false;
+static bool g_dwt_prfcnt_active = false;
+static uint32_t g_dwt_ctrl_before = 0;
+static uint32_t g_dwt_ctrl_after = 0;
+static ipc_breakdown::dwt_delta g_dwt_sanity{};
+
+[[gnu::always_inline]] static inline ipc_breakdown::dwt_sample read_dwt() {
+  using ARCH = shizuku::KERNEL::ARCH;
+  ipc_breakdown::dwt_sample sample;
+  sample.cyc = *reinterpret_cast<volatile uint32_t *>(ARCH::DWT_CYCCNT_ADDRESS);
+  if (g_dwt_prfcnt_active) {
+    sample.cpi = static_cast<uint8_t>(*reinterpret_cast<volatile uint32_t *>(ARCH::DWT_CPICNT_ADDRESS));
+    sample.exc = static_cast<uint8_t>(*reinterpret_cast<volatile uint32_t *>(ARCH::DWT_EXCCNT_ADDRESS));
+    sample.sleep = static_cast<uint8_t>(*reinterpret_cast<volatile uint32_t *>(ARCH::DWT_SLEEPCNT_ADDRESS));
+    sample.lsu = static_cast<uint8_t>(*reinterpret_cast<volatile uint32_t *>(ARCH::DWT_LSUCNT_ADDRESS));
+    sample.fold = static_cast<uint8_t>(*reinterpret_cast<volatile uint32_t *>(ARCH::DWT_FOLDCNT_ADDRESS));
   }
-  shizuku_ipc_read_cost[bank] = ipc_breakdown::summarize(g_ipc_scratch, ipc_breakdown::capacity, 0);
+  return sample;
+}
+
+SHIZUKU_IPC_HOT void shizuku_ipc_entry_hook(uint32_t core) {
+  if (core == g_ipc_core && shizuku_ipc_state.armed)
+    ipc_breakdown::record_entry_stamp(shizuku_ipc_state, read_dwt());
+}
+
+SHIZUKU_IPC_HOT void shizuku_ipc_body_begin(uint32_t core, uint32_t api,
+                                            uintptr_t context, uint32_t owner,
+                                            uint32_t depth) {
+  if (core != g_ipc_core || !shizuku_ipc_state.armed) return;
+  const auto p1a = read_dwt();
+  if (!ipc_breakdown::begin_body(shizuku_ipc_state, api, context, owner, depth, p1a))
+    return;
+  ipc_breakdown::end_body(shizuku_ipc_state, read_dwt());
+}
+
+SHIZUKU_IPC_HOT void shizuku_ipc_mark(uint32_t core, uint32_t slot) {
+  if (core == g_ipc_core && shizuku_ipc_state.armed)
+    ipc_breakdown::mark_slot(shizuku_ipc_state, slot, read_dwt());
+}
+
+SHIZUKU_IPC_HOT void shizuku_ipc_mark_resume(uint32_t core, bool after_sync) {
+  if (core != g_ipc_core || !shizuku_ipc_state.armed) return;
+  const uint32_t ph = shizuku_ipc_state.phase;
+  if (ph == 1) {
+    ipc_breakdown::mark_slot(
+        shizuku_ipc_state,
+        after_sync ? ipc_breakdown::slot_p6 : ipc_breakdown::slot_p5,
+        read_dwt());
+  } else if (ph == 3) {
+    ipc_breakdown::mark_slot(
+        shizuku_ipc_state,
+        after_sync ? ipc_breakdown::slot_r5 : ipc_breakdown::slot_r4,
+        read_dwt());
+  }
+}
+
+SHIZUKU_IPC_HOT void shizuku_ipc_mark_resumed(uint32_t core) {
+  if (core == g_ipc_core && shizuku_ipc_state.armed)
+    ipc_breakdown::mark_resumed(shizuku_ipc_state, read_dwt());
+}
+
+SHIZUKU_IPC_HOT void shizuku_ipc_mpu_count(uint32_t core, uint32_t writes, bool dsb) {
+  if (core == g_ipc_core && shizuku_ipc_state.armed)
+    ipc_breakdown::record_mpu(shizuku_ipc_state, writes, dsb);
+}
+
+static SHIZUKU_IPC_HOT __attribute__((noinline)) void calibrate_empty_read() {
+  shizuku_ipc_empty_read = {};
   shizuku_ipc_state = {};
-  shizuku_ipc_state.samples = shizuku_ipc_raw[bank];
+  shizuku_ipc_state.armed = true;
+  shizuku_ipc_state.phase = 1;
+  for (uint32_t i = 0; i < ipc_breakdown::capacity; ++i) {
+    shizuku_ipc_mark(g_ipc_core, ipc_breakdown::slot_p2);
+    asm volatile("" ::: "memory");
+    shizuku_ipc_mark(g_ipc_core, ipc_breakdown::slot_p3);
+    const auto d = ipc_breakdown::diff_dwt(
+        shizuku_ipc_state.slots[ipc_breakdown::slot_p2],
+        shizuku_ipc_state.slots[ipc_breakdown::slot_p3]);
+    ipc_breakdown::record_interval(shizuku_ipc_empty_read, d);
+  }
+  shizuku_ipc_state = {};
+}
+
+void shizuku_ipc_arm(uint32_t parent, uint32_t child, uint32_t api) {
+  using ARCH = shizuku::KERNEL::ARCH;
+  g_ipc_core = shizuku::KERNEL::BOARD::core_num();
+  ARCH::cycle_counter_enable();
+  auto &ctrl = *reinterpret_cast<volatile uint32_t *>(ARCH::DWT_CTRL_ADDRESS);
+  g_dwt_ctrl_before = ctrl;
+  g_dwt_prfcnt_supported = (g_dwt_ctrl_before & ARCH::DWT_CTRL_NOPRFCNT) == 0;
+  g_dwt_prfcnt_active = false;
+  g_dwt_ctrl_after = g_dwt_ctrl_before;
+  g_dwt_sanity = {};
+  if (g_dwt_prfcnt_supported) {
+    ctrl = g_dwt_ctrl_before | ARCH::DWT_CTRL_CYCCNTENA | ARCH::DWT_CTRL_PRFEVT_ALL;
+    asm volatile("dsb\nisb" ::: "memory");
+    g_dwt_ctrl_after = ctrl;
+    g_dwt_prfcnt_active =
+        (g_dwt_ctrl_after & ARCH::DWT_CTRL_PRFEVT_ALL) == ARCH::DWT_CTRL_PRFEVT_ALL;
+    if (g_dwt_prfcnt_active) {
+      *reinterpret_cast<volatile uint32_t *>(ARCH::DWT_CPICNT_ADDRESS) = 0;
+      *reinterpret_cast<volatile uint32_t *>(ARCH::DWT_EXCCNT_ADDRESS) = 0;
+      *reinterpret_cast<volatile uint32_t *>(ARCH::DWT_SLEEPCNT_ADDRESS) = 0;
+      *reinterpret_cast<volatile uint32_t *>(ARCH::DWT_LSUCNT_ADDRESS) = 0;
+      *reinterpret_cast<volatile uint32_t *>(ARCH::DWT_FOLDCNT_ADDRESS) = 0;
+      asm volatile("dsb\nisb" ::: "memory");
+      volatile uint32_t sink = 1;
+      const auto t0 = read_dwt();
+      for (uint32_t i = 0; i < 32; ++i) sink = sink + i;
+      const auto t1 = read_dwt();
+      g_dwt_sanity = ipc_breakdown::diff_dwt(t0, t1);
+    }
+  }
+  calibrate_empty_read();
+  for (auto &metric : shizuku_ipc_metrics) metric = {};
+  shizuku_ipc_state = {};
+  shizuku_ipc_state.metrics = shizuku_ipc_metrics;
   shizuku_ipc_state.parent = parent;
   shizuku_ipc_state.child = child;
   shizuku_ipc_state.api = api;
   shizuku_ipc_state.armed = true;
 }
+
 void shizuku_ipc_disarm() {
+  using ARCH = shizuku::KERNEL::ARCH;
   shizuku_ipc_state.armed = false;
-  shizuku_ipc_results[g_ipc_bank] = shizuku_ipc_state;
-}
-void shizuku_ipc_descriptor_probe(uint32_t core, bool end, uint32_t timestamp) {
-  if (core == g_ipc_core) ipc_breakdown::descriptor(shizuku_ipc_state, end, timestamp);
-}
-void shizuku_ipc_mpu_probe(uint32_t core, uint32_t cycles, uint32_t writes, bool dsb) {
-  if (core == g_ipc_core) ipc_breakdown::mpu(shizuku_ipc_state, cycles, writes, dsb);
-}
-bool shizuku_ipc_report(uint32_t bank) {
-  if (bank >= 2) return false;
-  const auto &result = shizuku_ipc_results[bank];
-  const uint32_t count = result.count;
-  const char *names[] = {"call handler", "exit handler", "callee+exception gap",
-                         "descriptor validity", "call MPU+DSB sum", "exit MPU+DSB sum"};
-  auto &read = shizuku_ipc_read_cost[bank];
-  shizuku::KERNEL::BOARD::diag_printf(
-      "[IPC-BREAKDOWN] bank=%lu n=%lu rejected=%lu phase=%lu reads min/med/max=%lu/%lu/%lu\n",
-      (unsigned long)bank, (unsigned long)count, (unsigned long)result.rejected,
-      (unsigned long)result.phase, (unsigned long)read.min, (unsigned long)read.median,
-      (unsigned long)read.max);
-  for (uint32_t metric = 0; metric < 6; ++metric) {
-    if (metric == 3 && bank == 0) continue;
-    for (uint32_t i = 0; i < count; ++i) {
-      const auto &r = shizuku_ipc_raw[bank][i];
-      switch (metric) {
-        case 0: g_ipc_scratch[i] = r.call_end - r.call_begin; break;
-        case 1: g_ipc_scratch[i] = r.exit_end - r.exit_begin; break;
-        case 2: g_ipc_scratch[i] = r.exit_begin - r.call_end; break;
-        case 3: g_ipc_scratch[i] = r.descriptor_end - r.descriptor_begin; break;
-        case 4: g_ipc_scratch[i] = r.mpu_cycles[0]; break;
-        default: g_ipc_scratch[i] = r.mpu_cycles[1]; break;
-      }
-    }
-    const uint32_t correction = metric < 4 ? read.median : 0;
-    auto &stat = shizuku_ipc_stats[bank][metric];
-    stat = ipc_breakdown::summarize(g_ipc_scratch, count, correction);
-    shizuku::KERNEL::BOARD::diag_printf(
-        "[IPC-BREAKDOWN] %s raw=%lu/%lu/%lu corrected=%lld/%lld/%lld (min/med/max)\n",
-        names[metric], (unsigned long)stat.min, (unsigned long)stat.median,
-        (unsigned long)stat.max, (long long)stat.corrected_min,
-        (long long)stat.corrected_median, (long long)stat.corrected_max);
-    shizuku::KERNEL::BOARD::diag_drain();
+  if (g_dwt_prfcnt_active) {
+    auto &ctrl = *reinterpret_cast<volatile uint32_t *>(ARCH::DWT_CTRL_ADDRESS);
+    ctrl &= ~ARCH::DWT_CTRL_PRFEVT_ALL;
+    asm volatile("dsb\nisb" ::: "memory");
   }
-  shizuku::KERNEL::BOARD::diag_printf(
-      "[IPC-BREAKDOWN] MPU sums uncorrected; probe and storage overhead remains; interrupts undetected\n");
-  shizuku::KERNEL::BOARD::diag_drain();
-  // Indexed lines and explicit framing allow the receiver to detect loss.
-  // The diagnostic queue drops on overflow; drain every line, but do not claim
-  // delivery without checking the received indices on the host.
-  shizuku::KERNEL::BOARD::diag_printf("[IPC-RAW-BEGIN] bank=%lu count=%lu fields=14\n",
-      (unsigned long)bank, (unsigned long)count);
-  shizuku::KERNEL::BOARD::diag_drain();
-  for (uint32_t i = 0; i < count; ++i) {
-    const auto &r = shizuku_ipc_raw[bank][i];
-    shizuku::KERNEL::BOARD::diag_printf(
-        "[IPC-RAW] %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu\n",
-        (unsigned long)bank, (unsigned long)i, (unsigned long)r.call_begin,
-        (unsigned long)r.call_end, (unsigned long)r.exit_begin, (unsigned long)r.exit_end,
-        (unsigned long)r.descriptor_begin, (unsigned long)r.descriptor_end,
-        (unsigned long)r.mpu_cycles[0], (unsigned long)r.mpu_cycles[1],
-        (unsigned long)r.mpu_writes[0], (unsigned long)r.mpu_writes[1],
-        (unsigned long)r.mpu_skips[0], (unsigned long)r.mpu_skips[1],
-        (unsigned long)r.dsb_count[0], (unsigned long)r.dsb_count[1]);
-    shizuku::KERNEL::BOARD::diag_drain();
-  }
-  shizuku::KERNEL::BOARD::diag_printf("[IPC-RAW-END] bank=%lu count=%lu\n",
-      (unsigned long)bank, (unsigned long)count);
-  shizuku::KERNEL::BOARD::diag_drain();
-  return count == ipc_breakdown::capacity && result.rejected == 0 && result.phase == 0;
+}
+
+bool shizuku_ipc_report(const char *route_name) {
+  ipc_breakdown::report_all<shizuku::KERNEL::BOARD>(
+      route_name, shizuku_ipc_state, shizuku_ipc_metrics,
+      shizuku_ipc_empty_read, g_dwt_ctrl_before, g_dwt_ctrl_after,
+      g_dwt_prfcnt_supported, g_dwt_prfcnt_active, g_dwt_sanity);
+  return shizuku_ipc_state.count == ipc_breakdown::capacity &&
+         shizuku_ipc_state.rejected == 0 &&
+         shizuku_ipc_state.phase == 0;
 }
 }
 #endif
@@ -152,14 +228,6 @@ extern "C" void shizuku_svc_breakdown_probe(uint32_t point, uint32_t exc_return,
                                               uint32_t api_number) {
   const uint32_t core = shizuku::KERNEL::BOARD::core_num();
   if (core >= 2) return;
-#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
-  if (core == g_ipc_core && shizuku_ipc_state.armed && (point == 0 || point == 6)) {
-    auto &thread = shizuku::kernel_instance.current_thread_on(core);
-    ipc_breakdown::observe(shizuku_ipc_state, point, api_number,
-        reinterpret_cast<uintptr_t>(thread.context), thread.identity_object(),
-        thread.call_stack.depth, *reinterpret_cast<volatile uint32_t *>(0xe0001004));
-  }
-#endif
   auto &state = g_probe_states[core];
   if (point == 0 && !state.armed) return;
   if (point != 0 && !state.active) return;

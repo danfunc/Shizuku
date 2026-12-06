@@ -5,6 +5,13 @@
 #include "shizuku/svc_direct.hpp"
 #include "shizuku/cost_probe.hpp"
 extern "C" void shizuku_svc_breakdown_probe(uint32_t, uint32_t, uint32_t);
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+extern "C" void shizuku_ipc_entry_hook(uint32_t core);
+extern "C" void shizuku_ipc_body_begin(uint32_t core, uint32_t api, uintptr_t context,
+                                       uint32_t owner, uint32_t depth);
+extern "C" void shizuku_ipc_mark_resumed(uint32_t core);
+extern "C" void shizuku_ipc_route(uint32_t core, uint32_t caller, uint32_t api, bool direct);
+#endif
 
 namespace shizuku::armv8m_svc_detail {
 
@@ -65,6 +72,9 @@ template <class Thread>
   // CONTROL.nPRIV only matters to Thread mode (the handler stays privileged).
   asm volatile("msr psp, %0\nmsr psplim, %1\nmsr control, %2"
       :: "r"(context->sp), "r"(context->psplim), "r"(next_control) : "memory");
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+  shizuku_ipc_mark_resumed(core.index());
+#endif
   probe(6, exc_return, api);
 }
 
@@ -89,6 +99,9 @@ template <class Thread>
   auto &kernel = kernel_instance;
   auto *context = kernel.current_thread_on(core.index()).context;
   const uint32_t api = reinterpret_cast<ARCH::exception_frame_t *>(psp)->r0;
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+  shizuku_ipc_route(core.index(), kernel.current_thread_on(core.index()).identity_object(), api, false);
+#endif
   if constexpr (route_cost_probe_enabled)
     cost_probe::routes<true>::record(core.index(), cost_probe::route::generic, api);
   probe(0, exc_return, api);
@@ -150,12 +163,23 @@ template <svc_direct_kind Kind>
   uint32_t control;
   asm volatile("mrs %0, control" : "=r"(control));
   const uint32_t api = frame->r0;
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+  const uint32_t ipc_caller = thread.identity_object();
+#endif
   auto *context = thread.context;
   native::status result;
   [[maybe_unused]] bool caller_moved = false;
   {
     profile_span profile;
     probe(0, exc_return, api);
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+    if constexpr (Kind == svc_direct_kind::CALL_METHOD ||
+                  Kind == svc_direct_kind::CALL_DESCRIPTOR ||
+                  Kind == svc_direct_kind::EXIT_METHOD) {
+      shizuku_ipc_body_begin(core.index(), api, reinterpret_cast<uintptr_t>(context),
+                             thread.identity_object(), thread.call_stack.depth);
+    }
+#endif
     context->sp = frame;
     context->exc_return = exc_return;
     context->control = control;
@@ -193,6 +217,9 @@ template <svc_direct_kind Kind>
     }
     probe(2, exc_return, api);
     if (result == native::status::DONE) {
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+      shizuku_ipc_route(core.index(), ipc_caller, api, true);
+#endif
       if constexpr (route_cost_probe_enabled)
         cost_probe::routes<true>::record(core.index(), cost_probe::route::direct, api);
       if constexpr (!moves_caller) {
@@ -287,6 +314,9 @@ extern "C" SHIZUKU_SVC_RAM void shizuku_armv8m_svc_handler() {
   using namespace shizuku;
   using namespace shizuku::armv8m_svc_detail;
   const ARCH::core_num core;
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+  shizuku_ipc_entry_hook(core.index());
+#endif
   const uint32_t exc_return = (uint32_t)(uintptr_t)__builtin_return_address(0);
   uintptr_t psp;
   asm volatile("mrs %0, psp" : "=r"(psp));

@@ -19,6 +19,7 @@
 #include "shizuku/stack_window.hpp"
 #include "shizuku/svc_attributes.hpp"
 #include "shizuku/templates/thread.hpp"
+#include "shizuku/ipc_breakdown_probe.hpp"
 
 // 呼出しの記録の方式は、ARCH の context_t::CALL_IN_PLACE (thread.hpp の call_in_place_of) で決まる。
 //   真 (RP2350 / C6 / C5): 記録を caller の stack 枠に置く (STACK 方式。header_push_of / pop_in_place / enter_in_place)。
@@ -256,6 +257,8 @@ template <class K, class KObj>
       const auto window = resolve_return_region_window(
           kobj, caller_via, K::LEDGER_DISPATCH, caller_object);
       A::set_region_window(context, window.base, window.limit);
+      if constexpr (requires { A::ipc_mark(core, 0u); })
+        A::ipc_mark(core, ipc_breakdown::slot_r2);
       if (!caller_is_dispatch && !A::context_privileged(context)) {
         if constexpr (requires { A::set_unprivileged_resume_metadata(*frame, ret_sp, A::trusted_stack_top(), scrub); }) {
           A::set_unprivileged_resume_metadata(*frame, ret_sp, A::trusted_stack_top(), scrub);
@@ -268,6 +271,8 @@ template <class K, class KObj>
           }
         }
       }
+      if constexpr (requires { A::ipc_mark(core, 0u); })
+        A::ipc_mark(core, ipc_breakdown::slot_r3);
     }
     thread.call_stack.top = prev_address;
     thread.call_stack.depth = depth - 1;
@@ -389,11 +394,15 @@ template <class K, class KObj>
     }
     A::set_priv(context, view.privileged);
     A::set_region_window(context, view.region_base, view.region_limit);
+    if constexpr (requires { A::ipc_mark(core, 0u); })
+      A::ipc_mark(core, ipc_breakdown::slot_p3);
     if constexpr (arch_has_core_num<A>) {
       A::switch_callee_protection(context, frame, view.id, view.privileged, core);
     } else {
       A::switch_callee_protection(context, frame, view.id, view.privileged);
     }
+    if constexpr (requires { A::ipc_mark(core, 0u); })
+      A::ipc_mark(core, ipc_breakdown::slot_p4);
     return kernel_error::OK;
   } else {
     return kernel_error::BAD_REQUEST;
@@ -432,6 +441,8 @@ template <class K, class KObj>
         A::set_result(frame, (uintptr_t)error, 0);
         return false;
       }
+      if constexpr (requires { A::ipc_mark(core, 0u); })
+        A::ipc_mark(core, ipc_breakdown::slot_p2);
       const uintptr_t argument = A::arg(frame, 3);
       const kernel_error entered = enter_in_place<K, KObj>(
           kernel, thread, context, kobj.view_of_row((uint32_t)id, *row), (uintptr_t)entry,
@@ -454,6 +465,8 @@ template <class K, class KObj>
         A::set_result(frame, (uintptr_t)error, 0);
         return false;
       }
+      if constexpr (requires { A::ipc_mark(core, 0u); })
+        A::ipc_mark(core, ipc_breakdown::slot_p2);
       const uintptr_t argument = A::arg(frame, 3);
       const kernel_error entered = enter_in_place<K, KObj>(
           kernel, thread, context, resolved.view, (uintptr_t)entry,
@@ -507,8 +520,6 @@ template <class K, class KObj>
                                                             core_arg_t<typename K::ARCH> core) {
   using A = typename K::ARCH;
   if constexpr (arch_call_in_place<A>()) {
-    if constexpr (requires { A::ipc_descriptor_probe(core, false); })
-      A::ipc_descriptor_probe(core, false);
     typename K::FRAME &frame = *context.sp;
     const uint32_t caller_id = thread.identity_object();
     const uint32_t caller_generation = thread.identity_generation();
@@ -572,8 +583,8 @@ template <class K, class KObj>
       return;
     }
 
-    if constexpr (requires { A::ipc_descriptor_probe(core, true); })
-      A::ipc_descriptor_probe(core, true);
+    if constexpr (requires { A::ipc_mark(core, 0u); })
+      A::ipc_mark(core, ipc_breakdown::slot_p2);
 
     // 5. 読んだ値から入場の形を作る (呼び先の行を引かない)。
     const kernel_error entered = enter_in_place<K, KObj>(

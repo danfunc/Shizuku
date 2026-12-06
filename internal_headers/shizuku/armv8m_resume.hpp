@@ -29,6 +29,9 @@ namespace shizuku {
   // 従来どおり thread の窓 (呼び先なら shrink 済み) を張る — 非特権が絡む遷移は必ず影と比べて張り直す。
   // ★判定は context の特権だけで、前回の再開を覚える状態は持たない (非特権の経路に費用を足さない)。
   //   遷移ごとの Region 2 の扱いは m2m-switch-20261117/report1.md の「4 回目 (W1 の採用)」の表。
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+  ARCH::ipc_mark_resume(core, false);
+#endif
   if (ARCH::context_unprivileged(*context)) {
     ARCH::apply_stack_window(thread.stack_rbar, stack_limit, core);
     ARCH::switch_caller_protection(thread.identity_object(), core);
@@ -37,6 +40,9 @@ namespace shizuku {
   }
   // 入場・復帰で張った窓と、ここまでの貸与窓・stack 窓の書込みを、例外復帰の前に 1 度で待つ。
   ARCH::mpu_sync(core);
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+  ARCH::ipc_mark_resume(core, true);
+#endif
   return context;
 }
 
