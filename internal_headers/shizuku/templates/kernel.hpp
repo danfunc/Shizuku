@@ -212,9 +212,9 @@ public:
   // ---- ecall の直接入口 (arch の例外入口が、a0 の番号の表から呼ぶ) ------------------
   //  svc_dispatch の枝を番号ごとに外へ出したもの。svc_dispatch 自身も同じ関数を呼ぶので、
   //  どちらから入っても結果は同じ。巨大な svc_dispatch を通らずに、番号に対応する処理へ入る。
-  // 呼び出し元が root KernelObject 宛ての native API を撃てる立場か (kobj 本人でも、専用の親ハンドラ
-  // 配下でもなく、親ハンドラが登録済み)。false のときは svc_dispatch へ回す (primitive・objectland の
-  // raw 配送・未登録 panic はそこで従来どおり決まる)。
+  // kobj 本人を除き、親ハンドラ未登録または root 宛てなら native API を処理する。
+  // kobj は primitive ABI を使うため除外する。kobj から native IPC を発行する口は現時点ではない。
+  // false のときは svc_dispatch へ回す (primitive・objectland の raw 配送)。
   // (定義はここ: RV32 の例外入口が 1 API = 1 関数の中へ展開する。)
   bool svc_native_route() const { return svc_native_route_of(current_thread()); }
   // 同じ判定を、呼び出し側がすでに引いた現在スレッドに対して行う (current_thread() を引き直さない)。
@@ -224,12 +224,12 @@ public:
       if (top.kind == (uint8_t)object_kind::KERNEL_OBJECT &&
           top.object == m_object_svc_handler_object)
         return false;
-      return top.handler_entry != 0 && top.handler_object == m_object_svc_handler_object;
+      return top.handler_entry == 0 || top.handler_object == m_object_svc_handler_object;
     }
     if (thread.base_kind == (uint32_t)object_kind::KERNEL_OBJECT &&
         thread.base_object == m_object_svc_handler_object)
       return false;
-    return thread.base_handler_entry != 0 &&
+    return thread.base_handler_entry == 0 ||
            thread.base_handler_object == m_object_svc_handler_object;
   }
   // オブジェクトランドの svc ハンドラ (root KernelObject) が名乗る ID。
