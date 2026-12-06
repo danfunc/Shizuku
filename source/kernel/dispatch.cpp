@@ -500,8 +500,7 @@ SHIZUKU_SVC_RAM kernel_error KERNEL::do_call(KERNEL::THREAD &thread, KERNEL::CON
 // ---------------------------------------------------------------------------
 
 // 呼び出し元が root KernelObject 宛ての native API を撃てる立場か (svc_native_route) は
-//   kernel.hpp に inline で置く: svc_dispatch の「kobj 本人でない」「親ハンドラが登録済み」
-//   「宛先が root」の 3 つの判定をまとめたもの。
+//   kernel.hpp に inline で置く: kobj 本人を除き、未登録または root 宛てを native とする。
 
 // 呼び出し元が登録済み kernel object 本人のとき: 番号は primitive の番号空間 (CALL / RETURN /
 // SWITCH / GRANT)。
@@ -602,7 +601,7 @@ template <> SHIZUKU_HOT SHIZUKU_SVC_RAM void KERNEL::svc_primitive(KERNEL::CONTE
 }
 
 // ---- trap 内で直接処理する native API (O(1)、待たない、ループしない) --------------------
-// 前提: svc_native_route() (root KernelObject 宛て、呼び出し元は kobj 本人でない)。
+// 前提: svc_native_route() (未登録または root 宛て、呼び出し元は kobj 本人でない)。
 // 戻り値 true = 処理した (応答を書いた)、false = kobj へ回す。
 
 template <> SHIZUKU_HOT SHIZUKU_SVC_RAM bool KERNEL::svc_get_current(KERNEL::CONTEXT *context, core_arg_t<ARCH> core) {
@@ -820,8 +819,9 @@ template <> SHIZUKU_HOT SHIZUKU_SVC_RAM bool KERNEL::svc_call_descriptor(KERNEL:
 template <> SHIZUKU_HOT SHIZUKU_SVC_RAM void KERNEL::svc_forward(KERNEL::CONTEXT *context, bool service_gate, core_arg_t<ARCH> core) {
   THREAD &thread = current_thread_for(*this, core);
   FRAME *frame = context->sp;
-  const uintptr_t target_entry = service_gate ? m_object_svc_handler : thread.current_handler_entry();
-  const uint32_t target_object = service_gate ? m_object_svc_handler_object : thread.current_handler_object();
+  const bool root_fallback = service_gate || thread.current_handler_entry() == 0;
+  const uintptr_t target_entry = root_fallback ? m_object_svc_handler : thread.current_handler_entry();
+  const uint32_t target_object = root_fallback ? m_object_svc_handler_object : thread.current_handler_object();
   const bool to_root = (target_object == m_object_svc_handler_object);
 #if defined(SHIZUKU_RP2040) && defined(SHIZUKU_BOOT_STAGE_TRACE) && SHIZUKU_BOOT_STAGE_TRACE > 0
   shizuku_boot_trace_phase(412);
@@ -916,15 +916,10 @@ template <> SHIZUKU_HOT SHIZUKU_SVC_RAM void KERNEL::svc_dispatch(KERNEL::CONTEX
     return;
   }
 
-  // ここへ来るのは非 kernel object (一般 child や専用 handling object など)。
-  // 親ハンドラが未登録なら黙って root へ fallback せず、診断可能な panic とする (指摘2)。
-  if (!service_gate && thread.current_handler_entry() == 0) {
-    BOARD::panic("unregistered parent handler for object syscall");
-  }
-
   // 親ハンドラへの直接ディスパッチ (O(1)、テーブル検索ゼロ、同期例外中の再帰なし)。
   const uint32_t target_object = service_gate ? m_object_svc_handler_object : thread.current_handler_object();
-  const bool to_root = (target_object == m_object_svc_handler_object);
+  const bool to_root = service_gate || thread.current_handler_entry() == 0 ||
+                       target_object == m_object_svc_handler_object;
 
   // 宛先が信頼された root KernelObject かつ mode == svc_mode::handler の同期・有界 native API
   // は trap 内で直接処理し、dispatch frame を積まずに即時復帰する。
