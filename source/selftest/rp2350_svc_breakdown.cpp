@@ -18,6 +18,7 @@
 #include "shizuku/object_ids.hpp"
 #include "shizuku/selftest.hpp"
 #include "shizuku/svc_breakdown_probe.hpp"
+#include "shizuku/ipc_breakdown_probe.hpp"
 
 namespace shizuku::selftest {
 
@@ -25,6 +26,86 @@ static constexpr size_t NUM_POINTS = SVC_BREAKDOWN_POINT_COUNT;
 static constexpr uint32_t ROUNDS = 128;
 
 static svc_breakdown_probe_state_t g_probe_states[2] = {};
+
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+// Separate method/descriptor banks survive the measurement for raw extraction.
+extern "C" {
+__attribute__((used)) ipc_breakdown::sample shizuku_ipc_raw[2][ipc_breakdown::capacity] = {};
+__attribute__((used)) ipc_breakdown::state shizuku_ipc_state = {};
+__attribute__((used)) ipc_breakdown::state shizuku_ipc_results[2] = {};
+__attribute__((used)) ipc_breakdown::statistics shizuku_ipc_stats[2][6] = {};
+__attribute__((used)) ipc_breakdown::statistics shizuku_ipc_read_cost[2] = {};
+static uint32_t g_ipc_scratch[ipc_breakdown::capacity];
+static uint32_t g_ipc_bank;
+static uint32_t g_ipc_core;
+void shizuku_ipc_arm(uint32_t bank, uint32_t parent, uint32_t child, uint32_t api) {
+  if (bank >= 2) return;
+  g_ipc_bank = bank;
+  g_ipc_core = shizuku::KERNEL::BOARD::core_num();
+  for (uint32_t i = 0; i < ipc_breakdown::capacity; ++i) {
+    const uint32_t start = shizuku::KERNEL::ARCH::cycle_counter_read();
+    asm volatile("" ::: "memory");
+    const uint32_t end = shizuku::KERNEL::ARCH::cycle_counter_read();
+    g_ipc_scratch[i] = end - start;
+  }
+  shizuku_ipc_read_cost[bank] = ipc_breakdown::summarize(g_ipc_scratch, ipc_breakdown::capacity, 0);
+  shizuku_ipc_state = {};
+  shizuku_ipc_state.samples = shizuku_ipc_raw[bank];
+  shizuku_ipc_state.parent = parent;
+  shizuku_ipc_state.child = child;
+  shizuku_ipc_state.api = api;
+  shizuku_ipc_state.armed = true;
+}
+void shizuku_ipc_disarm() {
+  shizuku_ipc_state.armed = false;
+  shizuku_ipc_results[g_ipc_bank] = shizuku_ipc_state;
+}
+void shizuku_ipc_descriptor_probe(uint32_t core, bool end, uint32_t timestamp) {
+  if (core == g_ipc_core) ipc_breakdown::descriptor(shizuku_ipc_state, end, timestamp);
+}
+void shizuku_ipc_mpu_probe(uint32_t core, uint32_t cycles, uint32_t writes, bool dsb) {
+  if (core == g_ipc_core) ipc_breakdown::mpu(shizuku_ipc_state, cycles, writes, dsb);
+}
+bool shizuku_ipc_report(uint32_t bank) {
+  if (bank >= 2) return false;
+  const auto &result = shizuku_ipc_results[bank];
+  const uint32_t count = result.count;
+  const char *names[] = {"call handler", "exit handler", "callee+exception gap",
+                         "descriptor validity", "call MPU+DSB sum", "exit MPU+DSB sum"};
+  auto &read = shizuku_ipc_read_cost[bank];
+  shizuku::KERNEL::BOARD::diag_printf(
+      "[IPC-BREAKDOWN] bank=%lu n=%lu rejected=%lu phase=%lu reads min/med/max=%lu/%lu/%lu\n",
+      (unsigned long)bank, (unsigned long)count, (unsigned long)result.rejected,
+      (unsigned long)result.phase, (unsigned long)read.min, (unsigned long)read.median,
+      (unsigned long)read.max);
+  for (uint32_t metric = 0; metric < 6; ++metric) {
+    if (metric == 3 && bank == 0) continue;
+    for (uint32_t i = 0; i < count; ++i) {
+      const auto &r = shizuku_ipc_raw[bank][i];
+      switch (metric) {
+        case 0: g_ipc_scratch[i] = r.call_end - r.call_begin; break;
+        case 1: g_ipc_scratch[i] = r.exit_end - r.exit_begin; break;
+        case 2: g_ipc_scratch[i] = r.exit_begin - r.call_end; break;
+        case 3: g_ipc_scratch[i] = r.descriptor_end - r.descriptor_begin; break;
+        case 4: g_ipc_scratch[i] = r.mpu_cycles[0]; break;
+        default: g_ipc_scratch[i] = r.mpu_cycles[1]; break;
+      }
+    }
+    const uint32_t correction = metric < 4 ? read.median : 0;
+    auto &stat = shizuku_ipc_stats[bank][metric];
+    stat = ipc_breakdown::summarize(g_ipc_scratch, count, correction);
+    shizuku::KERNEL::BOARD::diag_printf(
+        "[IPC-BREAKDOWN] %s raw=%lu/%lu/%lu corrected=%lu/%lu/%lu (min/med/max)\n",
+        names[metric], (unsigned long)stat.min, (unsigned long)stat.median,
+        (unsigned long)stat.max, (unsigned long)stat.corrected_min,
+        (unsigned long)stat.corrected_median, (unsigned long)stat.corrected_max);
+  }
+  shizuku::KERNEL::BOARD::diag_printf(
+      "[IPC-BREAKDOWN] MPU sums uncorrected; probe and storage overhead remains; interrupts undetected\n");
+  return count == ipc_breakdown::capacity && result.rejected == 0 && result.phase == 0;
+}
+}
+#endif
 
 template <typename ARCH>
 static uint32_t read_current_psp() {
@@ -47,6 +128,14 @@ extern "C" void shizuku_svc_breakdown_probe(uint32_t point, uint32_t exc_return,
                                               uint32_t api_number) {
   const uint32_t core = shizuku::KERNEL::BOARD::core_num();
   if (core >= 2) return;
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+  if (core == g_ipc_core && shizuku_ipc_state.armed && (point == 0 || point == 6)) {
+    auto &thread = shizuku::kernel_instance.current_thread_on(core);
+    ipc_breakdown::observe(shizuku_ipc_state, point, api_number,
+        reinterpret_cast<uintptr_t>(thread.context), thread.identity_object(),
+        thread.call_stack.depth, *reinterpret_cast<volatile uint32_t *>(0xe0001004));
+  }
+#endif
   auto &state = g_probe_states[core];
   if (point == 0 && !state.armed) return;
   if (point != 0 && !state.active) return;

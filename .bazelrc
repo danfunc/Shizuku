@@ -51,6 +51,8 @@ build --cxxopt=-std=c++23
 build --copt=-DSHIZUKU_RP2350_SVC_BREAKDOWN=0
 build:svc_breakdown --copt=-USHIZUKU_RP2350_SVC_BREAKDOWN
 build:svc_breakdown --copt=-DSHIZUKU_RP2350_SVC_BREAKDOWN=1
+build:ipc_breakdown --config=svc_breakdown
+build:ipc_breakdown --copt=-DSHIZUKU_RP2350_IPC_BREAKDOWN=1
 build:svc_in_ram --copt=-DSHIZUKU_SVC_IN_RAM=1
 
 # 計測時だけ全経路を SRAM / IRAM に置く。通常の配置・起動動作の既定は off。

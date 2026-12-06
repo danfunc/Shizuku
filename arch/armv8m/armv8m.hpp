@@ -44,6 +44,10 @@ struct shizuku_armv8m_context;
 shizuku_armv8m_context *shizuku_current_context();
 void shizuku_svc_dispatch(shizuku_armv8m_context *context);
 void shizuku_pendsv_dispatch(shizuku_armv8m_context *context);
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+void shizuku_ipc_descriptor_probe(uint32_t core, bool end, uint32_t timestamp);
+void shizuku_ipc_mpu_probe(uint32_t core, uint32_t cycles, uint32_t writes, bool dsb);
+#endif
 }
 
 namespace shizuku {
@@ -79,7 +83,6 @@ public:
   static constexpr bool IS_ARMV8M = true;
   static constexpr bool CALL_IN_PLACE = true;
   static constexpr bool SVC_BREAKDOWN_ENABLED = SHIZUKU_RP2350_SVC_BREAKDOWN != 0;
-
   // SIO CPUID レジスタ (0xD0000000) からコア番号を取得するリーダーポリシー
   struct sio_cpuid_reader {
     static uint32_t read() noexcept {
@@ -87,6 +90,11 @@ public:
     }
   };
   using core_num = shizuku::basic_core_num<sio_cpuid_reader>;
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+  static void ipc_descriptor_probe(core_num core, bool end) {
+    shizuku_ipc_descriptor_probe(core.index(), end, cycle_counter_read());
+  }
+#endif
 
   // armv8m_ctx.S の .equ (CTX_*) と一致させること。下の static_assert が両縛りする。
   struct context_t {
@@ -891,8 +899,16 @@ private:
 
   [[gnu::always_inline]] static inline bool region_program(uint32_t core, uint32_t index,
                                                            uint32_t rbar, uint32_t rlar) {
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+    const uint32_t started = cycle_counter_read();
+#endif
     auto &shadow = s_programmed_region[core][index];
-    if (region_matches(shadow, rbar, rlar)) return false;
+    if (region_matches(shadow, rbar, rlar)) {
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+      shizuku_ipc_mpu_probe(core, cycle_counter_read() - started, 0, false);
+#endif
+      return false;
+    }
     ppb::mpu->rnr = index;
     if (rlar != 0) {
       ppb::mpu->rbar = rbar;
@@ -904,13 +920,22 @@ private:
     shadow.rbar = want.rbar;
     shadow.rlar = want.rlar;
     s_mpu_dirty[core] = true;
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+    shizuku_ipc_mpu_probe(core, cycle_counter_read() - started, rlar != 0 ? 3 : 2, false);
+#endif
     return true;
   }
 
   [[gnu::always_inline]] static inline void mpu_sync(uint32_t core) {
     if (!s_mpu_dirty[core]) return;
     s_mpu_dirty[core] = false;
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+    const uint32_t started = cycle_counter_read();
+#endif
     asm volatile("dsb" ::: "memory");
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+    shizuku_ipc_mpu_probe(core, cycle_counter_read() - started, 0, true);
+#endif
   }
 
   [[gnu::always_inline]] static inline bool apply_grant_window(uintptr_t base, uintptr_t end,

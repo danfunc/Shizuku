@@ -2,6 +2,12 @@ load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 
 package(default_visibility = ["//visibility:public"])
 
+cc_test(
+    name = "ipc_breakdown_probe_test",
+    srcs = ["ipc_breakdown_probe_test.cpp"],
+    deps = ["//:internal_headers"],
+)
+
 cc_library(
     name = "core_num_test_access",
     hdrs = ["core_num_test_access.hpp"],

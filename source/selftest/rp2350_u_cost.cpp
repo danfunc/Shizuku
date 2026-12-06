@@ -19,6 +19,12 @@
 #include "shizuku/xip_cost.hpp"
 #include "shizuku/armv8m_abi.hpp"
 
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+extern "C" void shizuku_ipc_arm(uint32_t bank, uint32_t parent, uint32_t child, uint32_t api);
+extern "C" void shizuku_ipc_disarm();
+extern "C" bool shizuku_ipc_report(uint32_t bank);
+#endif
+
 // --//configs:layout_pad_bytes=N の詰め物。flash のコードと .bss を N バイト動かして、
 // 計測値が配置に依らないことを確かめる (0 なら何も足さない)。pad は pool より前に並べる。
 __attribute__((used, no_reorder, section(".text.u_cost_layout_pad")))
@@ -739,11 +745,17 @@ void rp2350_u_cost() {
     shizuku_rp2350_u_cost_stage = 0xC05120u;
     route_measure::begin<ARCH>(5);
     const auto corr_meth_xip_before = xip_cost_start();
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+    shizuku_ipc_arm(0, OBJECT_U_COST_P, OBJECT_U_COST_C, 4);
+#endif
     const uint32_t t_corr_meth_start = cycles_now<ARCH>();
     const auto corr_meth_res = ARCH::syscall(
         static_cast<uintptr_t>(object_api::CALL_METHOD),
         OBJECT_U_COST_P, 0, 13 /* cmd=13 */);
     const uint32_t t_corr_meth_end = cycles_now<ARCH>();
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+    shizuku_ipc_disarm();
+#endif
     const auto corr_meth_xip_after = xip_cost_snapshot();
     route_measure::end<ARCH>(5);
     const uint32_t corr_meth_cycles = t_corr_meth_end - t_corr_meth_start;
@@ -775,11 +787,17 @@ void rp2350_u_cost() {
     shizuku_rp2350_u_cost_stage = 0xC05150u;
     route_measure::begin<ARCH>(7);
     const auto corr_desc_xip_before = xip_cost_start();
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+    shizuku_ipc_arm(1, OBJECT_U_COST_P, OBJECT_U_COST_C, 33);
+#endif
     const uint32_t t_corr_desc_start = cycles_now<ARCH>();
     const auto corr_desc_res = ARCH::syscall(
         static_cast<uintptr_t>(object_api::CALL_METHOD),
         OBJECT_U_COST_P, 0, 16 /* cmd=16 */);
     const uint32_t t_corr_desc_end = cycles_now<ARCH>();
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+    shizuku_ipc_disarm();
+#endif
     const auto corr_desc_xip_after = xip_cost_snapshot();
     route_measure::end<ARCH>(7);
     const uint32_t corr_desc_cycles = t_corr_desc_end - t_corr_desc_start;
@@ -791,6 +809,12 @@ void rp2350_u_cost() {
     route_measure::report<BOARD>(5, "U-U method corrected");
     route_measure::report<BOARD>(6, "U-U desc baseline corrected");
     route_measure::report<BOARD>(7, "U-U desc corrected");
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+    const bool ipc_method_ok = shizuku_ipc_report(0);
+    const bool ipc_descriptor_ok = shizuku_ipc_report(1);
+    record_check("IPC breakdown method: 1024 matched pairs", ipc_method_ok, ipc_method_ok, 1);
+    record_check("IPC breakdown descriptor: 1024 matched pairs", ipc_descriptor_ok, ipc_descriptor_ok, 1);
+#endif
 
     // 18. 親 P に cmd=17 (verify desc check 41->42: 計測区間外) を実行させる
     shizuku_rp2350_u_cost_stage = 0xC05160u;

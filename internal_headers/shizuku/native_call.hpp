@@ -507,6 +507,8 @@ template <class K, class KObj>
                                                             core_arg_t<typename K::ARCH> core) {
   using A = typename K::ARCH;
   if constexpr (arch_call_in_place<A>()) {
+    if constexpr (requires { A::ipc_descriptor_probe(core, false); })
+      A::ipc_descriptor_probe(core, false);
     typename K::FRAME &frame = *context.sp;
     const uint32_t caller_id = thread.identity_object();
     const uint32_t caller_generation = thread.identity_generation();
@@ -569,6 +571,9 @@ template <class K, class KObj>
       A::set_result(frame, (uintptr_t)object_error::STALE_DESCRIPTOR, 0);
       return;
     }
+
+    if constexpr (requires { A::ipc_descriptor_probe(core, true); })
+      A::ipc_descriptor_probe(core, true);
 
     // 5. 読んだ値から入場の形を作る (呼び先の行を引かない)。
     const kernel_error entered = enter_in_place<K, KObj>(
