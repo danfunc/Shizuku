@@ -717,26 +717,29 @@ static uintptr_t s_u_ecall_frame_latch = 0;
 }
 #endif
 // ★SHIZUKU_C6_ECALL_FAST (--config=esp32c6_fast): ecall_run の ECALL ごとの診断記録
-//   (stack probe の間引き検査・trap_diag・U-mode 診断記録・stop capture 用の active_* /
-//   active_mstatus の更新) を落とし、安全性の検査 (trap 深さ・MPP) と文脈の往復だけを
-//   残す速い入口。診断が要る通常 build では定義しない。代償: FAST build では ECALL の
-//   処理中に止まると、stop capture が 1 つ前の trap の frame を指すことがある。
+//   (trap_diag[1..4]・U-mode 診断記録・stop capture 用の active_frame / active_context /
+//   active_stop_phase の更新) を落とし、安全性の検査 (stack probe の間引き検査・
+//   trap 深さ・MPP・active_mstatus の退避/更新/復元) と文脈の往復だけを残す速い入口。
+//   診断が要る通常 build では定義しない。代償: dispatch 出口で active_frame /
+//   active_context は nullptr に戻るため、FAST build では ECALL の処理中に止まると
+//   stop capture は多くが current_context() からの推定になる (active_stop_phase も
+//   0 のままになる)。
 //   割込み・例外の入口 (shizuku_rv32_trap_dispatch) と、切替えが起きない API の
 //   ecall_direct は従来どおり (ecall_direct は元々 active_* / trap_diag を書かない)。
 template <class Body>
 SHIZUKU_HOT inline arch::exception_frame_t *ecall_run(arch::exception_frame_t *frame, Body body) {
-#if !defined(SHIZUKU_C6_ECALL_FAST)
   // stack probe は従来どおり 1024 回の trap に 1 回 (ECALL も数える)。
   if (shizuku_c6_stack_diag[0] == kStackDiagMagic &&
       shizuku_c6_stack_diag[1] == kStackDiagVersion &&
       (++trap_probe_interval_count & (kStackProbeInterval - 1u)) == 0u)
     check_stack_canary(0u);
+#if !defined(SHIZUKU_C6_ECALL_FAST)
   active_frame = frame;
   active_context = nullptr;
   active_stop_phase = 0xC6F0u;
+#endif
   const uint32_t previous_mstatus = active_mstatus;
   active_mstatus = frame->mstatus;
-#endif
   shizuku_c6_trap_depth = shizuku_c6_trap_depth + 1;
 #if !defined(SHIZUKU_C6_ECALL_FAST)
   shizuku_c6_trap_diag[1] = frame->mcause;
@@ -774,9 +777,7 @@ SHIZUKU_HOT inline arch::exception_frame_t *ecall_run(arch::exception_frame_t *f
   if (context != entered) arch::scrub_on_switch(*context);
   context_to_frame(*context);
   auto *result = context->sp;
-#if !defined(SHIZUKU_C6_ECALL_FAST)
   active_mstatus = previous_mstatus;
-#endif
   shizuku_c6_trap_depth = shizuku_c6_trap_depth - 1;
 #if !defined(SHIZUKU_C6_ECALL_FAST)
   active_frame = nullptr;
