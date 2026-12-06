@@ -95,13 +95,37 @@ bool shizuku_ipc_report(uint32_t bank) {
     auto &stat = shizuku_ipc_stats[bank][metric];
     stat = ipc_breakdown::summarize(g_ipc_scratch, count, correction);
     shizuku::KERNEL::BOARD::diag_printf(
-        "[IPC-BREAKDOWN] %s raw=%lu/%lu/%lu corrected=%lu/%lu/%lu (min/med/max)\n",
+        "[IPC-BREAKDOWN] %s raw=%lu/%lu/%lu corrected=%lld/%lld/%lld (min/med/max)\n",
         names[metric], (unsigned long)stat.min, (unsigned long)stat.median,
-        (unsigned long)stat.max, (unsigned long)stat.corrected_min,
-        (unsigned long)stat.corrected_median, (unsigned long)stat.corrected_max);
+        (unsigned long)stat.max, (long long)stat.corrected_min,
+        (long long)stat.corrected_median, (long long)stat.corrected_max);
+    shizuku::KERNEL::BOARD::diag_drain();
   }
   shizuku::KERNEL::BOARD::diag_printf(
       "[IPC-BREAKDOWN] MPU sums uncorrected; probe and storage overhead remains; interrupts undetected\n");
+  shizuku::KERNEL::BOARD::diag_drain();
+  // Indexed lines and explicit framing allow the receiver to detect loss.
+  // The diagnostic queue drops on overflow; drain every line, but do not claim
+  // delivery without checking the received indices on the host.
+  shizuku::KERNEL::BOARD::diag_printf("[IPC-RAW-BEGIN] bank=%lu count=%lu fields=14\n",
+      (unsigned long)bank, (unsigned long)count);
+  shizuku::KERNEL::BOARD::diag_drain();
+  for (uint32_t i = 0; i < count; ++i) {
+    const auto &r = shizuku_ipc_raw[bank][i];
+    shizuku::KERNEL::BOARD::diag_printf(
+        "[IPC-RAW] %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu %lu\n",
+        (unsigned long)bank, (unsigned long)i, (unsigned long)r.call_begin,
+        (unsigned long)r.call_end, (unsigned long)r.exit_begin, (unsigned long)r.exit_end,
+        (unsigned long)r.descriptor_begin, (unsigned long)r.descriptor_end,
+        (unsigned long)r.mpu_cycles[0], (unsigned long)r.mpu_cycles[1],
+        (unsigned long)r.mpu_writes[0], (unsigned long)r.mpu_writes[1],
+        (unsigned long)r.mpu_skips[0], (unsigned long)r.mpu_skips[1],
+        (unsigned long)r.dsb_count[0], (unsigned long)r.dsb_count[1]);
+    shizuku::KERNEL::BOARD::diag_drain();
+  }
+  shizuku::KERNEL::BOARD::diag_printf("[IPC-RAW-END] bank=%lu count=%lu\n",
+      (unsigned long)bank, (unsigned long)count);
+  shizuku::KERNEL::BOARD::diag_drain();
   return count == ipc_breakdown::capacity && result.rejected == 0 && result.phase == 0;
 }
 }

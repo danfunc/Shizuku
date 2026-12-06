@@ -18,6 +18,7 @@
 #include "shizuku/u_cost_sram_window.hpp"
 #include "shizuku/xip_cost.hpp"
 #include "shizuku/armv8m_abi.hpp"
+#include "shizuku/ipc_breakdown_probe.hpp"
 
 #if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
 extern "C" void shizuku_ipc_arm(uint32_t bank, uint32_t parent, uint32_t child, uint32_t api);
@@ -123,6 +124,21 @@ SHIZUKU_U_COST_CODE uintptr_t u_cost_parent_worker(uintptr_t cmd, uintptr_t arg1
   auto *const data = reinterpret_cast<volatile uint32_t *>(u_cost_p_data_pool);
   const uintptr_t child = data[0];
   const uintptr_t rounds = data[3];
+#if defined(SHIZUKU_RP2350_IPC_COMPARE)
+  // IDs are reserved for the RISC-V descriptor benchmark and unused on ARM.
+  if (cmd == 19) return syscall(1, data[54], data[1], 0).error;
+  if (cmd == 7 || cmd == 8) {
+    const uintptr_t target = cmd == 7 ? data[54] : child;
+    uintptr_t errors = 0, bad_values = 0;
+    for (uintptr_t i = 0; i < rounds; ++i) {
+      const auto result = syscall(4, target, 0, 41);
+      errors |= result.error;
+      bad_values += result.value != 42;
+    }
+    data[55] = errors; data[56] = bad_values;
+    return rounds;
+  }
+#endif
   if (cmd == 1) return syscall(1, child, data[1], 2).error;
   if (cmd == 4) {
     const auto result = syscall(32, child);
@@ -289,6 +305,10 @@ using BOARD = KERNEL::BOARD;
 constexpr uintptr_t OBJECT_U_COST_P = object_id::cost_u_parent;
 constexpr uintptr_t OBJECT_U_COST_C = object_id::cost_u_child;
 constexpr uint32_t ROUNDS = 2048;
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_COMPARE)
+static uint32_t ipc_compare_samples[ipc_breakdown::capacity];
+static uint32_t ipc_compare_scratch[ipc_breakdown::capacity];
+#endif
 
 // 例外の入口別カウンタ (fault 各種と SysTick) の前後差。DWT 窓の外で読むだけで、
 // SVC/PendSV には何も足さない。常時有効 (配置を動かす probe 切替えにしない)。
@@ -1308,6 +1328,65 @@ void rp2350_u_cost() {
       }
     }
 
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_COMPARE)
+    // These IDs are used only by the RISC-V benchmark in call_cost.cpp. On
+    // ARM they give the two privilege routes distinct parent relationships.
+    constexpr uintptr_t P_LEAF = object_id::cost_dleaf;
+    constexpr uintptr_t U_P_LEAF = object_id::cost_dinner;
+    shared[54] = U_P_LEAF;
+    const auto create_priv_child = ARCH::syscall(
+        static_cast<uintptr_t>(object_api::CALL_METHOD), OBJECT_U_COST_P, 0, 19);
+    const auto create_priv_leaf = ARCH::syscall(
+        static_cast<uintptr_t>(object_api::CREATE_OBJECT), P_LEAF,
+        reinterpret_cast<uintptr_t>(&u_cost_child_worker), 0);
+    const bool objects_ok = create_priv_child.error == 0 && create_priv_child.value == 0 &&
+                            create_priv_leaf.error == 0;
+    record_check("IPC compare: privileged targets created", objects_ok, objects_ok, 1);
+    if (objects_ok) {
+      for (uint32_t i = 0; i < ipc_breakdown::capacity; ++i) {
+        const uint32_t t0 = cycles_now<ARCH>();
+        const uint32_t t1 = cycles_now<ARCH>();
+        ipc_compare_scratch[i] = t1 - t0;
+      }
+      const auto read_cost = ipc_breakdown::summarize(ipc_compare_scratch, ipc_breakdown::capacity, 0);
+      uint32_t bad = 0;
+      for (uint32_t i = 0; i < ipc_breakdown::capacity; ++i) {
+        const uint32_t t0 = cycles_now<ARCH>();
+        const auto result = ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD), P_LEAF, 0, 41);
+        const uint32_t t1 = cycles_now<ARCH>();
+        ipc_compare_samples[i] = t1 - t0;
+        ipc_compare_scratch[i] = t1 - t0;
+        if (result.error != 0 || result.value != 42) ++bad;
+      }
+      const auto p_stats = ipc_breakdown::summarize(ipc_compare_scratch, ipc_breakdown::capacity, read_cost.median);
+      BOARD::diag_printf("[IPC-COMPARE] P-P n=%lu bad=%lu read=%lu/%lu/%lu raw=%lu/%lu/%lu corrected=%lld/%lld/%lld\n",
+          (unsigned long)ipc_breakdown::capacity, (unsigned long)bad,
+          (unsigned long)read_cost.min, (unsigned long)read_cost.median, (unsigned long)read_cost.max,
+          (unsigned long)p_stats.min, (unsigned long)p_stats.median, (unsigned long)p_stats.max,
+          (long long)p_stats.corrected_min, (long long)p_stats.corrected_median, (long long)p_stats.corrected_max);
+      drain_diag_if_supported<BOARD>();
+      record_check("IPC compare P-P: 1024 returns 42", bad == 0, bad, 0);
+      BOARD::diag_printf("[IPC-TOTAL-BEGIN] route=P-P count=%lu\n", (unsigned long)ipc_breakdown::capacity);
+      drain_diag_if_supported<BOARD>();
+      for (uint32_t i = 0; i < ipc_breakdown::capacity; ++i) {
+        BOARD::diag_printf("[IPC-TOTAL] P-P %lu %lu\n", (unsigned long)i, (unsigned long)ipc_compare_samples[i]);
+        drain_diag_if_supported<BOARD>();
+      }
+      BOARD::diag_printf("[IPC-TOTAL-END] route=P-P count=%lu\n", (unsigned long)ipc_breakdown::capacity);
+      drain_diag_if_supported<BOARD>();
+      for (uint32_t cmd = 7; cmd <= 8; ++cmd) {
+        const uint32_t t0 = cycles_now<ARCH>();
+        const auto result = ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD), OBJECT_U_COST_P, 0, cmd);
+        const uint32_t t1 = cycles_now<ARCH>();
+        const bool ok = result.error == 0 && result.value == ROUNDS && shared[55] == 0 && shared[56] == 0;
+        BOARD::diag_printf("[IPC-COMPARE] %s outer-window=%lu rounds=%lu errors=%lu bad_values=%lu; per-call total unavailable\n",
+            cmd == 7 ? "U-P" : "U-U", (unsigned long)(t1 - t0), (unsigned long)ROUNDS,
+            (unsigned long)shared[55], (unsigned long)shared[56]);
+        drain_diag_if_supported<BOARD>();
+        record_check(cmd == 7 ? "IPC compare U-P returns 42" : "IPC compare U-U returns 42", ok, ok, 1);
+      }
+    }
+#endif
     shizuku_rp2350_u_cost_stage = 0xC050FFu;
   }
 #endif

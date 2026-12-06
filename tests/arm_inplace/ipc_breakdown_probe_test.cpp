@@ -35,6 +35,9 @@ int main() {
   uint32_t values[] = {12, 2, 8, 4};
   const auto stats = summarize(values, 4, 3);
   assert(stats.min == 2 && stats.median == 4 && stats.max == 12);
-  assert(stats.corrected_min == 0 && stats.corrected_median == 1 && stats.corrected_max == 9);
+  assert(stats.corrected_min == -1 && stats.corrected_median == 1 && stats.corrected_max == 9);
+  uint32_t large[] = {0u, UINT32_MAX};
+  const auto wide = summarize(large, 2, UINT32_MAX);
+  assert(wide.corrected_min == -int64_t(UINT32_MAX) && wide.corrected_max == 0);
   assert(summarize(values, 0, 0).median == 0);
 }

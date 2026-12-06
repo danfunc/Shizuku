@@ -21,7 +21,7 @@ struct state {
 
 struct statistics {
   uint32_t min = 0, median = 0, max = 0;
-  uint32_t corrected_min = 0, corrected_median = 0, corrected_max = 0;
+  int64_t corrected_min = 0, corrected_median = 0, corrected_max = 0;
 };
 
 // Sort a scratch copy; timestamps are unsigned so wraparound subtraction works.
@@ -34,7 +34,7 @@ inline statistics summarize(uint32_t *values, uint32_t count, uint32_t overhead)
     values[j] = value;
   }
   const uint32_t min = values[0], median = values[(count - 1) / 2], max = values[count - 1];
-  const auto correct = [overhead](uint32_t v) { return v > overhead ? v - overhead : 0; };
+  const auto correct = [overhead](uint32_t v) { return int64_t(v) - int64_t(overhead); };
   return {min, median, max, correct(min), correct(median), correct(max)};
 }
 
