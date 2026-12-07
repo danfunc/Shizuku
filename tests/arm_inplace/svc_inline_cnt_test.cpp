@@ -251,5 +251,61 @@ int main() {
     assert(!dsb_overflow.valid);
   }
 
+  // 8. MPU microbench aggregation: min, median, empty subtraction, and non-negative clamping.
+  {
+    static_assert(kMpuBenchSamples == 256u);
+
+    // 8a. Odd-count unsorted array -> exact min, median, and subtracted net values.
+    uint32_t odd[5] = {40u, 12u, 20u, 15u, 100u};
+    const auto odd_stat = summarize_mpu_bench(odd, 4u, 6u);
+    assert(odd_stat.min == 12u);
+    assert(odd_stat.median == 20u);
+    assert(odd_stat.net_min == 8u);
+    assert(odd_stat.net_median == 14u);
+
+    // 8b. N=256 even-count unsorted array -> average of middle pair (v[127] + v[128]) / 2.
+    uint32_t bench[kMpuBenchSamples] = {};
+    for (uint32_t i = 0; i < 127u; ++i) bench[i] = 14u;
+    bench[127] = 15u;
+    bench[128] = 17u;
+    for (uint32_t i = 129u; i < kMpuBenchSamples - 1u; ++i) bench[i] = 18u;
+    bench[kMpuBenchSamples - 1u] = 999u; // spike
+    // Permute entries so sorting is genuinely exercised.
+    for (uint32_t i = 0; i < kMpuBenchSamples / 2u; ++i) {
+      const uint32_t tmp = bench[i];
+      bench[i] = bench[kMpuBenchSamples - 1u - i];
+      bench[kMpuBenchSamples - 1u - i] = tmp;
+    }
+    const auto bench_stat = summarize_mpu_bench(bench, 4u, 4u);
+    assert(bench_stat.min == 14u);
+    assert(bench_stat.median == 16u); // (15 + 17) / 2
+    assert(bench_stat.net_min == 10u);
+    assert(bench_stat.net_median == 12u);
+
+    // 8c. Baseline larger than measured min/median must clamp net to 0 (no underflow).
+    const auto clamped = compute_mpu_bench_stat(3u, 5u, 4u, 6u);
+    assert(clamped.min == 3u && clamped.median == 5u);
+    assert(clamped.net_min == 0u && clamped.net_median == 0u);
+    assert(clamp_sub_u32(5u, 5u) == 0u);
+    assert(clamp_sub_u32(4u, 10u) == 0u);
+
+    // 8d. Large uint32_t median pair must not overflow 32-bit addition.
+    uint32_t hi[2] = {0xFFFFFFFFu, 0xFFFFFFFEu};
+    const auto hi_stat = summarize_mpu_bench(hi, 0xFFFFFFF0u, 0xFFFFFFFFu);
+    assert(hi_stat.min == 0xFFFFFFFEu);
+    assert(hi_stat.median == 0xFFFFFFFEu);
+    assert(hi_stat.net_min == 14u);
+    assert(hi_stat.net_median == 0u);
+
+    // 8e. Empty/null input fails closed to zero.
+    const auto empty_in = summarize_mpu_bench_inplace(nullptr, 10u, 4u, 4u);
+    assert(empty_in.min == 0u && empty_in.median == 0u &&
+           empty_in.net_min == 0u && empty_in.net_median == 0u);
+    uint32_t dummy[1] = {10u};
+    const auto zero_cnt = summarize_mpu_bench_inplace(dummy, 0u, 4u, 4u);
+    assert(zero_cnt.min == 0u && zero_cnt.median == 0u &&
+           zero_cnt.net_min == 0u && zero_cnt.net_median == 0u);
+  }
+
   return 0;
 }

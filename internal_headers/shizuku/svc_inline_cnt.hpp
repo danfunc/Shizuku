@@ -415,6 +415,54 @@ constexpr loop_net_stat_t compute_loop_net(
   return out;
 }
 
+inline constexpr uint32_t kMpuBenchSamples = 256u;
+
+struct mpu_bench_stat_t {
+  uint32_t min;
+  uint32_t median;
+  uint32_t net_min;
+  uint32_t net_median;
+};
+
+constexpr uint32_t clamp_sub_u32(uint32_t value, uint32_t baseline) {
+  return value > baseline ? (value - baseline) : 0u;
+}
+
+constexpr mpu_bench_stat_t compute_mpu_bench_stat(uint32_t min_cyc, uint32_t med_cyc,
+                                                  uint32_t empty_min, uint32_t empty_med) {
+  return {
+      min_cyc,
+      med_cyc,
+      clamp_sub_u32(min_cyc, empty_min),
+      clamp_sub_u32(med_cyc, empty_med),
+  };
+}
+
+inline mpu_bench_stat_t summarize_mpu_bench_inplace(uint32_t *samples, size_t count,
+                                                    uint32_t empty_min, uint32_t empty_med) {
+  if (samples == nullptr || count == 0u) return {};
+  for (size_t i = 1u; i < count; ++i) {
+    const uint32_t key = samples[i];
+    size_t j = i;
+    while (j > 0u && samples[j - 1u] > key) {
+      samples[j] = samples[j - 1u];
+      --j;
+    }
+    samples[j] = key;
+  }
+  const uint32_t v0 = samples[(count - 1u) / 2u];
+  const uint32_t v1 = samples[count / 2u];
+  const uint32_t med = static_cast<uint32_t>(
+      (static_cast<uint64_t>(v0) + static_cast<uint64_t>(v1)) / 2ull);
+  return compute_mpu_bench_stat(samples[0], med, empty_min, empty_med);
+}
+
+template <size_t N>
+inline mpu_bench_stat_t summarize_mpu_bench(uint32_t (&samples)[N],
+                                            uint32_t empty_min, uint32_t empty_med) {
+  return summarize_mpu_bench_inplace(samples, N, empty_min, empty_med);
+}
+
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
 
 [[gnu::always_inline]] inline uint32_t read_cyccnt() {

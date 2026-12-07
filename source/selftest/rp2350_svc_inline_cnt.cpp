@@ -13,6 +13,7 @@
 #include "shizuku/selftest.hpp"
 #include "shizuku/u_cost_sram_window.hpp"
 
+#include <cstddef>
 #include <cstdint>
 
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
@@ -950,6 +951,383 @@ void run_loop_and_u_modes(bool &pp_loop_ok, bool &up_ok, bool &uu_ok) {
 
 constexpr uint32_t kLinesPerCondition = 8;
 constexpr uint32_t kReportLines = kConditionCount * kLinesPerCondition;
+constexpr size_t kMpuBenchCaseCount = 13u;
+constexpr uint32_t kMpuBenchWarmup = 16u;
+constexpr uint32_t kMpuBenchReportLines = kMpuBenchCaseCount + 1u;
+constexpr uint32_t kTotalReportLines = kReportLines + kMpuBenchReportLines;
+
+// Separate SRAM section from .time_critical.svc_inline_cnt_u so privileged MPU microbench
+// code is never exposed inside the U-mode RO+X window while still avoiding XIP/flash jitter.
+#define SHIZUKU_INLINE_CNT_MPU_BENCH_CODE \
+  __attribute__((section(".time_critical.svc_inline_cnt_mpu_bench"), used, noinline))
+
+static_assert(offsetof(archs::ppb::mpu_t, type) == 0x00u);
+static_assert(offsetof(archs::ppb::mpu_t, ctrl) == 0x04u);
+static_assert(offsetof(archs::ppb::mpu_t, rnr) == 0x08u);
+static_assert(offsetof(archs::ppb::mpu_t, rbar) == 0x0Cu);
+static_assert(offsetof(archs::ppb::mpu_t, rlar) == 0x10u);
+static_assert(sizeof(archs::ppb::mpu_t) == 0x14u);
+
+// ARMv8-M PMSAv8 MPU register map (base 0xE000ED90):
+//   +0x08 RNR, +0x0C RBAR, +0x10 RLAR,
+//   +0x14 RBAR_A1, +0x18 RLAR_A1,
+//   +0x1C RBAR_A2 (0xE000EDAC), +0x20 RLAR_A2 (0xE000EDB0),
+//   +0x24 RBAR_A3 (0xE000EDB4), +0x28 RLAR_A3 (0xE000EDB8).
+// Note: 0xE000EDB4 is RBAR_A3; RLAR_A3 is 0xE000EDB8 (+0x28).
+constexpr uintptr_t kMpuBaseAddr = 0xE000ED90u;
+constexpr uintptr_t kMpuRnrAddr = kMpuBaseAddr + offsetof(archs::ppb::mpu_t, rnr);
+constexpr uintptr_t kMpuRbarAddr = kMpuBaseAddr + offsetof(archs::ppb::mpu_t, rbar);
+constexpr uintptr_t kMpuRlarAddr = kMpuBaseAddr + offsetof(archs::ppb::mpu_t, rlar);
+constexpr uintptr_t kMpuRbarA2Addr = kMpuBaseAddr + 0x1Cu;
+constexpr uintptr_t kMpuRlarA3Addr = kMpuBaseAddr + 0x28u;
+
+struct mpu_bench_case_result_t {
+  const char *name;
+  mpu_bench_stat_t stat;
+};
+
+uint32_t g_mpu_bench_warmup[kMpuBenchWarmup] = {};
+uint32_t g_mpu_bench_samples[kMpuBenchSamples] = {};
+mpu_bench_case_result_t g_mpu_bench_results[kMpuBenchCaseCount] = {};
+bool g_mpu_bench_ran = false;
+bool g_mpu_bench_restored = false;
+
+[[gnu::always_inline]] inline uint32_t read_cyccnt_ordered(uintptr_t cyccnt_addr) {
+  uint32_t val = 0;
+  asm volatile("ldr %0, [%1]" : "=r"(val) : "r"(cyccnt_addr) : "memory");
+  return val;
+}
+
+SHIZUKU_INLINE_CNT_MPU_BENCH_CODE void mpu_bench_empty(
+    uint32_t *out, uint32_t count, uintptr_t cyccnt_addr) {
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t t0 = 0, t1 = 0;
+    asm volatile(
+        "ldr %0, [%2]\n"
+        "ldr %1, [%2]\n"
+        : "=&r"(t0), "=r"(t1)
+        : "r"(cyccnt_addr)
+        : "memory");
+    out[i] = t1 - t0;
+  }
+}
+
+SHIZUKU_INLINE_CNT_MPU_BENCH_CODE void mpu_bench_str1(
+    uint32_t *out, uint32_t count, uintptr_t cyccnt_addr, uintptr_t reg_addr, uint32_t val) {
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t t0 = 0, t1 = 0;
+    asm volatile(
+        "ldr %0, [%2]\n"
+        "str %4, [%3]\n"
+        "ldr %1, [%2]\n"
+        : "=&r"(t0), "=r"(t1)
+        : "r"(cyccnt_addr), "r"(reg_addr), "r"(val)
+        : "memory");
+    out[i] = t1 - t0;
+  }
+}
+
+SHIZUKU_INLINE_CNT_MPU_BENCH_CODE void mpu_bench_str3(
+    uint32_t *out, uint32_t count, uintptr_t cyccnt_addr, uintptr_t mpu_base,
+    uint32_t rnr_val, uint32_t rbar_val, uint32_t rlar_val) {
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t t0 = 0, t1 = 0;
+    asm volatile(
+        "ldr %0, [%2]\n"
+        "str %4, [%3, #8]\n"
+        "str %5, [%3, #12]\n"
+        "str %6, [%3, #16]\n"
+        "ldr %1, [%2]\n"
+        : "=&r"(t0), "=r"(t1)
+        : "r"(cyccnt_addr), "r"(mpu_base), "r"(rnr_val), "r"(rbar_val), "r"(rlar_val)
+        : "memory");
+    out[i] = t1 - t0;
+  }
+}
+
+SHIZUKU_INLINE_CNT_MPU_BENCH_CODE void mpu_bench_str3_dsb(
+    uint32_t *out, uint32_t count, uintptr_t cyccnt_addr, uintptr_t mpu_base,
+    uint32_t rnr_val, uint32_t rbar_val, uint32_t rlar_val) {
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t t0 = 0, t1 = 0;
+    asm volatile(
+        "ldr %0, [%2]\n"
+        "str %4, [%3, #8]\n"
+        "str %5, [%3, #12]\n"
+        "str %6, [%3, #16]\n"
+        "dsb\n"
+        "ldr %1, [%2]\n"
+        : "=&r"(t0), "=r"(t1)
+        : "r"(cyccnt_addr), "r"(mpu_base), "r"(rnr_val), "r"(rbar_val), "r"(rlar_val)
+        : "memory");
+    out[i] = t1 - t0;
+  }
+}
+
+SHIZUKU_INLINE_CNT_MPU_BENCH_CODE void mpu_bench_dsb(
+    uint32_t *out, uint32_t count, uintptr_t cyccnt_addr) {
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t t0 = 0, t1 = 0;
+    asm volatile(
+        "ldr %0, [%2]\n"
+        "dsb\n"
+        "ldr %1, [%2]\n"
+        : "=&r"(t0), "=r"(t1)
+        : "r"(cyccnt_addr)
+        : "memory");
+    out[i] = t1 - t0;
+  }
+}
+
+SHIZUKU_INLINE_CNT_MPU_BENCH_CODE void mpu_bench_dsb_isb(
+    uint32_t *out, uint32_t count, uintptr_t cyccnt_addr) {
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t t0 = 0, t1 = 0;
+    asm volatile(
+        "ldr %0, [%2]\n"
+        "dsb\n"
+        "isb\n"
+        "ldr %1, [%2]\n"
+        : "=&r"(t0), "=r"(t1)
+        : "r"(cyccnt_addr)
+        : "memory");
+    out[i] = t1 - t0;
+  }
+}
+
+// Note: ARCH::region_program internally calls svc_inline_cnt::count_mpu_writes(core, 1u)
+// three times (once per RNR, RBAR, RLAR store when rlar != 0), so this case measures the
+// actual in-tree region_program cost including the active counting hook.
+SHIZUKU_INLINE_CNT_MPU_BENCH_CODE __attribute__((flatten, optimize("O2"))) void mpu_bench_region_program_diff(
+    uint32_t *out, uint32_t count, uintptr_t cyccnt_addr, ARCH::core_num core,
+    uint32_t rbar_a, uint32_t rlar_a, uint32_t rbar_b, uint32_t rlar_b) {
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t next_rbar = (i & 1u) == 0u ? rbar_b : rbar_a;
+    uint32_t next_rlar = (i & 1u) == 0u ? rlar_b : rlar_a;
+    asm volatile("" : "+r"(next_rbar), "+r"(next_rlar));
+    const uint32_t t0 = read_cyccnt_ordered(cyccnt_addr);
+    const bool changed = ARCH::region_program(core, ARCH::REGION_DATA, next_rbar, next_rlar);
+    const uint32_t t1 = read_cyccnt_ordered(cyccnt_addr);
+    asm volatile("" :: "r"(changed));
+    out[i] = t1 - t0;
+  }
+}
+
+SHIZUKU_INLINE_CNT_MPU_BENCH_CODE __attribute__((flatten, optimize("O2"))) void mpu_bench_region_program_same(
+    uint32_t *out, uint32_t count, uintptr_t cyccnt_addr, ARCH::core_num core,
+    uint32_t rbar_a, uint32_t rlar_a) {
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint32_t t0 = read_cyccnt_ordered(cyccnt_addr);
+    const bool changed = ARCH::region_program(core, ARCH::REGION_DATA, rbar_a, rlar_a);
+    const uint32_t t1 = read_cyccnt_ordered(cyccnt_addr);
+    asm volatile("" :: "r"(changed));
+    out[i] = t1 - t0;
+  }
+}
+
+SHIZUKU_INLINE_CNT_MPU_BENCH_CODE void mpu_bench_count_mpu_writes(
+    uint32_t *out, uint32_t count, uintptr_t cyccnt_addr, uint32_t core_idx) {
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint32_t t0 = read_cyccnt_ordered(cyccnt_addr);
+    svc_inline_cnt::count_mpu_writes(core_idx, 1u);
+    const uint32_t t1 = read_cyccnt_ordered(cyccnt_addr);
+    out[i] = t1 - t0;
+  }
+}
+
+void run_mpu_microbench() {
+  g_mpu_bench_ran = true;
+  g_mpu_bench_restored = false;
+  if (!ARCH::current_priv()) return;
+
+  const ARCH::core_num core;
+  const uint32_t core_idx = core.index();
+  if (core_idx >= 2u || reinterpret_cast<uintptr_t>(archs::ppb::mpu) != kMpuBaseAddr) return;
+
+  uint32_t primask = 0;
+  asm volatile("mrs %0, primask\ncpsid i" : "=r"(primask) :: "memory");
+
+  const uint32_t saved_rnr = archs::ppb::mpu->rnr;
+  uint32_t saved_r2_rbar = 0, saved_r2_rlar = 0;
+  ARCH::region_get(ARCH::REGION_STACK, saved_r2_rbar, saved_r2_rlar);
+  uint32_t saved_r3_rbar = 0, saved_r3_rlar = 0;
+  ARCH::region_get(ARCH::REGION_DATA, saved_r3_rbar, saved_r3_rlar);
+  const auto saved_shadow_2 = ARCH::s_programmed_region[core_idx][ARCH::REGION_STACK];
+  const auto saved_shadow_3 = ARCH::s_programmed_region[core_idx][ARCH::REGION_DATA];
+  const bool saved_dirty = ARCH::s_mpu_dirty[core_idx];
+  const uint32_t saved_phase = g_svc_inline_cnt_scratch.phase;
+  const uint32_t saved_active_window = g_svc_inline_cnt_scratch.active_window;
+  const uint32_t saved_w0_writes = g_svc_inline_cnt_scratch.windows[0].writes;
+  const uint32_t saved_w0_dsb = g_svc_inline_cnt_scratch.windows[0].dsb;
+
+  const uintptr_t cyccnt = ARCH::DWT_CYCCNT_ADDRESS;
+  size_t idx = 0u;
+  uint32_t empty_min = 0u;
+  uint32_t empty_med = 0u;
+
+  // (a) empty
+  mpu_bench_empty(g_mpu_bench_warmup, kMpuBenchWarmup, cyccnt);
+  mpu_bench_empty(g_mpu_bench_samples, kMpuBenchSamples, cyccnt);
+  {
+    const auto stat = summarize_mpu_bench(g_mpu_bench_samples, 0u, 0u);
+    empty_min = stat.min;
+    empty_med = stat.median;
+    g_mpu_bench_results[idx++] = {"empty", compute_mpu_bench_stat(empty_min, empty_med, empty_min, empty_med)};
+  }
+
+  // (b) STR RNR (REGION_STACK = 2)
+  mpu_bench_str1(g_mpu_bench_warmup, kMpuBenchWarmup, cyccnt, kMpuRnrAddr, ARCH::REGION_STACK);
+  mpu_bench_str1(g_mpu_bench_samples, kMpuBenchSamples, cyccnt, kMpuRnrAddr, ARCH::REGION_STACK);
+  g_mpu_bench_results[idx++] = {"str_rnr", summarize_mpu_bench(g_mpu_bench_samples, empty_min, empty_med)};
+
+  // (c) STR RBAR (same value for REGION_DATA = 3)
+  archs::ppb::mpu->rnr = ARCH::REGION_DATA;
+  asm volatile("dsb\nisb" ::: "memory");
+  mpu_bench_str1(g_mpu_bench_warmup, kMpuBenchWarmup, cyccnt, kMpuRbarAddr, saved_r3_rbar);
+  mpu_bench_str1(g_mpu_bench_samples, kMpuBenchSamples, cyccnt, kMpuRbarAddr, saved_r3_rbar);
+  g_mpu_bench_results[idx++] = {"str_rbar", summarize_mpu_bench(g_mpu_bench_samples, empty_min, empty_med)};
+
+  // (d) STR RLAR (same value for REGION_DATA = 3)
+  archs::ppb::mpu->rnr = ARCH::REGION_DATA;
+  asm volatile("dsb\nisb" ::: "memory");
+  mpu_bench_str1(g_mpu_bench_warmup, kMpuBenchWarmup, cyccnt, kMpuRlarAddr, saved_r3_rlar);
+  mpu_bench_str1(g_mpu_bench_samples, kMpuBenchSamples, cyccnt, kMpuRlarAddr, saved_r3_rlar);
+  g_mpu_bench_results[idx++] = {"str_rlar", summarize_mpu_bench(g_mpu_bench_samples, empty_min, empty_med)};
+
+  // (e) STR RBAR_A2 (0xE000EDAC): RNR[7:2]=0 selects Region 2 (REGION_STACK), write saved_r2_rbar
+  archs::ppb::mpu->rnr = 0u;
+  asm volatile("dsb\nisb" ::: "memory");
+  mpu_bench_str1(g_mpu_bench_warmup, kMpuBenchWarmup, cyccnt, kMpuRbarA2Addr, saved_r2_rbar);
+  mpu_bench_str1(g_mpu_bench_samples, kMpuBenchSamples, cyccnt, kMpuRbarA2Addr, saved_r2_rbar);
+  g_mpu_bench_results[idx++] = {"str_rbar_a2", summarize_mpu_bench(g_mpu_bench_samples, empty_min, empty_med)};
+
+  // (f) STR RLAR_A3 (0xE000EDB8): RNR[7:2]=0 selects Region 3 (REGION_DATA), write saved_r3_rlar
+  archs::ppb::mpu->rnr = 0u;
+  asm volatile("dsb\nisb" ::: "memory");
+  mpu_bench_str1(g_mpu_bench_warmup, kMpuBenchWarmup, cyccnt, kMpuRlarA3Addr, saved_r3_rlar);
+  mpu_bench_str1(g_mpu_bench_samples, kMpuBenchSamples, cyccnt, kMpuRlarA3Addr, saved_r3_rlar);
+  g_mpu_bench_results[idx++] = {"str_rlar_a3", summarize_mpu_bench(g_mpu_bench_samples, empty_min, empty_med)};
+
+  // (g) RNR + RBAR + RLAR (REGION_DATA = 3, same value)
+  asm volatile("dsb\nisb" ::: "memory");
+  mpu_bench_str3(g_mpu_bench_warmup, kMpuBenchWarmup, cyccnt, kMpuBaseAddr,
+                 ARCH::REGION_DATA, saved_r3_rbar, saved_r3_rlar);
+  mpu_bench_str3(g_mpu_bench_samples, kMpuBenchSamples, cyccnt, kMpuBaseAddr,
+                 ARCH::REGION_DATA, saved_r3_rbar, saved_r3_rlar);
+  g_mpu_bench_results[idx++] = {"rnr_rbar_rlar", summarize_mpu_bench(g_mpu_bench_samples, empty_min, empty_med)};
+
+  // (h) RNR + RBAR + RLAR + DSB
+  mpu_bench_str3_dsb(g_mpu_bench_warmup, kMpuBenchWarmup, cyccnt, kMpuBaseAddr,
+                     ARCH::REGION_DATA, saved_r3_rbar, saved_r3_rlar);
+  mpu_bench_str3_dsb(g_mpu_bench_samples, kMpuBenchSamples, cyccnt, kMpuBaseAddr,
+                     ARCH::REGION_DATA, saved_r3_rbar, saved_r3_rlar);
+  g_mpu_bench_results[idx++] = {"rnr_rbar_rlar_dsb", summarize_mpu_bench(g_mpu_bench_samples, empty_min, empty_med)};
+
+  // (i) DSB alone
+  mpu_bench_dsb(g_mpu_bench_warmup, kMpuBenchWarmup, cyccnt);
+  mpu_bench_dsb(g_mpu_bench_samples, kMpuBenchSamples, cyccnt);
+  g_mpu_bench_results[idx++] = {"dsb", summarize_mpu_bench(g_mpu_bench_samples, empty_min, empty_med)};
+
+  // (j) DSB + ISB
+  mpu_bench_dsb_isb(g_mpu_bench_warmup, kMpuBenchWarmup, cyccnt);
+  mpu_bench_dsb_isb(g_mpu_bench_samples, kMpuBenchSamples, cyccnt);
+  g_mpu_bench_results[idx++] = {"dsb_isb", summarize_mpu_bench(g_mpu_bench_samples, empty_min, empty_med)};
+
+  // For (k) and (l), use u_cost_p_data_pool (256B, 32B-aligned in .bss.u_cost_data, disjoint
+  // from Region 0/6/stack/code) and alternate between full 256B and LIMIT-32B (224B) windows
+  // on REGION_DATA. Why LIMIT-32B instead of {0, 0}:
+  //   1. Both windows stay inside u_cost_p_data_pool so neither overlaps any active region
+  //      (PMSAv8 faults even in privileged mode if two enabled regions overlap).
+  //   2. Both windows have rlar != 0, so every iteration executes the full 3-store path
+  //      (RNR, RBAR, RLAR) + 3 count_mpu_writes calls matching U->U IPC, rather than alternating
+  //      between 2-store (rlar==0) and 3-store paths.
+  const uintptr_t p_data = reinterpret_cast<uintptr_t>(u_cost_p_data_pool);
+  const auto win_a = ARCH::encode_data_window(p_data, p_data + sizeof(u_cost_p_data_pool));
+  const auto win_b = ARCH::encode_data_window(p_data, p_data + sizeof(u_cost_p_data_pool) - 32u);
+
+  ARCH::s_programmed_region[core_idx][ARCH::REGION_DATA] = {0xFFFFFFFFu, 0xFFFFFFFFu};
+  ARCH::region_program(core, ARCH::REGION_DATA, win_a.rbar, win_a.rlar);
+  asm volatile("dsb\nisb" ::: "memory");
+  g_svc_inline_cnt_scratch.active_window = 1u;
+  g_svc_inline_cnt_scratch.windows[0].writes = 0u;
+
+  // (k) region_program when shadow differs (includes internal count_mpu_writes hooks)
+  mpu_bench_region_program_diff(g_mpu_bench_warmup, kMpuBenchWarmup, cyccnt, core,
+                                win_a.rbar, win_a.rlar, win_b.rbar, win_b.rlar);
+  mpu_bench_region_program_diff(g_mpu_bench_samples, kMpuBenchSamples, cyccnt, core,
+                                win_a.rbar, win_a.rlar, win_b.rbar, win_b.rlar);
+  g_mpu_bench_results[idx++] = {"region_program_diff", summarize_mpu_bench(g_mpu_bench_samples, empty_min, empty_med)};
+
+  // (l) region_program when shadow matches (immediate return, zero stores)
+  ARCH::region_program(core, ARCH::REGION_DATA, win_a.rbar, win_a.rlar);
+  asm volatile("dsb\nisb" ::: "memory");
+  mpu_bench_region_program_same(g_mpu_bench_warmup, kMpuBenchWarmup, cyccnt, core,
+                                win_a.rbar, win_a.rlar);
+  mpu_bench_region_program_same(g_mpu_bench_samples, kMpuBenchSamples, cyccnt, core,
+                                win_a.rbar, win_a.rlar);
+  g_mpu_bench_results[idx++] = {"region_program_same", summarize_mpu_bench(g_mpu_bench_samples, empty_min, empty_med)};
+
+  // (m) count_mpu_writes hook alone (active_window = 1 so the counting branch executes)
+  g_svc_inline_cnt_scratch.active_window = 1u;
+  g_svc_inline_cnt_scratch.windows[0].writes = 0u;
+  mpu_bench_count_mpu_writes(g_mpu_bench_warmup, kMpuBenchWarmup, cyccnt, core_idx);
+  mpu_bench_count_mpu_writes(g_mpu_bench_samples, kMpuBenchSamples, cyccnt, core_idx);
+  g_mpu_bench_results[idx++] = {"count_mpu_writes", summarize_mpu_bench(g_mpu_bench_samples, empty_min, empty_med)};
+
+  // Restore MPU hardware registers, shadow, dirty flag, and inline-cnt scratch counters.
+  ARCH::region_restore(ARCH::REGION_STACK, saved_r2_rbar, saved_r2_rlar);
+  ARCH::region_restore(ARCH::REGION_DATA, saved_r3_rbar, saved_r3_rlar);
+  archs::ppb::mpu->rnr = saved_rnr;
+  ARCH::s_programmed_region[core_idx][ARCH::REGION_STACK] = saved_shadow_2;
+  ARCH::s_programmed_region[core_idx][ARCH::REGION_DATA] = saved_shadow_3;
+  ARCH::s_mpu_dirty[core_idx] = saved_dirty;
+  g_svc_inline_cnt_scratch.phase = saved_phase;
+  g_svc_inline_cnt_scratch.active_window = saved_active_window;
+  g_svc_inline_cnt_scratch.windows[0].writes = saved_w0_writes;
+  g_svc_inline_cnt_scratch.windows[0].dsb = saved_w0_dsb;
+  asm volatile("dsb\nisb" ::: "memory");
+
+  const uint32_t check_rnr_before = archs::ppb::mpu->rnr;
+  uint32_t check_r2_rbar = 0, check_r2_rlar = 0;
+  ARCH::region_get(ARCH::REGION_STACK, check_r2_rbar, check_r2_rlar);
+  uint32_t check_r3_rbar = 0, check_r3_rlar = 0;
+  ARCH::region_get(ARCH::REGION_DATA, check_r3_rbar, check_r3_rlar);
+  archs::ppb::mpu->rnr = saved_rnr;
+  asm volatile("dsb\nisb" ::: "memory");
+  const uint32_t check_rnr_after = archs::ppb::mpu->rnr;
+
+  g_mpu_bench_restored =
+      idx == kMpuBenchCaseCount &&
+      check_rnr_before == saved_rnr &&
+      check_rnr_after == saved_rnr &&
+      check_r2_rbar == saved_r2_rbar && check_r2_rlar == saved_r2_rlar &&
+      check_r3_rbar == saved_r3_rbar && check_r3_rlar == saved_r3_rlar &&
+      ARCH::s_programmed_region[core_idx][ARCH::REGION_STACK].rbar == saved_shadow_2.rbar &&
+      ARCH::s_programmed_region[core_idx][ARCH::REGION_STACK].rlar == saved_shadow_2.rlar &&
+      ARCH::s_programmed_region[core_idx][ARCH::REGION_DATA].rbar == saved_shadow_3.rbar &&
+      ARCH::s_programmed_region[core_idx][ARCH::REGION_DATA].rlar == saved_shadow_3.rlar &&
+      ARCH::s_mpu_dirty[core_idx] == saved_dirty;
+
+  asm volatile("msr primask, %0" :: "r"(primask) : "memory");
+}
+
+void emit_mpu_bench_line(uint32_t line) {
+  if (!g_mpu_bench_ran) return;
+  if (line < kMpuBenchCaseCount) {
+    const auto &res = g_mpu_bench_results[line];
+    if (res.name == nullptr) return;
+    BOARD::diag_printf(
+        "[MPU-BENCH] case=%s N=%lu min=%lu med=%lu net_min=%lu net_med=%lu\n",
+        res.name, (unsigned long)kMpuBenchSamples,
+        (unsigned long)res.stat.min, (unsigned long)res.stat.median,
+        (unsigned long)res.stat.net_min, (unsigned long)res.stat.net_median);
+    return;
+  }
+  if (line == kMpuBenchCaseCount) {
+    BOARD::diag_printf("[MPU-BENCH] restored=%lu\n",
+                       g_mpu_bench_restored ? 1ul : 0ul);
+  }
+}
 
 void emit_line(uint32_t line) {
   const size_t condition = line / kLinesPerCondition;
@@ -1150,9 +1528,12 @@ void rp2350_svc_inline_cnt() {
   bool pp_loop_ok = false, up_ok = false, uu_ok = false;
   // A still-live P controller owns the shared scratch and histogram workspace.
   if (!pp_timed_out) run_loop_and_u_modes(pp_loop_ok, up_ok, uu_ok);
+  run_mpu_microbench();
   record_check("rp2350_svc_inline_cnt: P->P setup and spawn", pp_ok && pp_loop_ok, pp_ok && pp_loop_ok, 1u);
   record_check("rp2350_svc_inline_cnt: U->P setup", up_ok, up_ok, 1u);
   record_check("rp2350_svc_inline_cnt: U->U setup", uu_ok, uu_ok, 1u);
+  record_check("rp2350_svc_inline_cnt: mpu bench restored", g_mpu_bench_restored,
+               g_mpu_bench_restored ? 1u : 0u, 1u);
 
   const char *const names[] = {
       "rp2350_svc_inline_cnt: P->P API 4 samples",
@@ -1189,8 +1570,12 @@ void rp2350_svc_inline_cnt() {
     record_check(loop_names[i], loop_ok, lr.executed_calls, kRounds);
   }
 
-  for (uint32_t i = 0; i < kReportLines; ++i) {
-    emit_line(i);
+  for (uint32_t i = 0; i < kTotalReportLines; ++i) {
+    if (i < kReportLines) {
+      emit_line(i);
+    } else {
+      emit_mpu_bench_line(i - kReportLines);
+    }
     if constexpr (requires { BOARD::diag_drain(); }) BOARD::diag_drain();
   }
 }
@@ -1198,8 +1583,12 @@ void rp2350_svc_inline_cnt() {
 void rp2350_svc_inline_cnt_replay() {
   static uint32_t cursor = 0;
   for (uint32_t n = 0; n < 2u; ++n) {
-    emit_line(cursor);
-    cursor = (cursor + 1u) % kReportLines;
+    if (cursor < kReportLines) {
+      emit_line(cursor);
+    } else {
+      emit_mpu_bench_line(cursor - kReportLines);
+    }
+    cursor = (cursor + 1u) % kTotalReportLines;
   }
 }
 
