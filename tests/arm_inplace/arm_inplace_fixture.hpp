@@ -248,6 +248,7 @@ struct mock_kobj {
   method_descriptor_entry m_descriptors[OBJECT_COUNT][METHOD_DESCRIPTOR_CAPACITY]{};
   uintptr_t m_region_base[OBJECT_COUNT]{};
   uintptr_t m_region_limit[OBJECT_COUNT]{};
+  uint32_t m_creator[OBJECT_COUNT]{};
 
   // STACK の戻りは、再開する caller の特権を object の表の flags から引く。この mock の object は全て非特権。
   bool privileged_of(uintptr_t) const { return false; }
@@ -272,7 +273,7 @@ struct mock_kobj {
       err = shizuku::object_error::BAD_OBJECT;
       return nullptr;
     }
-    if (caller_id != id && caller_id != 1) { // 1 is parent/root
+    if (caller_id != 1 && m_creator[id] != caller_id && m_creator[caller_id] != id) {
       err = shizuku::object_error::NOT_PRIVILEGED;
       return nullptr;
     }
@@ -688,8 +689,12 @@ void run_inplace_return_window_current_row(const char *tag) {
   // Case 1: a nested native call returns to the object identified by prev_call.
   // Changing that object's row while the callee runs models grant_region revoke/update;
   // the return must use the current row, not the saved caller window.
+  kobj.m_creator[6] = 1;
+  kobj.m_creator[8] = 6;
   kobj.m_row_valid[6][0] = true;
   kobj.m_rows[6][0] = {6, 1, 0, shizuku::object_kind::PLAIN, false, 0, 0, 1, 0x10006000u};
+  kobj.m_row_valid[8][0] = true;
+  kobj.m_rows[8][0] = {8, 1, 0, shizuku::object_kind::PLAIN, false, 0, 0, 1, 0x10008000u};
   outer_frame->pc = 0x10001000u;
   outer_frame->r0 = 4;
   outer_frame->r1 = 6;
@@ -702,12 +707,12 @@ void run_inplace_return_window_current_row(const char *tag) {
   ctx.sp = inner_frame;
   inner_frame->pc = 0x10006100u;
   inner_frame->r0 = 4;
-  inner_frame->r1 = 6;
+  inner_frame->r1 = 8;
   inner_frame->r2 = 0;
   inner_frame->r3 = 0x32;
   shizuku::native::call_method_in_place(kernel, thread, ctx, kobj, core0);
   assert(thread.call_stack.depth == 2 && thread.call_stack.call_count == 2);
-  assert(record_at_depth(thread, 1).via == K::LEDGER_CALL && record_at_depth(thread, 1).object == 6);
+  assert(record_at_depth(thread, 1).via == K::LEDGER_CALL && record_at_depth(thread, 1).object == 8);
   // LEAN の prev_call == 1 (台帳の添字) に当たる性質: 一つ外側の call 段の記録への鎖。
   assert(record_at_depth(thread, 1).prev_call == reinterpret_cast<uintptr_t>(&record_at_depth(thread, 0)));
   kobj.m_region_base[6] = 0;
@@ -779,12 +784,13 @@ void run_inplace_return_window_current_row(const char *tag) {
     dispatch_record.via = K::LEDGER_DISPATCH;
     dispatch_record.unwind_floor = 0;
   }
+  kobj.m_creator[8] = 7;
   dispatch_ctx.region_base = 0;
   dispatch_ctx.region_limit = 0;
   dispatch_ctx.sp = inner_frame;
   inner_frame->pc = 0x10007100u;
   inner_frame->r0 = 4;
-  inner_frame->r1 = 7;
+  inner_frame->r1 = 8;
   inner_frame->r2 = 0;
   inner_frame->r3 = 0x33;
   shizuku::native::call_method_in_place(kernel, dispatch_thread, dispatch_ctx, kobj, core1);

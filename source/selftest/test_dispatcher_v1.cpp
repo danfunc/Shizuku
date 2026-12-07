@@ -1420,8 +1420,8 @@ static void run_dispatcher_tests() {
   printf("  8k. CALL_METHOD to the root handler's ID: BAD_OBJECT (impersonation refused, nothing pushed); with the depth limit also reached NO_STACK wins, as before: PASS\n");
 
   // 8m. CALL_METHOD 親子・権限チェックの網羅検証:
-  //     - 兄弟・孫・無関係への CALL_METHOD は NOT_PRIVILEGED
-  //     - 親・直接の子・自分自身・kernel 役からは OK
+  //     - 親・直接の子のみ可 (ROOT も例外にしない)
+  //     - 自分自身・kernel 役・兄弟・孫・無関係への CALL_METHOD は NOT_PRIVILEGED
   //     - 存在しない相手は BAD_OBJECT のまま
   //     - エラー優先度: BAD_OBJECT → NOT_PRIVILEGED → BAD_METHOD → UNDECLARED_METHOD
   {
@@ -1472,12 +1472,18 @@ static void run_dispatcher_tests() {
     assert(try_call(X_ID, KERNEL_OBJECT::OBJECT_COUNT, 0) == (uintptr_t)object_error::BAD_OBJECT);
     assert(try_call(X_ID, 29, 0) == (uintptr_t)object_error::BAD_OBJECT); // 29 は未作成
 
-    // 2. 権限のない相手 (兄弟・孫・無関係) への呼出しは NOT_PRIVILEGED
+    // 2. 権限のない相手 (自分自身・兄弟・孫・無関係) への呼出しは NOT_PRIVILEGED
+    assert(try_call(X_ID, X_ID, 0) == (uintptr_t)object_error::NOT_PRIVILEGED);
     assert(try_call(X_ID, S_ID, 0) == (uintptr_t)object_error::NOT_PRIVILEGED);
     assert(try_call(X_ID, GC_ID, 0) == (uintptr_t)object_error::NOT_PRIVILEGED);
     assert(try_call(X_ID, U_ID, 0) == (uintptr_t)object_error::NOT_PRIVILEGED);
+    // ROOT_APP_ID (ROOT) も例外にしない (自分自身や孫・子でない相手は NOT_PRIVILEGED)
+    assert(try_call(ROOT_APP_ID, ROOT_APP_ID, 0) == (uintptr_t)object_error::NOT_PRIVILEGED);
+    assert(try_call(ROOT_APP_ID, X_ID, 0) == (uintptr_t)object_error::NOT_PRIVILEGED);
 
     // 3. エラー順序: NOT_PRIVILEGED は BAD_METHOD / UNDECLARED_METHOD より先に返る
+    assert(try_call(X_ID, X_ID, KERNEL_OBJECT::METHOD_COUNT) == (uintptr_t)object_error::NOT_PRIVILEGED);
+    assert(try_call(X_ID, X_ID, 1) == (uintptr_t)object_error::NOT_PRIVILEGED);
     // 兄弟 S_ID に対し、存在しない method 番号 (BAD_METHOD 相当) を呼んでも NOT_PRIVILEGED が返る
     assert(try_call(X_ID, S_ID, KERNEL_OBJECT::METHOD_COUNT) == (uintptr_t)object_error::NOT_PRIVILEGED);
     // 兄弟 S_ID に対し、未 export の method 1 (UNDECLARED_METHOD 相当) を呼んでも NOT_PRIVILEGED が返る
@@ -1489,16 +1495,7 @@ static void run_dispatcher_tests() {
     assert(try_call(X_ID, U_ID, KERNEL_OBJECT::METHOD_COUNT) == (uintptr_t)object_error::NOT_PRIVILEGED);
     assert(try_call(X_ID, U_ID, 1) == (uintptr_t)object_error::NOT_PRIVILEGED);
 
-    // 4. 許可される相手への呼出し (親・直接の子・自分自身・kernel 役)
-    // 自分自身:
-    fresh(X_ID, true);
-    frame->a0 = (uintptr_t)object_api::CALL_METHOD;
-    frame->a1 = X_ID;
-    frame->a2 = 0;
-    kernel_instance.svc_dispatch(ctx);
-    assert(kernel_instance.current_depth() == 1 && record_of(thread, 0).object == X_ID);
-    assert(ARCH::frame_pc(*ctx->sp) == ENTRY_X);
-
+    // 4. 許可される相手への呼出し (親・直接の子のみ)
     // 親:
     fresh(X_ID, true);
     frame->a0 = (uintptr_t)object_api::CALL_METHOD;
@@ -1521,35 +1518,41 @@ static void run_dispatcher_tests() {
     assert(try_call(X_ID, C_ID, KERNEL_OBJECT::METHOD_COUNT) == (uintptr_t)object_error::BAD_METHOD);
     assert(try_call(X_ID, C_ID, 1) == (uintptr_t)object_error::UNDECLARED_METHOD);
 
-    // 5. kernel 役からの呼出しは相手を問わず許可
-    // kernel 役 K_ID から兄弟 S_ID へ:
+    // 5. kernel 役であっても API 4 (CALL_METHOD) では親子以外は拒否 (NOT_PRIVILEGED)
+    assert(try_call(K_ID, S_ID, 0) == (uintptr_t)object_error::NOT_PRIVILEGED);
+    assert(try_call(K_ID, GC_ID, 0) == (uintptr_t)object_error::NOT_PRIVILEGED);
+    assert(try_call(K_ID, U_ID, 0) == (uintptr_t)object_error::NOT_PRIVILEGED);
+    assert(try_call(K_ID, K_ID, 0) == (uintptr_t)object_error::NOT_PRIVILEGED);
+    // kernel 役から親 (ROOT_APP_ID) への親子呼出しは許可される
     fresh(K_ID, true);
     frame->a0 = (uintptr_t)object_api::CALL_METHOD;
-    frame->a1 = S_ID;
+    frame->a1 = ROOT_APP_ID;
     frame->a2 = 0;
+    kernel_instance.svc_dispatch(ctx);
+    assert(kernel_instance.current_depth() == 1 && record_of(thread, 0).object == ROOT_APP_ID);
+
+    // 自己呼出しや非親子呼出しは descriptor (API 33) を経由する
+    access::set_version(S_ID, 1);
+    access::set_instance_generation(S_ID, 1);
+    access::set_version(X_ID, 1);
+    access::set_instance_generation(X_ID, 1);
+    access::declare_descriptor(K_ID, 0, S_ID, ENTRY_S, 0, 1);
+    access::declare_descriptor(X_ID, 0, X_ID, ENTRY_X, 0, 1);
+    fresh(K_ID, true);
+    frame->a0 = (uintptr_t)object_api::CALL_METHOD_DESCRIPTOR;
+    frame->a1 = 0;
     kernel_instance.svc_dispatch(ctx);
     assert(kernel_instance.current_depth() == 1 && record_of(thread, 0).object == S_ID);
     assert(ARCH::frame_pc(*ctx->sp) == ENTRY_S);
 
-    // kernel 役 K_ID から孫 GC_ID へ:
-    fresh(K_ID, true);
-    frame->a0 = (uintptr_t)object_api::CALL_METHOD;
-    frame->a1 = GC_ID;
-    frame->a2 = 0;
+    fresh(X_ID, true);
+    frame->a0 = (uintptr_t)object_api::CALL_METHOD_DESCRIPTOR;
+    frame->a1 = 0;
     kernel_instance.svc_dispatch(ctx);
-    assert(kernel_instance.current_depth() == 1 && record_of(thread, 0).object == GC_ID);
-    assert(ARCH::frame_pc(*ctx->sp) == ENTRY_GC);
-
-    // kernel 役 K_ID から無関係 U_ID へ:
-    fresh(K_ID, true);
-    frame->a0 = (uintptr_t)object_api::CALL_METHOD;
-    frame->a1 = U_ID;
-    frame->a2 = 0;
-    kernel_instance.svc_dispatch(ctx);
-    assert(kernel_instance.current_depth() == 1 && record_of(thread, 0).object == U_ID);
-    assert(ARCH::frame_pc(*ctx->sp) == ENTRY_U);
+    assert(kernel_instance.current_depth() == 1 && record_of(thread, 0).object == X_ID);
+    assert(ARCH::frame_pc(*ctx->sp) == ENTRY_X);
   }
-  printf("  8m. CALL_METHOD parent/child/kernel_role permissions, NOT_PRIVILEGED for siblings/grandchildren/unrelated, error precedence (BAD_OBJECT -> NOT_PRIVILEGED -> BAD_METHOD -> UNDECLARED): PASS\n");
+  printf("  8m. CALL_METHOD parent/child only (no self/kernel_role/ROOT bypass), NOT_PRIVILEGED for self/kernel_role/siblings/grandchildren/unrelated, descriptor works for self/non-parent-child, error precedence (BAD_OBJECT -> NOT_PRIVILEGED -> BAD_METHOD -> UNDECLARED): PASS\n");
 
   // -------------------------------------------------------------------------
   // 9. RUN_FOR (9): GRANT を trap 内で直接撃つ
@@ -1980,6 +1983,7 @@ static void run_dispatcher_tests() {
   //      アドレス)。ヘッダは prev でつながり、戻りは 8 段すべてで素通しの出口 (1 段ずつの普通の戻り)。
   {
     constexpr uint32_t LEVELS = 8;
+    access::set_creator(C_ID, B_ID);
     fresh(ROOT_APP_ID, true);
     frame->mepc = A_PC;
     KERNEL::FRAME *cur = frame;
@@ -1989,7 +1993,7 @@ static void run_dispatcher_tests() {
       mark_regs(cur, 0x500 + 0x40 * i);
       cur->mepc = A_PC + 0x10 * i;
       cur->a0 = (uintptr_t)object_api::CALL_METHOD;
-      cur->a1 = B_ID;
+      cur->a1 = (i & 1u) ? C_ID : B_ID;
       cur->a2 = 0;
       cur->a3 = i;
       frames[i] = cur;

@@ -501,24 +501,23 @@ public:
   //  どちらも待たず・syscall を撃たず・ループしない。錠は取らない (kobj 経由だった
   //  従来も取っていなかった。表の書き換えと競っても、古い値で 1 回呼ぶだけ)。
 
-  // 呼び出し元 (caller_id) が対象 (target_id) を呼び出せるか、または方法記述子を作成できるかを判定する。
-  // 規則:
-  // - 呼び元が kernel 役 (kernel_role) なら相手を問わず可
-  // - 自分自身 (target_id == caller_id)
+  // 呼び出し元 (caller_id) が対象 (target_id) を CALL_METHOD (API 4) で呼び出せるかを判定する。
+  // 規則: 親子間のみ許可 (ROOT も例外にしない)。
   // - 親 (target_id == m_objects[caller_id].creator_object)
   // - 直接の子 (m_objects[target_id].creator_object == caller_id)
-  // は可。兄弟・孫・無関係は不可 (NOT_PRIVILEGED)。
+  // は可。自分自身・kernel_role・兄弟・孫・無関係は不可 (NOT_PRIVILEGED)。
   SHIZUKU_HOT bool can_call_method(uintptr_t caller_id, uintptr_t target_id) const {
-    if constexpr (KERNEL::CORE_COUNT == 1) {
-      if (caller_id >= OBJECT_COUNT_T || !m_objects[caller_id].created)
-        return false;
-      if (target_id >= OBJECT_COUNT_T || !m_objects[target_id].created)
-        return false;
-      const bool caller_is_kernel_role = m_objects[caller_id].kernel_role;
-      return caller_is_kernel_role || target_id == caller_id ||
-             m_objects[caller_id].creator_object == target_id ||
-             m_objects[target_id].creator_object == caller_id;
-    }
+    if (caller_id >= OBJECT_COUNT_T || !row_load(m_objects[caller_id].created))
+      return false;
+    if (target_id >= OBJECT_COUNT_T || !row_load(m_objects[target_id].created))
+      return false;
+    return row_load(m_objects[caller_id].creator_object) == target_id ||
+           row_load(m_objects[target_id].creator_object) == caller_id;
+  }
+
+  // 方法記述子の作成 (CREATE_METHOD_DESCRIPTOR, API 32) の認可を判定する。
+  // 規則: 自分自身・親・直接の子・kernel 役 (kernel_role) は可。兄弟・孫・無関係は不可。
+  bool can_create_method_descriptor(uintptr_t caller_id, uintptr_t target_id) const {
     if (caller_id >= OBJECT_COUNT_T || !row_load(m_objects[caller_id].created))
       return false;
     if (target_id >= OBJECT_COUNT_T || !row_load(m_objects[target_id].created))
@@ -629,7 +628,7 @@ public:
                  : method_resolution{false, {}};
     } else {
       // 行ごと写さず、判定と入場の形に要る欄だけを seq の間で読む (methods は選んだ 1 本だけ)。
-      //   呼び手の行も権限の 3 欄 (created / kernel_role / creator_object) を揃った組で読む必要があるので、
+      //   呼び手の行も権限の 2 欄 (created / creator_object) を揃った組で読む必要があるので、
       //   seq で守る (書き手が行を差し替える途中の欄を混ぜて権限を誤判定しないため)。
       if (id >= OBJECT_COUNT_T) {
         error = object_error::BAD_OBJECT;
@@ -643,7 +642,8 @@ public:
       }
       const bool tcreated = row_load(trow.created);
       const uint32_t tcreator = row_load(trow.creator_object);
-      const method_t selected = method < METHOD_COUNT_T ? row_load(trow.methods[method]) : nullptr;
+      const bool valid_method = method < METHOD_COUNT_T;
+      const method_t selected = valid_method ? row_load(trow.methods[method]) : nullptr;
       callee_row_view view_row;
       view_row.flags = row_load(trow.flags);
       view_row.kind = row_load(trow.kind);
@@ -653,7 +653,7 @@ public:
       view_row.region_limit = row_load(trow.region_limit);
       view_row.instance_generation = instance_generation_of(trow);
       view_row.native_route = row_load(trow.native_route);
-      if (row_load(trow.seq) != tseq || !tcreated) {
+      if (!tcreated) {
         error = object_error::BAD_OBJECT;
         return {false, {}};
       }
@@ -668,17 +668,16 @@ public:
         return {false, {}};
       }
       const bool ccreated = row_load(crow.created);
-      const bool ckernel = row_load(crow.kernel_role);
       const uint32_t ccreator = row_load(crow.creator_object);
       if (row_load(crow.seq) != cseq || row_load(trow.seq) != tseq) {
         error = object_error::BAD_OBJECT;
         return {false, {}};
       }
-      if (!ccreated || !(ckernel || caller_id == id || ccreator == id || tcreator == caller_id)) {
+      if (!ccreated || !(ccreator == id || tcreator == caller_id)) {
         error = object_error::NOT_PRIVILEGED;
         return {false, {}};
       }
-      if (method >= METHOD_COUNT_T) {
+      if (!valid_method) {
         error = object_error::BAD_METHOD;
         return {false, {}};
       }
