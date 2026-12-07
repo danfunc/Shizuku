@@ -10,7 +10,6 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstdio>
-#include <cstdarg>
 #include "shizuku/kernel.hpp"
 #include "shizuku/object_api.hpp"
 #include "shizuku/object_ids.hpp"
@@ -432,7 +431,7 @@ constexpr uint32_t ROUNDS = 2048;
 static ipc_breakdown::histogram ipc_compare_total;
 static ipc_breakdown::histogram ipc_compare_empty;
 #endif
-static char ipc_report_text[40 * 1024];
+static uint32_t ipc_report_words[14 * 1024 / sizeof(uint32_t)];
 static size_t ipc_report_size = 0;
 static bool ipc_report_overflow = false;
 #endif
@@ -579,20 +578,21 @@ void record_check(const char *name, bool ok, unsigned long got, unsigned long wa
 } // namespace
 
 #if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_COMPARE)
-void ipc_cdc_report::diag_printf(const char *format, ...) {
-  if (ipc_report_overflow) return;
-  va_list args;
-  va_start(args, format);
-  const size_t available = sizeof(ipc_report_text) - ipc_report_size;
-  const int written = vsnprintf(ipc_report_text + ipc_report_size, available, format, args);
-  va_end(args);
-  if (written < 0 || static_cast<size_t>(written) >= available) {
-    ipc_report_overflow = true;
-    while (ipc_report_size && ipc_report_text[ipc_report_size - 1] != '\n')
-      --ipc_report_size;
+void ipc_cdc_report::mark_incomplete() {
+  ipc_report_overflow = true;
+}
+
+void ipc_cdc_report::append(const char *format, renderer render, const uint32_t *words, size_t count) {
+  constexpr size_t capacity = sizeof(ipc_report_words) / sizeof(ipc_report_words[0]);
+  if (3 + count > capacity - ipc_report_size) {
+    mark_incomplete();
     return;
   }
-  ipc_report_size += static_cast<size_t>(written);
+  ipc_report_words[ipc_report_size++] = reinterpret_cast<uintptr_t>(format);
+  ipc_report_words[ipc_report_size++] = reinterpret_cast<uintptr_t>(render);
+  ipc_report_words[ipc_report_size++] = count;
+  for (size_t i = 0; i < count; ++i)
+    ipc_report_words[ipc_report_size++] = words[i];
 }
 
 void replay_ipc_report() {
@@ -600,20 +600,22 @@ void replay_ipc_report() {
   if (ipc_report_size == 0) return;
   if (cursor == 0) {
     BOARD::diag_printf("[IPC-REPLAY] bytes=%lu overflow=%u\n",
-                       (unsigned long)ipc_report_size, unsigned(ipc_report_overflow));
+                       (unsigned long)(ipc_report_size * sizeof(uint32_t)), unsigned(ipc_report_overflow));
     drain_diag_if_supported<BOARD>();
   }
   for (unsigned line = 0; line < 12 && cursor < ipc_report_size; ++line) {
-    size_t end = cursor;
-    while (end < ipc_report_size && ipc_report_text[end++] != '\n') {}
-    // The board formatter has a 384-byte line buffer. Split long histograms.
-    while (cursor < end) {
-      const size_t remaining = end - cursor;
-      const int count = remaining > 300 ? 300 : static_cast<int>(remaining);
-      BOARD::diag_printf("%.*s", count, ipc_report_text + cursor);
-      drain_diag_if_supported<BOARD>();
-      cursor += count;
-    }
+    using render_fn = int (*)(char *, size_t, const char *, const uint32_t *);
+    const auto format = reinterpret_cast<const char *>(ipc_report_words[cursor++]);
+    const auto render = reinterpret_cast<render_fn>(ipc_report_words[cursor++]);
+    const size_t count = ipc_report_words[cursor++];
+    static char text[384];
+    const int written = render(text, sizeof(text), format, ipc_report_words + cursor);
+    cursor += count;
+    if (written > 0 && static_cast<size_t>(written) < sizeof(text))
+      BOARD::diag_printf("%s", text);
+    else
+      BOARD::diag_printf("[IPC-REPLAY] line format failed\n");
+    drain_diag_if_supported<BOARD>();
   }
   if (cursor == ipc_report_size) cursor = 0;
 }

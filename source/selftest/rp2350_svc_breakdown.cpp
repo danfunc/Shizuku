@@ -60,6 +60,8 @@ void shizuku_ipc_route_report(const char *tag, const char *window) {
   for (unsigned c = 0; c < 3; ++c)
     for (unsigned a = 0; a < 3; ++a) {
       const auto d = g_ipc_routes.counts[c][0][a], g = g_ipc_routes.counts[c][1][a];
+      if ((c != 0 || a == 0) && (c != 1 || a != 0) && d == 0 && g == 0)
+        continue;  // Keep the target CALL and EXIT rows even when both counts are zero.
       ipc_report_sink::diag_printf(
           "[IPC-ROUTE] route=%s window=%s core=%lu caller=%s api=%lu direct=%lu generic=%lu valid=%u\n",
           tag, window, (unsigned long)g_route_core, callers[c], (unsigned long)apis[a],

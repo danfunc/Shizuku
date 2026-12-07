@@ -475,6 +475,7 @@ void report_all(const char *route_name, const state &s,
         (long long)m.lsu.sum, (long long)m.fold.sum, (long long)m.inst.sum);
     Board::diag_drain();
 
+    if constexpr (!requires { Board::summary_only; }) {
     if (m.cyc.base_locked) {
       Board::diag_printf("[IPC-BINS] route=%s id=%lu base=%lld bins=",
                          route_name, (unsigned long)i, (long long)m.cyc.base);
@@ -488,6 +489,7 @@ void report_all(const char *route_name, const state &s,
       }
       Board::diag_printf("\n");
       Board::diag_drain();
+    }
     }
   }
 }

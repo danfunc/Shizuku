@@ -1,6 +1,12 @@
 #ifndef SHIZUKU_SELFTEST_HPP
 #define SHIZUKU_SELFTEST_HPP
 #include <cstdint>
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_COMPARE)
+#include <array>
+#include <cstdio>
+#include <type_traits>
+#include <utility>
+#endif
 
 // カーネルの自己テスト (DESIGN §16)。破っても静かに壊れる不変条件はここで守る。
 // ★梯子式に組むこと: 1 段の最小プローブ → FP 活性 → N 段ネスト → 異常系。
@@ -36,9 +42,52 @@ void call_cost();
 void rp2350_u_cost();
 #if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_COMPARE)
 struct ipc_cdc_report {
-  static void diag_printf(const char *format, ...) __attribute__((format(printf, 1, 2)));
+  static constexpr bool summary_only = true;
+  template<class... Args>
+  static void diag_printf(const char *format, Args... args) {
+    if (!(fits(args) && ...)) {
+      mark_incomplete();
+      return;
+    }
+    const std::array<uint32_t, sizeof...(Args)> words{encode(args)...};
+    append(format, &render<Args...>, words.data(), words.size());
+  }
   // During selftest the reports go to the retained log. The stress loop drains CDC.
   static void diag_drain() {}
+
+private:
+  using renderer = int (*)(char *, size_t, const char *, const uint32_t *);
+  static void append(const char *format, renderer render, const uint32_t *words, size_t count);
+  static void mark_incomplete();
+
+  template<class T> static bool fits(T value) {
+    if constexpr (std::is_pointer_v<T>) {
+      static_assert(sizeof(T) == sizeof(uint32_t));
+      return true;
+    } else if constexpr (std::is_signed_v<T>) {
+      return value >= INT32_MIN && value <= INT32_MAX;
+    } else {
+      return value <= UINT32_MAX;
+    }
+  }
+  template<class T> static uint32_t encode(T value) {
+    if constexpr (std::is_pointer_v<T>) return reinterpret_cast<uintptr_t>(value);
+    else return static_cast<uint32_t>(value);
+  }
+  template<class T> static T decode(uint32_t word) {
+    if constexpr (std::is_pointer_v<T>) return reinterpret_cast<T>(static_cast<uintptr_t>(word));
+    else if constexpr (std::is_signed_v<T>) return static_cast<T>(static_cast<int32_t>(word));
+    else return static_cast<T>(word);
+  }
+  template<class... Args, size_t... I>
+  static int format_record(char *line, size_t size, const char *format,
+                           const uint32_t *words, std::index_sequence<I...>) {
+    return std::snprintf(line, size, format, decode<Args>(words[I])...);
+  }
+  template<class... Args>
+  static int render(char *line, size_t size, const char *format, const uint32_t *words) {
+    return format_record<Args...>(line, size, format, words, std::index_sequence_for<Args...>{});
+  }
 };
 void replay_ipc_report();
 #endif
