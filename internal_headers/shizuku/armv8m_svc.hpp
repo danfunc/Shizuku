@@ -1,6 +1,7 @@
 #ifndef SHIZUKU_ARMV8M_SVC_HPP
 #define SHIZUKU_ARMV8M_SVC_HPP
 #include "shizuku/armv8m_resume.hpp"
+#include "shizuku/kernel_object.hpp"
 #include "shizuku/service_profile.hpp"
 #include "shizuku/svc_direct.hpp"
 #include "shizuku/svc_inline_cnt.hpp"
@@ -56,7 +57,7 @@ template <svc_direct_kind Kind = svc_direct_kind::GET_CURRENT>
 [[gnu::always_inline]] inline void return_resumed(KERNEL::CONTEXT *context, KERNEL::THREAD &thread,
                                                   ARCH::core_num core, uint32_t exc_return, uint32_t api) {
   probe(3, exc_return, api);
-  armv8m_prepare_resume(thread, core);
+  armv8m_prepare_resume(thread, core, kernel_object_instance);
   probe(4, exc_return, api);
   // FPCA/SPSEL remain hardware-owned. Only nPRIV changes on an object switch.
   uint32_t next_control;

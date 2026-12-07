@@ -472,6 +472,15 @@ public:
   call_request callee_request(uintptr_t id, uintptr_t entry_pc) const;
 
   struct region_window { uintptr_t base; uintptr_t limit; };
+  [[gnu::always_inline]] inline bool return_region_is_closed(uintptr_t id) const {
+    if (id >= OBJECT_COUNT_T) return true;
+    const auto &row = m_objects[id];
+    const uint32_t before = row_load(row.seq);
+    // A stable zero limit disables Region 5 regardless of base or created.
+    return !(before & 1u) && row_load(row.region_limit) == 0 &&
+           row_load(row.seq) == before;
+  }
+
   [[gnu::always_inline]] inline region_window return_region(uintptr_t id) const {
     if constexpr (KERNEL::CORE_COUNT == 1) {
       if (id >= OBJECT_COUNT_T || !m_objects[id].created) return {0, 0};

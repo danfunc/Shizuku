@@ -16,6 +16,7 @@ extern "C" __attribute__((weak)) void shizuku_svc_breakdown_probe(uint32_t, uint
 #undef SHIZUKU_SVC_RAM_DEFINE_INSTANCES
 #include "shizuku/hot.hpp"
 #include "shizuku/armv8m_resume.hpp"
+#include "shizuku/kernel_object.hpp"
 #include "shizuku/cost_probe.hpp"
 #if defined(SHIZUKU_SELFTEST_PROGRESS) && SHIZUKU_SELFTEST_PROGRESS > 0
 #include "hardware/structs/watchdog.h"
@@ -32,7 +33,8 @@ extern "C" SHIZUKU_SVC_RAM shizuku_armv8m_context *shizuku_current_context() {
 extern "C" SHIZUKU_SVC_RAM shizuku_armv8m_context *shizuku_arm_prepare_restore() {
   const shizuku::ARCH::core_num core;
   auto &thread = shizuku::kernel_instance.current_thread_on(core.index());
-  return reinterpret_cast<shizuku_armv8m_context *>(shizuku::armv8m_prepare_resume(thread, core));
+  return reinterpret_cast<shizuku_armv8m_context *>(
+      shizuku::armv8m_prepare_resume(thread, core, shizuku::kernel_object_instance));
 }
 
 extern "C" SHIZUKU_SVC_RAM void shizuku_svc_dispatch(shizuku_armv8m_context *context) {
@@ -75,19 +77,23 @@ extern "C" SHIZUKU_SVC_RAM void shizuku_arm_pending_step() {
 extern "C" SHIZUKU_SVC_RAM void shizuku_restore_region_window() {
   using ARCH = shizuku::archs::armv8m<shizuku::chips::rp2350::chip::kMpuRegionCount,shizuku::chips::rp2350::chip::kNvicPriorityBits>;
   const ARCH::core_num core;
-  const auto *context = shizuku::kernel_instance.current_context();
+  auto &thread = shizuku::kernel_instance.current_thread_on(core.index());
+  auto *context = thread.context;
   // ★PMSAv8 は 32B 粒度。RLAR.LIMIT の取り方は grant_window_entry の注釈を見よ。
+  const bool unprivileged = ARCH::context_unprivileged(*context);
+  if (unprivileged)
+    shizuku::armv8m_refresh_resume_grant(
+        *context, thread.identity_object(), shizuku::kernel_object_instance);
   ARCH::apply_grant_window(context->region_base, context->region_limit, core);
-  const auto &thread = shizuku::kernel_instance.current_thread();
   // stack 窓は非特権のときだけ張る。特権は無効 (armv8m_prepare_resume と同じ規則)。
-  if (ARCH::context_unprivileged(*context))
+  if (unprivileged)
     ARCH::apply_stack_window(thread.stack_rbar, thread.stack_rlar, core);
   else
     ARCH::apply_stack_window(ARCH::PRIVILEGED_STACK_RBAR, ARCH::PRIVILEGED_STACK_RLAR, core);
 
   // 非特権へ戻るときだけ、その thread のオブジェクトの窓にそろえる (すでにそうなら書かない)。
   // 特権へ戻るときは窓を触らない: 特権は窓に制限されず、次に非特権へ入るときに張り直す。
-  if (ARCH::context_unprivileged(*context))
+  if (unprivileged)
     ARCH::switch_caller_protection(thread.identity_object(), core);
   ARCH::mpu_sync(core);
 }

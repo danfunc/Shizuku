@@ -281,11 +281,20 @@ template <class K, class KObj, bool CheckCallCount = true, bool WithResult = fal
       }
     }
     if (restore) {
+      bool closed = caller_is_dispatch;
+      if constexpr (requires { A::GRANT_REGION_INDEX; kobj.return_region_is_closed(caller_object); }) {
+        if (!closed && !scrub && is_call && caller_privileged && A::context_privileged(context))
+          closed = kobj.return_region_is_closed(caller_object);
+      }
       frame = resume_frame_at<A, WithResult>(
           context, ret_pc, ret_sp, caller_privileged, scrub, core, error, value);
-      const auto window = resolve_return_region_window(
-          kobj, caller_via, K::LEDGER_DISPATCH, caller_object);
-      A::set_region_window(context, window.base, window.limit);
+      // resume_frame_at has already set the context window to {0, 0}.
+      if (!closed) {
+        const auto window = kobj.return_region(caller_object);
+        A::set_region_window(context, window.base, window.limit);
+      } else if constexpr (!requires { A::GRANT_REGION_INDEX; }) {
+        A::set_region_window(context, 0, 0);
+      }
       if (!caller_is_dispatch && !A::context_privileged(context)) {
         if constexpr (requires { A::set_unprivileged_resume_metadata(*frame, ret_sp, A::trusted_stack_top(), scrub); }) {
           A::set_unprivileged_resume_metadata(*frame, ret_sp, A::trusted_stack_top(), scrub);
@@ -713,6 +722,15 @@ template <class K, class KObj, bool Forward>
     // 戻りの再開フレームは今の trap フレームと重なりうるので、戻り値は先に読んでおく。
     const uintptr_t value = A::arg(*frame, 2);
     const uintptr_t error = A::arg(*frame, 3);
+    if constexpr (!Forward && requires { A::GRANT_REGION_INDEX; }) {
+      // A validated single pop needs neither an unwind loop nor a scrub.
+      if (count == 1) {
+        if (!pop_in_place_impl<K, KObj, true, true>(
+                kobj, thread, context, frame, true, false, core, error, value))
+          return status::CORRUPT;
+        return status::DONE;
+      }
+    }
     // FORWARD_CHILD_EXIT は親ハンドラが子を取り上げて戻す巻き戻しなので、1 段でも消去の目印。
     if (!unwind_in_place<K, KObj, true>(kobj, thread, context, frame, count, Forward, core, error, value))
       return status::CORRUPT;

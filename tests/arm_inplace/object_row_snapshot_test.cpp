@@ -46,6 +46,9 @@ struct dispatcher_test_access {
   static void flags(objects &o, unsigned id, uintptr_t value) {
     o.m_objects[id].flags = value;
   }
+  static void set_grant_limit(objects &o, unsigned id, uint32_t limit) {
+    o.m_objects[id].region_limit = limit;
+  }
   static bool begin(objects &o, unsigned id) { return objects::row_write_begin(o.m_objects[id]); }
   static void end(objects &o, unsigned id) { objects::row_write_end(o.m_objects[id]); }
 };
@@ -82,6 +85,16 @@ int main() {
   access::end(o, 2);
   live = o.return_region(2);
   assert(live.base == 0x1000 && live.limit == 0x2000);
+  assert(!o.return_region_is_closed(2));
+  assert(access::begin(o, 2));
+  access::set_grant_limit(o, 2, 0);
+  assert(!o.return_region_is_closed(2)); // zero from an uncommitted row
+  access::end(o, 2);
+  assert(o.return_region_is_closed(2)); // stable zero, even with the old base
+  assert(access::begin(o, 2));
+  access::set_grant_limit(o, 2, 0x2000);
+  access::end(o, 2);
+  assert(!o.return_region_is_closed(2));
   access::sequence(o, 2, 1);
   assert(!access::begin(o, 2));
   result = o.resolve_method_view(2, 0, 1, error, entry);

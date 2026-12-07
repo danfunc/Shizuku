@@ -22,6 +22,18 @@ struct armv8m_resume_host_board {
 
 namespace shizuku::archs {
 struct armv8m_resume_host : armv8m<8, 4> {
+  using base_arch = armv8m<8, 4>;
+  struct host_fp_state {
+    static void materialize() {}
+  };
+
+  static exception_frame_t *call_resume_at(context_t &context, uintptr_t pc,
+      uintptr_t sp, bool privileged, uintptr_t base, uintptr_t limit, bool scrub,
+      core_num core, uintptr_t r0, uintptr_t r1) {
+    return base_arch::call_resume_at<host_fp_state>(
+        context, pc, sp, privileged, base, limit, scrub, core, r0, r1);
+  }
+
   static inline unsigned grant_calls = 0;
   static inline uintptr_t last_grant_base = 0;
   static inline uintptr_t last_grant_limit = 0;
@@ -78,6 +90,8 @@ struct resume_host_kernel {
   using BOARD = shizuku::BOARD;
   using CONTEXT = ARCH::context_t;
   using THREAD = templates::thread<CONTEXT>;
+  using FRAME = ARCH::exception_frame_t;
+  static constexpr uint8_t LEDGER_CALL = 1, LEDGER_DISPATCH = 2, LEDGER_DESCRIPTOR_CALL = 3;
 
   unsigned pending_step_calls = 0;
 
