@@ -1,5 +1,7 @@
 # RP2350 U→U / U→P 命令数トレース (中間成果、2026-12-07)
 
+**目的 (U→U − P→P の関数別分解と削減見積り) は未達。**
+
 状態: **A は実行済み (事実)、B は静的読解による推定、C は未実行・未検証。**
 U→U と U→P の命令数・store 数・DSB 数はまだ測っていない。
 
@@ -55,7 +57,9 @@ P→P では MPU への store も DSB も 0 である。これは期待どおり
 
 ### B-1. 分岐・書込み箇所の上位 10 (MPU 区間、ce41059)
 
-| # | file:line | 内容 | 未実行命令 (上限) | 出現関数 |
+この表の数値は **P→P で未実行だった PC 数**である。U→U の差でも順位でもなく、削減判断に使えない。
+
+| # | file:line | 内容 | P→P 未実行 PC 数 | 出現関数 |
 |---|---|---|---:|---|
 | 1 | `arch/armv8m/armv8m.hpp:719` | `region_matches`: 影 (`s_programmed_region`) と比較。同じなら書かない | 181 | call_method (region_program の展開先) |
 | 2 | `arch/armv8m/armv8m.hpp:929` | `ppb::mpu->rnr = index` (MPU store) | 87 | ensure_object_window |
@@ -78,20 +82,21 @@ P→P では MPU への store も DSB も 0 である。これは期待どおり
 - 呼び (callee) の object window: DATA と MMIO の region_program → 各 3 store まで (`armv8m.hpp:987-992`, `:974-977`)。
 - 呼び先 U の再開 (`armv8m_resume.hpp:41-53`, U 分岐): GRANT (region 5) と STACK (region 2) → 各 3 store まで、続いて `mpu_sync` で DSB 1 回。
 - 戻り (exit): 呼び元の object window (`native_call.hpp:298-306`, `armv8m.hpp:994-996`) → 6 store まで。続いて U 再開で GRANT/STACK 6 store まで、DSB 1 回。
-- 上限: store 24、DSB 2。
-- 実機の計測値 (参照値、指示より): store 12、DSB 2。上限との差は影の一致による省略と推定 (推定)。DSB 2 は一致する。
+- 上限 (静的): store 24、DSB 2。
+- 参照値 (指示より、この環境では未測定): store 12、DSB 2。DSB 2 は上限と一致する。
+- store 上限 24 と参照 12 の差を「影の一致による省略」で説明する文は**未確認**。実際の影の値を見ていないため、差の原因は特定していない。
 
 ### B-3. 削減候補 (保護範囲不変を条件とする)
 
 | 候補 | 内容 | 削減見積り (上限) | 成立根拠 | 判定 |
 |---|---|---|---|---|
 | R1 | 影と同じ region は書かない | 既に実装済み (`armv8m.hpp:719`, `:925-927`) | 影の定義 `armv8m.hpp:704-710` | 追加削減なし |
-| R2 | U 再開の ceiling 検査 (`armv8m_resume.hpp:41-43`) を外す | 約 18 命令 (exit_method、行 #10) | 検査は保護ではなく不変条件の検査。外すと保護範囲は変わらないが、ceiling の不変条件 (push 時に保証) が**未確認** | 候補。根拠が要る |
+| R2 | (取り下げ) ceiling 検査 (`armv8m_resume.hpp:41-43`) の削除 | — | panic する安全検査のため、削減候補から外す。さらに、この関数が IPC の直接経路で実行されるかは**未確認** (A の P→P 表には現れない) | 取り下げ |
 | R3 | DSB (`mpu_sync`) を 1 回減らす | DSB 1 回 (往復で 2 → 1) | 例外復帰が MPU 変更の完了を保証するかは**未確認**。外すと保護が遅れる可能性 | **候補にしない** (ARM ARM 確認が要る) |
 | R4 | 版 (`s_object_window_seq`) の検査を省く | ensure の fast path の数命令ずつ | 2 core で競合し得るので、保護範囲は変わり得る | **候補にしない** |
 | R5 | object window / stack window の書込みを減らす | 0 (書込みは保護の変化そのもの) | 呼び・戻りで窓が変わるのは必要 | 候補なし |
 
-結論 (推定): 「保護範囲不変」の条件では、削減候補は小さい。R2 だけが根拠付きで候補になりうる (約 18 命令の上限)。大きな費用 (object window と GRANT/STACK の書込み、DSB 2) は保護のために必要。
+結論 (推定): 「保護範囲不変」の条件で残る削減候補は、根拠付きでは見つかっていない。大きな費用 (object window と GRANT/STACK の書込み、DSB 2) は保護のために必要と見られる。ただし U→U の関数別分解が未達のため、削減見積りは未達。
 
 ## C. 未実行の道具 (trace_uu.py)
 
@@ -102,6 +107,11 @@ P→P では MPU への store も DSB も 0 である。これは期待どおり
 - 未実装の理由: U 呼び元・呼び先の object 作成、stack window、MPU 影の定常値は、ELF だけからは確定できない。推測で埋めない。
 - 参照すべき根拠: `exp/ipc-uu-inline-cnt-20261207` の `source/selftest/rp2350_svc_inline_cnt.cpp:1155-1156, :1248, :1281-1282` (影の退避・上書き・復元)。製品側の nPRIV の出どころは `internal_headers/shizuku/armv8m_svc.hpp:65`。
 - 実行: 未実行。unicorn 不可 (上記の sysctl)。
+- 上層が sandbox 外で実行するコマンド (未実行。U→U/U→P は未実装なので、この時点の trace_uu.py は P→P 経路の元の trace.py と同じ動きで、そのまま使えるのは trace.py):
+  ```
+  E=/Users/ishigakiyua/github/Shizuku/.evidence-inline-cnt/cut1-20261207; $E/venv/bin/python docs/record/measurements/rp2350-ipc-insn-audit-20261207/trace.py $E/ce41059.elf <outdir> depth1
+  ```
+  `<outdir>` は書込み先の接頭辞 (例: `$TMPDIR/p1/ce41059-depth1`)。期待値は P→P で API4=479、API33=452。
 
 ## 仮定と未確認
 
