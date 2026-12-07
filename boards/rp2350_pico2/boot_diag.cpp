@@ -17,18 +17,21 @@ namespace diag = shizuku::boards::rp2350_boot_diag;
 using chip = shizuku::chips::rp2350::chip;
 // No initializers: SDK CRT0 copies neither .uninitialized_data nor these records.
 volatile diag::record saved __attribute__((section(".uninitialized_data.shizuku_boot_diag"), used));
+volatile diag::record saved_primary[2]
+    __attribute__((section(".uninitialized_data.shizuku_boot_diag"), used));
 alignas(512) uint32_t early_vectors[128] __attribute__((section(".uninitialized_data.shizuku_boot_vectors")));
 diag::record previous;
+diag::record previous_primary;
 bool recovery_pending;
 bool monitoring;
 bool owns_watchdog;
 
-diag::record load() {
+diag::record load(const volatile diag::record &saved) {
   return {saved.tag, saved.version, saved.stage, saved.stage_inverse, saved.kind,
           saved.pc, saved.cfsr, saved.lr, saved.xpsr, saved.hfsr, saved.mmfar, saved.bfar,
           saved.exc_return, saved.sp, saved.core, saved.checksum};
 }
-void store(diag::record r) {
+void save_record(volatile diag::record &saved, diag::record r) {
   r = diag::seal(r);
   saved.tag = 0; // commit last, so a reset during the write cannot validate a torn record
   saved.version = r.version; saved.stage = r.stage; saved.stage_inverse = r.stage_inverse;
@@ -37,6 +40,10 @@ void store(diag::record r) {
   saved.exc_return = r.exc_return; saved.sp = r.sp; saved.core = r.core; saved.checksum = r.checksum;
   __asm volatile("dsb" ::: "memory");
   saved.tag = r.tag;
+  __asm volatile("dsb" ::: "memory");
+}
+void store(diag::record r) {
+  save_record(saved, r);
   watchdog_hw->scratch[1] = r.stage;
   watchdog_hw->scratch[2] = r.pc;
   watchdog_hw->scratch[3] = r.cfsr;
@@ -50,10 +57,16 @@ void install_faults() {
   __asm volatile("dsb\nisb" ::: "memory");
 }
 void early() {
-  previous = load();
+  previous = load(saved);
   // Do not call a ROM helper before SDK bootrom initialization (00050).
   const bool reset = watchdog_hw->reason != 0;
   recovery_pending = diag::recover(previous, reset);
+  const auto interrupted_exception = previous.xpsr & 0x1ffu;
+  if (recovery_pending && previous.kind == diag::fault && previous.core < 2 &&
+      interrupted_exception >= 3 && interrupted_exception <= 6)
+    previous_primary = load(saved_primary[previous.core]);
+  for (auto &slot : saved_primary)
+    slot.tag = 0;
   if (!recovery_pending && reset && watchdog_hw->scratch[0] == diag::magic) {
     previous = diag::seal({0, 0, watchdog_hw->scratch[1], 0, diag::scratch_only,
                            watchdog_hw->scratch[2], watchdog_hw->scratch[3]});
@@ -99,14 +112,14 @@ extern "C" void shizuku_rp2350_boot_stage(uint32_t stage) {
   }
 }
 extern "C" void shizuku_rp2350_boot_fault(uint32_t exc_return, uintptr_t raw_sp) {
-  // Expected Thread/PSP faults still follow the existing kernel recovery path.
-  if (!diag::fatal_fault(monitoring, exc_return)) return;
+  const bool fatal = diag::fatal_fault(monitoring, exc_return);
   const uint32_t cfsr = scb_hw->cfsr;
   // SDK describes MMFSR as one byte: architectural MUNSTKERR/MSTKERR/MLSPERR = bits 3..5.
   constexpr uint32_t mmfsr_frame_errors = 0x38u;
   const uint32_t stack_errors = mmfsr_frame_errors | M33_CFSR_BFSR_UNSTKERR_BITS |
       M33_CFSR_BFSR_STKERR_BITS | M33_CFSR_BFSR_LSPERR_BITS | M33_CFSR_UFSR_STKOF_BITS;
-  diag::record r = load();
+  diag::record r{};
+  r.stage = saved.stage;
   r.kind = diag::fault; r.pc = 0; r.lr = 0; r.xpsr = 0;
   r.cfsr = cfsr; r.hfsr = scb_hw->hfsr; r.mmfar = scb_hw->mmfar; r.bfar = scb_hw->bfar;
   r.exc_return = exc_return; r.sp = raw_sp; r.core = chip::core_id();
@@ -114,6 +127,11 @@ extern "C" void shizuku_rp2350_boot_fault(uint32_t exc_return, uintptr_t raw_sp)
     // Same basic core-frame layout as arch/armv8m::exception_frame_t; no FP instructions here.
     const auto *frame = reinterpret_cast<const volatile uint32_t *>(raw_sp);
     r.lr = frame[5]; r.pc = frame[6]; r.xpsr = frame[7];
+  }
+  // Save before CTX_SAVE and before fault_dispatch clears CFSR.
+  if (!fatal) {
+    save_record(saved_primary[r.core], r);
+    return;
   }
   store(r);
   watchdog_reboot(0, 0, 0); // immediate trigger works even before timer/USB initialization
@@ -130,6 +148,16 @@ extern "C" void shizuku_rp2350_boot_recover_if_needed() {
     printf("[RP2350_BOOT_PREV] lr=%08lx xpsr=%08lx sp=%08lx excret=%08lx mmfar=%08lx bfar=%08lx\n",
            (unsigned long)previous.lr, (unsigned long)previous.xpsr, (unsigned long)previous.sp,
            (unsigned long)previous.exc_return, (unsigned long)previous.mmfar, (unsigned long)previous.bfar);
+    if (diag::valid(previous_primary) && previous_primary.stage == previous.stage &&
+        previous_primary.core == previous.core) {
+      const auto &r = previous_primary;
+      printf("[RP2350_BOOT_PRIMARY] stage=%lu core=%lu pc=%08lx lr=%08lx sp=%08lx xpsr=%08lx\n",
+             (unsigned long)r.stage, (unsigned long)r.core, (unsigned long)r.pc,
+             (unsigned long)r.lr, (unsigned long)r.sp, (unsigned long)r.xpsr);
+      printf("[RP2350_BOOT_PRIMARY] cfsr=%08lx mmfar=%08lx bfar=%08lx excret=%08lx\n",
+             (unsigned long)r.cfsr, (unsigned long)r.mmfar, (unsigned long)r.bfar,
+             (unsigned long)r.exc_return);
+    }
     fflush(stdout);
     sleep_ms(250); // USB IRQ/alarm polling works without Shizuku bootstrap
   }
