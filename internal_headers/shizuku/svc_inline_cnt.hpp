@@ -38,6 +38,25 @@ struct shizuku_svc_inline_cnt_scratch_t {
   uint32_t exit_control;
   shizuku_svc_inline_cnt_window_t windows[4];
   uint32_t active_window; // zero outside MPU windows, otherwise one plus the index
+  uint32_t batch_direct_calls;
+  uint32_t generic_hits;
+  uint32_t batch_privilege_ok;
+  uint32_t expected_u_caller;
+  uint32_t expected_u_callee;
+};
+
+struct shizuku_svc_inline_cnt_loop_record_t {
+  uint32_t call_cycles;
+  uint32_t empty_cycles;
+  uint16_t call_writes;
+  uint16_t empty_writes;
+  uint16_t call_dsb;
+  uint16_t empty_dsb;
+  uint16_t direct_calls;
+  uint16_t executed_calls;
+  uint16_t generic_hits;
+  uint8_t valid_samples;
+  uint8_t flags; // bit0: ok, bit1: privilege_ok, bit2: net_valid
 };
 
 struct shizuku_svc_inline_cnt_interval_t {
@@ -56,6 +75,7 @@ struct shizuku_svc_inline_cnt_api_record_t {
   uint32_t periods;       // accepted consecutive-call periods (kPeriod statistic)
   uint32_t writes[4];
   uint32_t dsb[4];
+  shizuku_svc_inline_cnt_loop_record_t loop;
 };
 
 struct shizuku_svc_inline_cnt_record_t {
@@ -76,9 +96,13 @@ extern volatile shizuku_svc_inline_cnt_record_t shizuku_rp2350_svc_inline_cnt_re
 namespace shizuku::svc_inline_cnt {
 
 inline constexpr uint32_t kMagic = 0x53494E43u; // "SINC"
-inline constexpr uint32_t kVersion = 2u;
+inline constexpr uint32_t kVersion = 3u;
 inline constexpr uint32_t kRounds = 1024u;
 inline constexpr uint32_t kWarmupRounds = 32u;
+inline constexpr uint32_t kLoopSamples = 9u;
+inline constexpr uint8_t kLoopFlagOk = 1u << 0;
+inline constexpr uint8_t kLoopFlagPrivilegeOk = 1u << 1;
+inline constexpr uint8_t kLoopFlagNetValid = 1u << 2;
 inline constexpr size_t kIntervalCount = 16u;
 // Consecutive-call period sampling: blocks of back-to-back calls (block 0 is warm-up).
 inline constexpr uint32_t kPeriodBlockLen = 32u;
@@ -92,12 +116,22 @@ inline constexpr uintptr_t kDwtCyccntAddress = 0xE0001004u;
 
 using scratch_t = shizuku_svc_inline_cnt_scratch_t;
 using interval_stat_t = shizuku_svc_inline_cnt_interval_t;
+using loop_record_t = shizuku_svc_inline_cnt_loop_record_t;
 using api_record_t = shizuku_svc_inline_cnt_api_record_t;
 using record_t = shizuku_svc_inline_cnt_record_t;
 using window_t = shizuku_svc_inline_cnt_window_t;
 
 enum sample_phase : uint32_t {
-  kDisarmed, kArmed, kCallUnderway, kCallCaptured, kExitUnderway, kExitCaptured,
+  kDisarmed,
+  kArmed,
+  kCallUnderway,
+  kCallCaptured,
+  kExitUnderway,
+  kExitCaptured,
+  kBatchArmed,
+  kBatchCallUnderway,
+  kBatchCallCaptured,
+  kBatchExitUnderway,
 };
 
 enum mpu_window : uint32_t {
@@ -135,8 +169,9 @@ struct interval_hist_t {
   uint32_t max;
 };
 
+// kPeriod is reduced after kT0ToT1..kExitResume are finalized, reusing hists[0].
 struct workspace_t {
-  interval_hist_t hists[kIntervalCount];
+  interval_hist_t hists[kPeriod];
 };
 
 static_assert(sizeof(api_record_t::intervals) == kIntervalCount * sizeof(interval_stat_t));
@@ -316,6 +351,70 @@ inline uint32_t collect_block_periods(const uint32_t (&t1)[N], const bool (&good
   return accepted;
 }
 
+constexpr uint16_t saturating_u16(uint32_t value) {
+  return value > UINT16_MAX ? UINT16_MAX : static_cast<uint16_t>(value);
+}
+
+struct loop_net_stat_t {
+  bool valid;
+  uint32_t net_cycles;
+  uint32_t per_call_whole;
+  uint32_t per_call_rem;
+  uint32_t per_call_int;
+  uint32_t per_call_frac;
+  uint32_t net_writes;
+  uint32_t writes_whole;
+  uint32_t writes_rem;
+  uint32_t writes_int;
+  uint32_t writes_frac;
+  uint32_t net_dsb;
+  uint32_t dsb_whole;
+  uint32_t dsb_rem;
+  uint32_t dsb_int;
+  uint32_t dsb_frac;
+};
+
+constexpr bool scaled_tenths_u32(uint32_t net, uint32_t rounds,
+                                 uint32_t &whole, uint32_t &rem,
+                                 uint32_t &rounded_int, uint32_t &rounded_frac) {
+  if (rounds == 0u) return false;
+  const uint64_t scaled = static_cast<uint64_t>(net) * 10ull + static_cast<uint64_t>(rounds / 2u);
+  const uint64_t tenths = scaled / static_cast<uint64_t>(rounds);
+  if (tenths > static_cast<uint64_t>(UINT32_MAX)) return false;
+  whole = net / rounds;
+  rem = net % rounds;
+  const uint32_t tenths32 = static_cast<uint32_t>(tenths);
+  rounded_int = tenths32 / 10u;
+  rounded_frac = tenths32 % 10u;
+  return true;
+}
+
+// Subtract empty-loop overhead from N-call loop totals and compute per-roundtrip
+// cycles, MPU writes, and DSB counts (fail closed on N==0, empty>total, or overflow).
+constexpr loop_net_stat_t compute_loop_net(
+    uint32_t total_cycles, uint32_t empty_cycles, uint32_t rounds,
+    uint32_t call_writes = 0u, uint32_t empty_writes = 0u,
+    uint32_t call_dsb = 0u, uint32_t empty_dsb = 0u) {
+  if (rounds == 0u || empty_cycles > total_cycles ||
+      empty_writes > call_writes || empty_dsb > call_dsb) {
+    return {};
+  }
+  loop_net_stat_t out{};
+  out.net_cycles = total_cycles - empty_cycles;
+  out.net_writes = call_writes - empty_writes;
+  out.net_dsb = call_dsb - empty_dsb;
+  if (!scaled_tenths_u32(out.net_cycles, rounds, out.per_call_whole, out.per_call_rem,
+                         out.per_call_int, out.per_call_frac) ||
+      !scaled_tenths_u32(out.net_writes, rounds, out.writes_whole, out.writes_rem,
+                         out.writes_int, out.writes_frac) ||
+      !scaled_tenths_u32(out.net_dsb, rounds, out.dsb_whole, out.dsb_rem,
+                         out.dsb_int, out.dsb_frac)) {
+    return {};
+  }
+  out.valid = true;
+  return out;
+}
+
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
 
 [[gnu::always_inline]] inline uint32_t read_cyccnt() {
@@ -374,39 +473,81 @@ inline uint32_t collect_block_periods(const uint32_t (&t1)[N], const bool (&good
       ::: "r3", "r12", "memory");
 }
 
+[[gnu::always_inline]] inline void record_generic_hit(uint32_t core) {
+  if (core != 0) return;
+  auto &sample = g_svc_inline_cnt_scratch;
+  if (sample.phase != kDisarmed) {
+    sample.generic_hits = sample.generic_hits + 1u;
+  }
+}
+
 [[gnu::always_inline]] inline void begin_call(uint32_t core, uint32_t object, uint32_t api,
                                               uint32_t control) {
+  if (core != 0) return;
   auto &sample = g_svc_inline_cnt_scratch;
-  if (core == 0 && sample.phase == kArmed &&
-      sample.expected_parent == object && sample.expected_api == api) {
-    record_call_enter();
-    sample.call_control = control;
-    sample.phase = kCallUnderway;
+  const uint32_t phase = sample.phase;
+  if (phase == kArmed) {
+    if (sample.expected_parent == object && sample.expected_api == api) {
+      record_call_enter();
+      sample.call_control = control;
+      sample.phase = kCallUnderway;
+    }
+  } else if (phase == kBatchArmed) {
+    if (sample.expected_parent == object && sample.expected_api == api) {
+      if ((control & 1u) != sample.expected_u_caller) sample.batch_privilege_ok = 0u;
+      sample.phase = kBatchCallUnderway;
+    }
   }
 }
 
 [[gnu::always_inline]] inline void begin_exit(uint32_t core, uint32_t object, uint32_t control) {
+  if (core != 0) return;
   auto &sample = g_svc_inline_cnt_scratch;
-  if (core == 0 && sample.phase == kCallCaptured && sample.expected_child == object) {
-    record_exit_enter();
-    sample.exit_control = control;
-    sample.phase = kExitUnderway;
+  const uint32_t phase = sample.phase;
+  if (phase == kCallCaptured) {
+    if (sample.expected_child == object) {
+      record_exit_enter();
+      sample.exit_control = control;
+      sample.phase = kExitUnderway;
+    }
+  } else if (phase == kBatchCallCaptured) {
+    if (sample.expected_child == object) {
+      if ((control & 1u) != sample.expected_u_callee) sample.batch_privilege_ok = 0u;
+      sample.phase = kBatchExitUnderway;
+    }
   }
 }
 
 [[gnu::always_inline]] inline void finish_call(uint32_t core, uint32_t object) {
+  if (core != 0) return;
   auto &sample = g_svc_inline_cnt_scratch;
-  if (core == 0 && sample.phase == kCallUnderway && sample.expected_child == object) {
-    record_call_exit();
-    sample.phase = kCallCaptured;
+  const uint32_t phase = sample.phase;
+  if (phase == kCallUnderway) {
+    if (sample.expected_child == object) {
+      record_call_exit();
+      sample.phase = kCallCaptured;
+    }
+  } else if (phase == kBatchCallUnderway) {
+    if (sample.expected_child == object) {
+      sample.phase = kBatchCallCaptured;
+    }
   }
 }
 
 [[gnu::always_inline]] inline void finish_exit(uint32_t core, uint32_t object) {
+  if (core != 0) return;
   auto &sample = g_svc_inline_cnt_scratch;
-  if (core == 0 && sample.phase == kExitUnderway && sample.expected_parent == object) {
-    record_exit_exit();
-    sample.phase = kExitCaptured;
+  const uint32_t phase = sample.phase;
+  if (phase == kExitUnderway) {
+    if (sample.expected_parent == object) {
+      record_exit_exit();
+      sample.phase = kExitCaptured;
+    }
+  } else if (phase == kBatchExitUnderway) {
+    if (sample.expected_parent == object) {
+      sample.batch_direct_calls = sample.batch_direct_calls + 1u;
+      sample.phase = kBatchArmed;
+    }
   }
 }
 
@@ -415,11 +556,22 @@ inline uint32_t collect_block_periods(const uint32_t (&t1)[N], const bool (&good
   auto &sample = g_svc_inline_cnt_scratch;
   const uint32_t phase = sample.phase;
   uint32_t window;
-  if (phase == kCallUnderway) window = resume ? kCallResumeWindow : kCallNativeWindow;
-  else if (phase == kExitUnderway) window = resume ? kExitResumeWindow : kExitNativeWindow;
-  else return;
+  bool timed = false;
+  if (phase == kCallUnderway) {
+    window = resume ? kCallResumeWindow : kCallNativeWindow;
+    timed = true;
+  } else if (phase == kExitUnderway) {
+    window = resume ? kExitResumeWindow : kExitNativeWindow;
+    timed = true;
+  } else if (phase == kBatchCallUnderway) {
+    window = resume ? kCallResumeWindow : kCallNativeWindow;
+  } else if (phase == kBatchExitUnderway) {
+    window = resume ? kExitResumeWindow : kExitNativeWindow;
+  } else {
+    return;
+  }
   sample.active_window = window + 1u;
-  sample.windows[window].cycles = read_cyccnt();
+  if (timed) sample.windows[window].cycles = read_cyccnt();
 }
 
 [[gnu::always_inline]] inline void end_mpu(uint32_t core) {
@@ -427,9 +579,11 @@ inline uint32_t collect_block_periods(const uint32_t (&t1)[N], const bool (&good
   auto &sample = g_svc_inline_cnt_scratch;
   const uint32_t active = sample.active_window;
   if (active != 0) {
-    auto &window = sample.windows[active - 1u];
-    const uint32_t end = read_cyccnt();
-    window.cycles = end - window.cycles;
+    if (sample.phase < kBatchArmed) {
+      auto &window = sample.windows[active - 1u];
+      const uint32_t end = read_cyccnt();
+      window.cycles = end - window.cycles;
+    }
     sample.active_window = 0;
   }
 }

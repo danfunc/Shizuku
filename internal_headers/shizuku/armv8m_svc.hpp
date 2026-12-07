@@ -104,6 +104,9 @@ template <svc_direct_kind Kind = svc_direct_kind::GET_CURRENT>
   uint32_t control;
   asm volatile("mrs %0, psp\nmrs %1, control" : "=r"(psp), "=r"(control) :: "memory");
   auto &kernel = kernel_instance;
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+  svc_inline_cnt::record_generic_hit(core.index());
+#endif
   auto *context = kernel.current_thread_on(core.index()).context;
   const uint32_t api = reinterpret_cast<ARCH::exception_frame_t *>(psp)->r0;
   if constexpr (route_cost_probe_enabled)

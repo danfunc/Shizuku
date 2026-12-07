@@ -27,15 +27,6 @@ __attribute__((used)) volatile shizuku_svc_inline_cnt_record_t shizuku_rp2350_sv
 };
 
 shizuku::svc_inline_cnt::workspace_t g_svc_inline_cnt_workspace = {};
-
-// The boot selftest runs rp2350_u_cost before this fixture. Its code and stub
-// pool are idle here, and its per-object data windows belong to the same IDs.
-uintptr_t u_cost_parent_worker(uintptr_t, uintptr_t, uintptr_t, uintptr_t);
-uintptr_t u_cost_child_worker(uintptr_t, uintptr_t, uintptr_t, uintptr_t);
-void u_cost_code_begin();
-extern const char u_cost_code_end[];
-extern unsigned char u_cost_stub_pool_begin[];
-extern unsigned char u_cost_stub_pool_end[];
 } // extern "C"
 
 extern uint8_t u_cost_p_data_pool[256];
@@ -55,6 +46,7 @@ constexpr uintptr_t OBJECT_INLINE_U_CHILD = object_id::cost_u_child;
 constexpr uintptr_t METHOD_MAIN = 0;
 constexpr uintptr_t kApi4 = static_cast<uintptr_t>(object_api::CALL_METHOD);
 constexpr uintptr_t kApi33 = static_cast<uintptr_t>(object_api::CALL_METHOD_DESCRIPTOR);
+constexpr uintptr_t kApiCreateDesc = static_cast<uintptr_t>(object_api::CREATE_METHOD_DESCRIPTOR);
 constexpr uintptr_t kOk = static_cast<uintptr_t>(object_error::OK);
 constexpr uintptr_t kSampleArg = 41u;
 constexpr uintptr_t kSampleReply = 42u;
@@ -66,19 +58,165 @@ constexpr size_t kApisPerMode = 2;
 constexpr size_t kConditionCount = kModeCount * kApisPerMode;
 static_assert(sizeof(record_t::conditions) / sizeof(api_record_t) == kConditionCount);
 
-// Single-call commands and the child-id slot from u_cost_parent_worker.
-constexpr uintptr_t kUCreateDescriptor = 4u;
-constexpr uintptr_t kUCallApi4 = 14u;
-constexpr uintptr_t kUCallApi33 = 17u;
-constexpr size_t kUChildSlot = 0u;
-constexpr size_t kUApi4ValueSlot = 10u;
-constexpr size_t kUApi33ValueSlot = 15u;
+// Commands and u_cost_p_data_pool slots for inline_cnt_loop_parent_worker.
+constexpr uintptr_t kCmdCreateDescriptor = 1u;
+constexpr uintptr_t kCmdSingleApi4 = 2u;
+constexpr uintptr_t kCmdSingleApi33 = 3u;
+constexpr uintptr_t kCmdEmptyApi4 = 4u;
+constexpr uintptr_t kCmdCallApi4 = 5u;
+constexpr uintptr_t kCmdEmptyApi33 = 6u;
+constexpr uintptr_t kCmdCallApi33 = 7u;
+
+constexpr size_t kSlotChild = 0u;
+constexpr size_t kSlotDesc = 1u;
+constexpr size_t kSlotRounds = 2u;
+constexpr size_t kSlotSingle4Val = 4u;
+constexpr size_t kSlotSingle4Err = 5u;
+constexpr size_t kSlotSingle33Val = 6u;
+constexpr size_t kSlotSingle33Err = 7u;
+constexpr size_t kSlotLoopVal = 8u;
+constexpr size_t kSlotLoopErr = 9u;
+constexpr size_t kSlotLoopRounds = 10u;
+constexpr size_t kSlotLoopCtrlBefore = 11u;
+constexpr size_t kSlotLoopCtrlAfter = 12u;
 
 volatile bool g_inline_cnt_done = false;
 volatile bool g_inline_cnt_setup_ok = false;
 
 SHIZUKU_HOT uintptr_t inline_cnt_leaf(uintptr_t arg, uintptr_t, uintptr_t, uintptr_t) {
   return arg + 1u;
+}
+
+#define SHIZUKU_INLINE_CNT_U_CODE \
+  __attribute__((section(".time_critical.svc_inline_cnt_u"), used, noinline, no_reorder))
+
+extern "C" {
+void inline_cnt_u_code_begin();
+void inline_cnt_u_code_end_pad();
+extern const char inline_cnt_u_code_end[];
+extern unsigned char inline_cnt_stub_pool_begin[];
+extern unsigned char inline_cnt_stub_pool_end[];
+}
+
+SHIZUKU_INLINE_CNT_U_CODE __attribute__((naked, aligned(32))) void inline_cnt_u_code_begin() {
+  asm volatile(".syntax unified\n.thumb\nnop\n");
+}
+
+SHIZUKU_INLINE_CNT_U_CODE __attribute__((naked)) uintptr_t inline_cnt_u_child_worker(
+    uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
+  asm volatile(
+      ".syntax unified\n"
+      ".thumb\n"
+      "adds r0, r0, #1\n"
+      "bx   lr\n");
+}
+
+template <bool Empty, bool Descriptor>
+[[gnu::always_inline]] inline void run_loop_body_impl(
+    uintptr_t rounds, uintptr_t target, uintptr_t &out_value, uintptr_t &out_error) {
+  using shizuku::armv8m_abi::syscall;
+  constexpr uintptr_t number = Descriptor ? kApi33 : kApi4;
+  uintptr_t value = 0;
+  uintptr_t error = 0;
+  for (uintptr_t i = 0; i < rounds; ++i) {
+    if constexpr (Empty) {
+      ++value;
+      asm volatile("" : "+r"(value), "+r"(error) : "r"(number), "r"(target) : "memory");
+    } else {
+      const auto res = Descriptor
+          ? syscall(number, target, value)
+          : syscall(number, target, 0, value);
+      value = res.value;
+      error |= res.error;
+    }
+  }
+  out_value = value;
+  out_error = error;
+}
+
+SHIZUKU_INLINE_CNT_U_CODE void inline_cnt_loop_empty_api4(
+    uintptr_t rounds, uintptr_t target, uintptr_t &out_value, uintptr_t &out_error) {
+  run_loop_body_impl<true, false>(rounds, target, out_value, out_error);
+}
+
+SHIZUKU_INLINE_CNT_U_CODE void inline_cnt_loop_call_api4(
+    uintptr_t rounds, uintptr_t target, uintptr_t &out_value, uintptr_t &out_error) {
+  run_loop_body_impl<false, false>(rounds, target, out_value, out_error);
+}
+
+SHIZUKU_INLINE_CNT_U_CODE void inline_cnt_loop_empty_api33(
+    uintptr_t rounds, uintptr_t target, uintptr_t &out_value, uintptr_t &out_error) {
+  run_loop_body_impl<true, true>(rounds, target, out_value, out_error);
+}
+
+SHIZUKU_INLINE_CNT_U_CODE void inline_cnt_loop_call_api33(
+    uintptr_t rounds, uintptr_t target, uintptr_t &out_value, uintptr_t &out_error) {
+  run_loop_body_impl<false, true>(rounds, target, out_value, out_error);
+}
+
+SHIZUKU_INLINE_CNT_U_CODE uintptr_t inline_cnt_loop_parent_worker(
+    uintptr_t cmd, uintptr_t, uintptr_t, uintptr_t) {
+  using shizuku::armv8m_abi::syscall;
+  auto *const data = reinterpret_cast<volatile uint32_t *>(u_cost_p_data_pool);
+  const uintptr_t child = data[kSlotChild];
+  if (cmd == kCmdCreateDescriptor) {
+    const auto res = syscall(kApiCreateDesc, child);
+    data[kSlotDesc] = res.value;
+    return res.error;
+  }
+  if (cmd == kCmdSingleApi4) {
+    const auto res = syscall(kApi4, child, 0, kSampleArg);
+    data[kSlotSingle4Val] = res.value;
+    data[kSlotSingle4Err] = res.error;
+    return 1u;
+  }
+  if (cmd == kCmdSingleApi33) {
+    const auto res = syscall(kApi33, data[kSlotDesc], kSampleArg);
+    data[kSlotSingle33Val] = res.value;
+    data[kSlotSingle33Err] = res.error;
+    return 1u;
+  }
+  if (cmd < kCmdEmptyApi4 || cmd > kCmdCallApi33) return 0u;
+
+  uint32_t ctrl_before = 0;
+  asm volatile("mrs %0, control" : "=r"(ctrl_before));
+  const uintptr_t rounds = data[kSlotRounds];
+  const uintptr_t desc = data[kSlotDesc];
+  uintptr_t val = 0;
+  uintptr_t err = 0;
+  if (cmd == kCmdEmptyApi4) {
+    inline_cnt_loop_empty_api4(rounds, child, val, err);
+  } else if (cmd == kCmdCallApi4) {
+    inline_cnt_loop_call_api4(rounds, child, val, err);
+  } else if (cmd == kCmdEmptyApi33) {
+    inline_cnt_loop_empty_api33(rounds, desc, val, err);
+  } else {
+    inline_cnt_loop_call_api33(rounds, desc, val, err);
+  }
+  uint32_t ctrl_after = 0;
+  asm volatile("mrs %0, control" : "=r"(ctrl_after));
+  data[kSlotLoopVal] = val;
+  data[kSlotLoopErr] = err;
+  data[kSlotLoopRounds] = rounds;
+  data[kSlotLoopCtrlBefore] = ctrl_before;
+  data[kSlotLoopCtrlAfter] = ctrl_after;
+  return rounds;
+}
+
+SHIZUKU_INLINE_CNT_U_CODE __attribute__((naked)) void inline_cnt_stub_pool_holder() {
+  asm volatile(
+      ".syntax unified\n.thumb\n"
+      ".ltorg\n"
+      ".balign 32\n"
+      ".global inline_cnt_stub_pool_begin\n"
+      "inline_cnt_stub_pool_begin:\n"
+      ".space 512, 0\n"
+      ".global inline_cnt_stub_pool_end\n"
+      "inline_cnt_stub_pool_end:\n");
+}
+
+SHIZUKU_INLINE_CNT_U_CODE __attribute__((naked)) void inline_cnt_u_code_end_pad() {
+  asm volatile(".ltorg\n.balign 32\n.global inline_cnt_u_code_end\ninline_cnt_u_code_end:\n");
 }
 
 extern "C" __attribute__((naked, used)) void shizuku_svc_inline_cnt_call_entry() {
@@ -264,7 +402,34 @@ void arm_sample(const measurement_target &target) {
     window.writes = 0;
     window.dsb = 0;
   }
+  s.batch_direct_calls = 0;
+  s.generic_hits = 0;
+  s.batch_privilege_ok = 1u;
+  s.expected_u_caller = target.u_caller ? 1u : 0u;
+  s.expected_u_callee = target.u_callee ? 1u : 0u;
   s.phase = kArmed;
+}
+
+void arm_batch(const measurement_target &target) {
+  auto &s = g_svc_inline_cnt_scratch;
+  s.phase = kDisarmed;
+  s.expected_parent = target.parent;
+  s.expected_child = target.child;
+  s.expected_api = target.api;
+  s.call_control = kControlUnset;
+  s.exit_control = kControlUnset;
+  s.active_window = 0;
+  for (auto &window : s.windows) {
+    window.cycles = 0;
+    window.writes = 0;
+    window.dsb = 0;
+  }
+  s.batch_direct_calls = 0;
+  s.generic_hits = 0;
+  s.batch_privilege_ok = 1u;
+  s.expected_u_caller = target.u_caller ? 1u : 0u;
+  s.expected_u_callee = target.u_callee ? 1u : 0u;
+  s.phase = kBatchArmed;
 }
 
 scratch_t stop_and_snapshot() {
@@ -291,7 +456,28 @@ scratch_t stop_and_snapshot() {
       .exit_control = s.exit_control,
       .windows = {},
       .active_window = s.active_window,
+      .batch_direct_calls = s.batch_direct_calls,
+      .generic_hits = s.generic_hits,
+      .batch_privilege_ok = s.batch_privilege_ok,
+      .expected_u_caller = s.expected_u_caller,
+      .expected_u_callee = s.expected_u_callee,
   };
+  for (size_t i = 0; i < kWindowCount; ++i) {
+    snap.windows[i] = {s.windows[i].cycles, s.windows[i].writes, s.windows[i].dsb};
+  }
+  return snap;
+}
+
+scratch_t stop_batch() {
+  auto &s = g_svc_inline_cnt_scratch;
+  const uint32_t phase = s.phase;
+  s.phase = kDisarmed;
+  scratch_t snap{};
+  snap.phase = phase;
+  snap.active_window = s.active_window;
+  snap.batch_direct_calls = s.batch_direct_calls;
+  snap.generic_hits = s.generic_hits;
+  snap.batch_privilege_ok = s.batch_privilege_ok;
   for (size_t i = 0; i < kWindowCount; ++i) {
     snap.windows[i] = {s.windows[i].cycles, s.windows[i].writes, s.windows[i].dsb};
   }
@@ -323,7 +509,7 @@ void measure_periods(const measurement_target &target, CallFn &call, uint32_t &p
       arm_sample(target);
       const bool call_ok = call();
       const scratch_t snap = stop_and_snapshot();
-      good[j] = call_ok && snap.phase == kExitCaptured &&
+      good[j] = call_ok && snap.phase == kExitCaptured && snap.generic_hits == 0u &&
                 snap.call_control != kControlUnset && snap.exit_control != kControlUnset &&
                 (snap.call_control & 1u) == target.u_caller &&
                 (snap.exit_control & 1u) == target.u_callee;
@@ -335,11 +521,11 @@ void measure_periods(const measurement_target &target, CallFn &call, uint32_t &p
       });
     } else {
       periods += collect_block_periods(t1, good, [](uint32_t period) {
-        hist_record(g_svc_inline_cnt_workspace.hists[kPeriod], period);
+        hist_record(g_svc_inline_cnt_workspace.hists[0], period);
       });
     }
     if (b == 0) {
-      hist_init(g_svc_inline_cnt_workspace.hists[kPeriod],
+      hist_init(g_svc_inline_cnt_workspace.hists[0],
                 warm_min == UINT32_MAX ? 0u : warm_min);
     }
   }
@@ -347,7 +533,7 @@ void measure_periods(const measurement_target &target, CallFn &call, uint32_t &p
 
 template <typename CallFn>
 void measure_api(const measurement_target &target, CallFn call, volatile api_record_t &out) {
-  uint32_t warm_min[kIntervalCount];
+  uint32_t warm_min[kPeriod];
   for (auto &value : warm_min) value = UINT32_MAX;
 
   uint32_t deltas[kIntervalCount] = {};
@@ -358,7 +544,7 @@ void measure_api(const measurement_target &target, CallFn call, volatile api_rec
   for (uint32_t i = 0; i < kWarmupRounds + kRounds; ++i) {
     const bool warmup = i < kWarmupRounds;
     if (i == kWarmupRounds) {
-      for (size_t k = 0; k < kIntervalCount; ++k) {
+      for (size_t k = 0; k < kPeriod; ++k) {
         hist_init(g_svc_inline_cnt_workspace.hists[k],
                   warm_min[k] == UINT32_MAX ? 0u : warm_min[k]);
       }
@@ -367,7 +553,7 @@ void measure_api(const measurement_target &target, CallFn call, volatile api_rec
     arm_sample(target);
     const bool call_ok = call();
     const scratch_t snap = stop_and_snapshot();
-    const bool direct_ok = snap.phase == kExitCaptured;
+    const bool direct_ok = snap.phase == kExitCaptured && snap.generic_hits == 0u;
     const bool privilege_ok = snap.call_control != kControlUnset &&
                               snap.exit_control != kControlUnset &&
                               (snap.call_control & 1u) == target.u_caller &&
@@ -376,7 +562,8 @@ void measure_api(const measurement_target &target, CallFn call, volatile api_rec
       direct += direct_ok;
       privilege += privilege_ok;
     }
-    if (!call_ok || !privilege_ok || !extract_sample(snap, target.u_caller, target.u_callee, deltas)) {
+    if (!call_ok || !direct_ok || !privilege_ok ||
+        !extract_sample(snap, target.u_caller, target.u_callee, deltas)) {
       if (warmup) warmup_ok = false;
       continue;
     }
@@ -399,19 +586,30 @@ void measure_api(const measurement_target &target, CallFn call, volatile api_rec
     ++valid;
   }
 
-  uint32_t periods = 0;
-  measure_periods(target, call, periods);
   uint32_t exact_mask = 0;
-  for (size_t k = 0; k < kIntervalCount; ++k) {
+  for (size_t k = 0; k < kPeriod; ++k) {
     interval_stat_t stat{};
     bool exact = false;
-    hist_finalize(g_svc_inline_cnt_workspace.hists[k], k == kPeriod ? periods : valid, stat, exact);
+    hist_finalize(g_svc_inline_cnt_workspace.hists[k], valid, stat, exact);
     // Warmup-based underflow estimates can land above every measured sample.
     if (!exact && stat.median > stat.max) stat.median = stat.max;
     out.intervals[k].min = stat.min;
     out.intervals[k].median = stat.median;
     out.intervals[k].max = stat.max;
     if (exact) exact_mask |= (1u << k);
+  }
+
+  uint32_t periods = 0;
+  measure_periods(target, call, periods);
+  {
+    interval_stat_t stat{};
+    bool exact = false;
+    hist_finalize(g_svc_inline_cnt_workspace.hists[0], periods, stat, exact);
+    if (!exact && stat.median > stat.max) stat.median = stat.max;
+    out.intervals[kPeriod].min = stat.min;
+    out.intervals[kPeriod].median = stat.median;
+    out.intervals[kPeriod].max = stat.max;
+    if (exact) exact_mask |= (1u << kPeriod);
   }
   for (size_t k = 0; k < kWindowCount; ++k) {
     out.writes[k] = writes[k];
@@ -423,6 +621,141 @@ void measure_api(const measurement_target &target, CallFn call, volatile api_rec
   out.privilege = privilege;
   out.median_exact_mask = exact_mask;
   out.ok = warmup_ok && valid == kRounds;
+}
+
+void measure_loop(const measurement_target &target, uintptr_t empty_cmd, uintptr_t call_cmd,
+                  volatile uint32_t *data, volatile api_record_t &out) {
+  const auto call_parent = [&](uintptr_t cmd) {
+    return ARCH::syscall(kApi4, target.parent, METHOD_MAIN, cmd);
+  };
+  data[kSlotRounds] = kRounds;
+  // Warm up instruction/branch state and MPU shadow before taking the kLoopSamples minima.
+  (void)call_parent(empty_cmd);
+  (void)call_parent(call_cmd);
+
+  uint32_t min_empty_cyc = UINT32_MAX;
+  uint32_t min_empty_writes = 0;
+  uint32_t min_empty_dsb = 0;
+  uint32_t min_call_cyc = UINT32_MAX;
+  uint32_t min_call_writes = 0;
+  uint32_t min_call_dsb = 0;
+  uint32_t win_direct_calls = 0;
+  uint32_t win_executed_calls = 0;
+  uint32_t total_generic_hits = 0;
+  uint32_t pair_valid = 0;
+  bool all_ok = true;
+  bool all_priv_ok = true;
+
+  for (uint32_t rep = 0; rep < kLoopSamples; ++rep) {
+    // 1. Empty loop (identical outer call_parent, privilege, SRAM worker, no inner call).
+    data[kSlotLoopVal] = 0u;
+    data[kSlotLoopErr] = UINT32_MAX;
+    data[kSlotLoopRounds] = 0u;
+    data[kSlotLoopCtrlBefore] = kControlUnset;
+    data[kSlotLoopCtrlAfter] = kControlUnset;
+    arm_batch(target);
+    const uint32_t e0 = read_cyccnt();
+    const auto e_outer = call_parent(empty_cmd);
+    const uint32_t e1 = read_cyccnt();
+    const scratch_t e_snap = stop_batch();
+    const uint32_t e_val = data[kSlotLoopVal];
+    const uint32_t e_err = data[kSlotLoopErr];
+    const uint32_t e_rounds = data[kSlotLoopRounds];
+    const uint32_t e_ctrl_b = data[kSlotLoopCtrlBefore];
+    const uint32_t e_ctrl_a = data[kSlotLoopCtrlAfter];
+    const bool e_priv = e_ctrl_b != kControlUnset && e_ctrl_a != kControlUnset &&
+                        (e_ctrl_b & 1u) == target.u_caller &&
+                        (e_ctrl_a & 1u) == target.u_caller;
+    const bool e_ok = delta_valid(e0, e1) && e_outer.error == kOk && e_outer.value == kRounds &&
+                      e_val == kRounds && e_err == kOk && e_rounds == kRounds && e_priv &&
+                      e_snap.phase == kBatchArmed && e_snap.active_window == 0u &&
+                      e_snap.batch_direct_calls == 0u && e_snap.generic_hits == 0u;
+
+    // 2. N-call loop.
+    data[kSlotLoopVal] = 0u;
+    data[kSlotLoopErr] = UINT32_MAX;
+    data[kSlotLoopRounds] = 0u;
+    data[kSlotLoopCtrlBefore] = kControlUnset;
+    data[kSlotLoopCtrlAfter] = kControlUnset;
+    arm_batch(target);
+    const uint32_t c0 = read_cyccnt();
+    const auto c_outer = call_parent(call_cmd);
+    const uint32_t c1 = read_cyccnt();
+    const scratch_t c_snap = stop_batch();
+    const uint32_t c_val = data[kSlotLoopVal];
+    const uint32_t c_err = data[kSlotLoopErr];
+    const uint32_t c_rounds = data[kSlotLoopRounds];
+    const uint32_t c_ctrl_b = data[kSlotLoopCtrlBefore];
+    const uint32_t c_ctrl_a = data[kSlotLoopCtrlAfter];
+    const bool c_priv = c_ctrl_b != kControlUnset && c_ctrl_a != kControlUnset &&
+                        (c_ctrl_b & 1u) == target.u_caller &&
+                        (c_ctrl_a & 1u) == target.u_caller &&
+                        c_snap.batch_privilege_ok != 0u;
+    const bool c_ok = delta_valid(c0, c1) && c_outer.error == kOk && c_outer.value == kRounds &&
+                      c_val == kRounds && c_err == kOk && c_rounds == kRounds && c_priv &&
+                      c_snap.phase == kBatchArmed && c_snap.active_window == 0u &&
+                      c_snap.batch_direct_calls == kRounds && c_snap.generic_hits == 0u;
+
+    total_generic_hits += e_snap.generic_hits + c_snap.generic_hits;
+    if (!e_priv || !c_priv) all_priv_ok = false;
+
+    if (e_ok && c_ok) {
+      ++pair_valid;
+      const uint32_t e_cyc = e1 - e0;
+      const uint32_t c_cyc = c1 - c0;
+      if (e_cyc < min_empty_cyc) {
+        min_empty_cyc = e_cyc;
+        uint32_t ew = 0, ed = 0;
+        for (size_t k = 0; k < kWindowCount; ++k) {
+          ew += e_snap.windows[k].writes;
+          ed += e_snap.windows[k].dsb;
+        }
+        min_empty_writes = ew;
+        min_empty_dsb = ed;
+      }
+      if (c_cyc < min_call_cyc) {
+        min_call_cyc = c_cyc;
+        uint32_t cw = 0, cd = 0;
+        for (size_t k = 0; k < kWindowCount; ++k) {
+          cw += c_snap.windows[k].writes;
+          cd += c_snap.windows[k].dsb;
+        }
+        min_call_writes = cw;
+        min_call_dsb = cd;
+        win_direct_calls = c_snap.batch_direct_calls;
+        win_executed_calls = c_val;
+      }
+    } else {
+      all_ok = false;
+      if (win_executed_calls == 0u) {
+        win_direct_calls = c_snap.batch_direct_calls;
+        win_executed_calls = c_val;
+      }
+    }
+  }
+
+  const bool samples_ok = all_ok && pair_valid == kLoopSamples;
+  const loop_net_stat_t net = samples_ok
+      ? compute_loop_net(min_call_cyc, min_empty_cyc, kRounds,
+                         min_call_writes, min_empty_writes,
+                         min_call_dsb, min_empty_dsb)
+      : loop_net_stat_t{};
+
+  out.loop.call_cycles = samples_ok ? min_call_cyc : 0u;
+  out.loop.empty_cycles = samples_ok ? min_empty_cyc : 0u;
+  out.loop.call_writes = saturating_u16(min_call_writes);
+  out.loop.empty_writes = saturating_u16(min_empty_writes);
+  out.loop.call_dsb = saturating_u16(min_call_dsb);
+  out.loop.empty_dsb = saturating_u16(min_empty_dsb);
+  out.loop.direct_calls = saturating_u16(win_direct_calls);
+  out.loop.executed_calls = saturating_u16(win_executed_calls);
+  out.loop.generic_hits = saturating_u16(total_generic_hits);
+  out.loop.valid_samples = static_cast<uint8_t>(pair_valid);
+  uint8_t flags = 0u;
+  if (samples_ok) flags |= kLoopFlagOk;
+  if (all_priv_ok) flags |= kLoopFlagPrivilegeOk;
+  if (net.valid) flags |= kLoopFlagNetValid;
+  out.loop.flags = flags;
 }
 
 bool sample_ok(armv8m_abi::result res) {
@@ -473,70 +806,97 @@ bool run_pp(bool &timed_out) {
   return stub_ok && g_inline_cnt_done && g_inline_cnt_setup_ok;
 }
 
-uintptr_t inline_cnt_u_setup(uintptr_t u_callee, uintptr_t, uintptr_t, uintptr_t) {
-  const uintptr_t entry = u_callee ? reinterpret_cast<uintptr_t>(&u_cost_child_worker)
+uintptr_t inline_cnt_setup(uintptr_t packed, uintptr_t, uintptr_t, uintptr_t) {
+  const uintptr_t child_id = packed >> 1;
+  const bool u_callee = (packed & 1u) != 0u;
+  const uintptr_t entry = u_callee ? reinterpret_cast<uintptr_t>(&inline_cnt_u_child_worker)
                                    : method_entry<ARCH, &inline_cnt_leaf>();
   const uintptr_t flags = OBJECT_REPLACE | (u_callee ? OBJECT_UNPRIVILEGED : 0u);
   return ARCH::syscall(static_cast<uintptr_t>(object_api::CREATE_OBJECT),
-                       OBJECT_INLINE_U_CHILD, entry, flags).error;
+                       child_id, entry, flags).error;
 }
 
-bool run_u_mode(mode_index mode, const void *parent_stub, const void *child_stub,
-                volatile uint32_t *data) {
+bool run_mode_worker(mode_index mode, const void *parent_stub, const void *child_stub,
+                     volatile uint32_t *data, bool run_single_sample) {
+  const bool u_caller = mode != kPP;
   const bool u_callee = mode == kUU;
-  const auto create_parent = [](uintptr_t entry, uintptr_t flags) {
+  const uintptr_t parent_id = u_caller ? OBJECT_INLINE_U_PARENT : OBJECT_INLINE_PARENT;
+  const uintptr_t child_id = u_caller ? OBJECT_INLINE_U_CHILD : OBJECT_INLINE_CHILD;
+  data[kSlotChild] = child_id;
+  data[kSlotDesc] = 0u;
+  data[kSlotRounds] = kRounds;
+
+  const auto create_parent = [&](uintptr_t entry, uintptr_t flags) {
     return ARCH::syscall(static_cast<uintptr_t>(object_api::CREATE_OBJECT),
-                         OBJECT_INLINE_U_PARENT, entry, flags | OBJECT_REPLACE);
+                         parent_id, entry, flags | OBJECT_REPLACE);
   };
-  const auto call_parent = [](uintptr_t command) {
-    return ARCH::syscall(kApi4, OBJECT_INLINE_U_PARENT, METHOD_MAIN, command);
+  const auto call_parent = [&](uintptr_t command) {
+    return ARCH::syscall(kApi4, parent_id, METHOD_MAIN, command);
   };
 
-  // Set up the child under the future U caller's identity. The creator check
-  // uses the parent ID, and replacing the caller retains that relationship.
-  if (create_parent(method_entry<ARCH, &inline_cnt_u_setup>(), 0).error != kOk) return false;
-  const auto child = call_parent(u_callee);
+  // Set up the child under the parent's identity. Replacing the parent retains
+  // that creator relationship while switching privilege/entry.
+  if (create_parent(method_entry<ARCH, &inline_cnt_setup>(), 0).error != kOk) return false;
+  const auto child = call_parent((child_id << 1) | (u_callee ? 1u : 0u));
   if (child.error != kOk || child.value != kOk) return false;
-  if (create_parent(reinterpret_cast<uintptr_t>(&u_cost_parent_worker),
-                    OBJECT_UNPRIVILEGED).error != kOk) return false;
+  if (create_parent(reinterpret_cast<uintptr_t>(&inline_cnt_loop_parent_worker),
+                    u_caller ? OBJECT_UNPRIVILEGED : 0u).error != kOk) return false;
 
-  const bool parent_stub_ok = ARCH::register_object_stubs(OBJECT_INLINE_U_PARENT, parent_stub);
-  const bool child_stub_ok = u_callee
-      ? ARCH::register_object_stubs(OBJECT_INLINE_U_CHILD, child_stub)
-      : ARCH::register_inline_cnt_stub(OBJECT_INLINE_U_CHILD, &shizuku_svc_inline_cnt_call_entry);
+  const bool parent_stub_ok = ARCH::register_object_stubs(parent_id, parent_stub);
+  bool child_stub_ok = u_callee
+      ? ARCH::register_object_stubs(child_id, child_stub)
+      : (run_single_sample
+             ? ARCH::register_inline_cnt_stub(child_id, &shizuku_svc_inline_cnt_call_entry)
+             : ARCH::register_object_stubs(child_id, child_stub));
   bool setup_ok = false;
   if (parent_stub_ok && child_stub_ok) {
-    // The descriptor belongs to this U object generation and is kept in its
-    // own table. The boot controller only requests setup and single calls.
-    const auto desc = call_parent(kUCreateDescriptor);
+    const auto desc = call_parent(kCmdCreateDescriptor);
     setup_ok = desc.error == kOk && desc.value == kOk;
     if (setup_ok) {
-      for (size_t api_index = 0; api_index < kApisPerMode; ++api_index) {
-        const bool descriptor = api_index == 1;
-        const uintptr_t api = descriptor ? kApi33 : kApi4;
-        const uintptr_t command = descriptor ? kUCallApi33 : kUCallApi4;
-        const size_t value_slot = descriptor ? kUApi33ValueSlot : kUApi4ValueSlot;
-        auto &out = shizuku_rp2350_svc_inline_cnt_record.conditions[mode * kApisPerMode + api_index];
-        measure_api({OBJECT_INLINE_U_PARENT, OBJECT_INLINE_U_CHILD, api, true, u_callee},
-                    [=] {
-                      const auto outer = call_parent(command);
-                      return outer.error == kOk && outer.value == 1u &&
-                             data[value_slot] == kSampleReply && data[value_slot + 1] == kOk;
-                    }, out);
+      if (run_single_sample) {
+        for (size_t api_index = 0; api_index < kApisPerMode; ++api_index) {
+          const bool descriptor = api_index == 1;
+          const uintptr_t api = descriptor ? kApi33 : kApi4;
+          const uintptr_t command = descriptor ? kCmdSingleApi33 : kCmdSingleApi4;
+          const size_t value_slot = descriptor ? kSlotSingle33Val : kSlotSingle4Val;
+          auto &out = shizuku_rp2350_svc_inline_cnt_record.conditions[mode * kApisPerMode + api_index];
+          measure_api({static_cast<uint32_t>(parent_id), static_cast<uint32_t>(child_id),
+                       static_cast<uint32_t>(api), u_caller, u_callee},
+                      [=] {
+                        const auto outer = call_parent(command);
+                        return outer.error == kOk && outer.value == 1u &&
+                               data[value_slot] == kSampleReply && data[value_slot + 1] == kOk;
+                      }, out);
+        }
+        // Switch U->P child to the clean SRAM stub before the N=1024 loop so all three
+        // conditions run without per-call t3/t4 CYCCNT stub instrumentation.
+        if (!u_callee) child_stub_ok = ARCH::register_object_stubs(child_id, child_stub);
+      }
+      if (child_stub_ok) {
+        for (size_t api_index = 0; api_index < kApisPerMode; ++api_index) {
+          const bool descriptor = api_index == 1;
+          const uintptr_t api = descriptor ? kApi33 : kApi4;
+          const uintptr_t empty_cmd = descriptor ? kCmdEmptyApi33 : kCmdEmptyApi4;
+          const uintptr_t call_cmd = descriptor ? kCmdCallApi33 : kCmdCallApi4;
+          auto &out = shizuku_rp2350_svc_inline_cnt_record.conditions[mode * kApisPerMode + api_index];
+          measure_loop({static_cast<uint32_t>(parent_id), static_cast<uint32_t>(child_id),
+                        static_cast<uint32_t>(api), u_caller, u_callee},
+                       empty_cmd, call_cmd, data, out);
+        }
       }
     }
   }
-  ARCH::uninstall_object_stubs(OBJECT_INLINE_U_PARENT);
-  ARCH::uninstall_object_stubs(OBJECT_INLINE_U_CHILD);
-  return setup_ok;
+  ARCH::uninstall_object_stubs(parent_id);
+  ARCH::uninstall_object_stubs(child_id);
+  return setup_ok && child_stub_ok;
 }
 
-void run_u_modes(bool &up_ok, bool &uu_ok) {
+void run_loop_and_u_modes(bool &pp_loop_ok, bool &up_ok, bool &uu_ok) {
   const u_cost_sram::range code{
-      u_cost_sram::code_address(reinterpret_cast<uintptr_t>(&u_cost_code_begin)),
-      reinterpret_cast<uintptr_t>(u_cost_code_end)};
-  const u_cost_sram::range pool{reinterpret_cast<uintptr_t>(u_cost_stub_pool_begin),
-                               reinterpret_cast<uintptr_t>(u_cost_stub_pool_end)};
+      u_cost_sram::code_address(reinterpret_cast<uintptr_t>(&inline_cnt_u_code_begin)),
+      reinterpret_cast<uintptr_t>(inline_cnt_u_code_end)};
+  const u_cost_sram::range pool{reinterpret_cast<uintptr_t>(inline_cnt_stub_pool_begin),
+                               reinterpret_cast<uintptr_t>(inline_cnt_stub_pool_end)};
   const size_t image_bytes = ARCH::stub_image_bytes();
   const size_t granule = u_cost_sram::granule;
   const size_t stride = (image_bytes + granule - 1u) & ~(granule - 1u);
@@ -545,15 +905,27 @@ void run_u_modes(bool &up_ok, bool &uu_ok) {
   auto *const parent_stub = reinterpret_cast<void *>(pool.begin);
   auto *const child_stub = reinterpret_cast<void *>(pool.begin + stride);
 
-  const uintptr_t entries[] = {reinterpret_cast<uintptr_t>(&u_cost_parent_worker),
-                               reinterpret_cast<uintptr_t>(&u_cost_child_worker)};
+  const uintptr_t entries[] = {
+      reinterpret_cast<uintptr_t>(&inline_cnt_loop_parent_worker),
+      reinterpret_cast<uintptr_t>(&inline_cnt_u_child_worker),
+      reinterpret_cast<uintptr_t>(&inline_cnt_loop_empty_api4),
+      reinterpret_cast<uintptr_t>(&inline_cnt_loop_call_api4),
+      reinterpret_cast<uintptr_t>(&inline_cnt_loop_empty_api33),
+      reinterpret_cast<uintptr_t>(&inline_cnt_loop_call_api33),
+      reinterpret_cast<uintptr_t>(parent_stub),
+      reinterpret_cast<uintptr_t>(child_stub),
+  };
   const uintptr_t p_data = reinterpret_cast<uintptr_t>(u_cost_p_data_pool);
   const uintptr_t c_data = reinterpret_cast<uintptr_t>(u_cost_c_data_pool);
   const uintptr_t scratch = reinterpret_cast<uintptr_t>(&g_svc_inline_cnt_scratch);
+  const uintptr_t workspace = reinterpret_cast<uintptr_t>(&g_svc_inline_cnt_workspace);
+  const uintptr_t record = reinterpret_cast<uintptr_t>(&shizuku_rp2350_svc_inline_cnt_record);
   const u_cost_sram::range protected_ranges[] = {
       {p_data, p_data + sizeof(u_cost_p_data_pool)},
       {c_data, c_data + sizeof(u_cost_c_data_pool)},
       {scratch, scratch + sizeof(scratch_t)},
+      {workspace, workspace + sizeof(workspace_t)},
+      {record, record + sizeof(record_t)},
   };
   if (u_cost_sram::check_code_window(code, {CHIP::kSramBase, CHIP::kSramEnd},
                                    entries, protected_ranges) != u_cost_sram::verdict::ok ||
@@ -563,14 +935,20 @@ void run_u_modes(bool &up_ok, bool &uu_ok) {
       !ARCH::copy_stub_image(child_stub, image_bytes)) return;
 
   auto *const data = reinterpret_cast<volatile uint32_t *>(u_cost_p_data_pool);
-  data[kUChildSlot] = OBJECT_INLINE_U_CHILD;
+  for (size_t i = 0; i < sizeof(u_cost_p_data_pool) / sizeof(uint32_t); ++i) {
+    data[i] = 0u;
+  }
+
+  // P->P loop uses the same SRAM worker, SRAM stub images, and outer call_parent SVC.
+  pp_loop_ok = run_mode_worker(kPP, parent_stub, child_stub, data, false);
+
   const auto sync_mpu = [] { asm volatile("dsb\nisb" ::: "memory"); };
   u_cost_sram::scoped_code_window<ARCH, decltype(sync_mpu)> code_scope(code, sync_mpu);
-  up_ok = run_u_mode(kUP, parent_stub, child_stub, data);
-  uu_ok = run_u_mode(kUU, parent_stub, child_stub, data);
+  up_ok = run_mode_worker(kUP, parent_stub, child_stub, data, true);
+  uu_ok = run_mode_worker(kUU, parent_stub, child_stub, data, true);
 }
 
-constexpr uint32_t kLinesPerCondition = 7;
+constexpr uint32_t kLinesPerCondition = 8;
 constexpr uint32_t kReportLines = kConditionCount * kLinesPerCondition;
 
 void emit_line(uint32_t line) {
@@ -596,7 +974,7 @@ void emit_line(uint32_t line) {
         (unsigned long)common.min, (unsigned long)common.median, (unsigned long)common.max);
     return;
   }
-  if (rec.valid == 0) return;
+  if (part != 7 && rec.valid == 0) return;
 
   switch (part) {
   case 1:
@@ -674,6 +1052,54 @@ void emit_line(uint32_t line) {
     break;
   }
 
+  case 7: {
+    const auto &lr = rec.loop;
+    const auto net = svc_inline_cnt::compute_loop_net(
+        lr.call_cycles, lr.empty_cycles, record.rounds,
+        lr.call_writes, lr.empty_writes, lr.call_dsb, lr.empty_dsb);
+    const unsigned long loop_priv = (lr.flags & kLoopFlagPrivilegeOk) != 0u ? 1ul : 0ul;
+    const unsigned long loop_ok = ((lr.flags & kLoopFlagOk) != 0u && net.valid) ? 1ul : 0ul;
+    if (mode == kPP) {
+      const auto &rtt = stats[kFullRoundtrip];
+      BOARD::diag_printf(
+          "[INLINE-CNT] mode=%s api=%lu loop N=%lu total=%lu empty=%lu net=%lu "
+          "per_rt=%lu.%lu (%lu+%lu/%lu) cyc mpu_writes/rt=%lu.%lu (call=%lu empty=%lu) "
+          "dsb/rt=%lu.%lu (call=%lu empty=%lu) direct=%lu/%lu generic=%lu priv=%lu ok=%lu "
+          "| t0->t6=%lu/%lu/%lu cyc\n",
+          name, api, (unsigned long)record.rounds,
+          (unsigned long)lr.call_cycles, (unsigned long)lr.empty_cycles,
+          (unsigned long)net.net_cycles,
+          (unsigned long)net.per_call_int, (unsigned long)net.per_call_frac,
+          (unsigned long)net.per_call_whole, (unsigned long)net.per_call_rem,
+          (unsigned long)record.rounds,
+          (unsigned long)net.writes_int, (unsigned long)net.writes_frac,
+          (unsigned long)lr.call_writes, (unsigned long)lr.empty_writes,
+          (unsigned long)net.dsb_int, (unsigned long)net.dsb_frac,
+          (unsigned long)lr.call_dsb, (unsigned long)lr.empty_dsb,
+          (unsigned long)lr.direct_calls, (unsigned long)lr.executed_calls,
+          (unsigned long)lr.generic_hits, loop_priv, loop_ok,
+          (unsigned long)rtt.min, (unsigned long)rtt.median, (unsigned long)rtt.max);
+    } else {
+      BOARD::diag_printf(
+          "[INLINE-CNT] mode=%s api=%lu loop N=%lu total=%lu empty=%lu net=%lu "
+          "per_rt=%lu.%lu (%lu+%lu/%lu) cyc mpu_writes/rt=%lu.%lu (call=%lu empty=%lu) "
+          "dsb/rt=%lu.%lu (call=%lu empty=%lu) direct=%lu/%lu generic=%lu priv=%lu ok=%lu\n",
+          name, api, (unsigned long)record.rounds,
+          (unsigned long)lr.call_cycles, (unsigned long)lr.empty_cycles,
+          (unsigned long)net.net_cycles,
+          (unsigned long)net.per_call_int, (unsigned long)net.per_call_frac,
+          (unsigned long)net.per_call_whole, (unsigned long)net.per_call_rem,
+          (unsigned long)record.rounds,
+          (unsigned long)net.writes_int, (unsigned long)net.writes_frac,
+          (unsigned long)lr.call_writes, (unsigned long)lr.empty_writes,
+          (unsigned long)net.dsb_int, (unsigned long)net.dsb_frac,
+          (unsigned long)lr.call_dsb, (unsigned long)lr.empty_dsb,
+          (unsigned long)lr.direct_calls, (unsigned long)lr.executed_calls,
+          (unsigned long)lr.generic_hits, loop_priv, loop_ok);
+    }
+    break;
+  }
+
   default: {
     const bool call = part == 4;
     const size_t native = call ? kCallNativeWindow : kExitNativeWindow;
@@ -721,10 +1147,10 @@ void rp2350_svc_inline_cnt() {
 
   bool pp_timed_out = false;
   const bool pp_ok = run_pp(pp_timed_out);
-  bool up_ok = false, uu_ok = false;
+  bool pp_loop_ok = false, up_ok = false, uu_ok = false;
   // A still-live P controller owns the shared scratch and histogram workspace.
-  if (!pp_timed_out) run_u_modes(up_ok, uu_ok);
-  record_check("rp2350_svc_inline_cnt: P->P setup and spawn", pp_ok, pp_ok, 1u);
+  if (!pp_timed_out) run_loop_and_u_modes(pp_loop_ok, up_ok, uu_ok);
+  record_check("rp2350_svc_inline_cnt: P->P setup and spawn", pp_ok && pp_loop_ok, pp_ok && pp_loop_ok, 1u);
   record_check("rp2350_svc_inline_cnt: U->P setup", up_ok, up_ok, 1u);
   record_check("rp2350_svc_inline_cnt: U->U setup", uu_ok, uu_ok, 1u);
 
@@ -736,6 +1162,14 @@ void rp2350_svc_inline_cnt() {
       "rp2350_svc_inline_cnt: U->U API 4 samples",
       "rp2350_svc_inline_cnt: U->U API 33 samples",
   };
+  const char *const loop_names[] = {
+      "rp2350_svc_inline_cnt: P->P API 4 loop",
+      "rp2350_svc_inline_cnt: P->P API 33 loop",
+      "rp2350_svc_inline_cnt: U->P API 4 loop",
+      "rp2350_svc_inline_cnt: U->P API 33 loop",
+      "rp2350_svc_inline_cnt: U->U API 4 loop",
+      "rp2350_svc_inline_cnt: U->U API 33 loop",
+  };
   const auto &record = shizuku_rp2350_svc_inline_cnt_record;
   for (size_t i = 0; i < kConditionCount; ++i) {
     const auto &rec = record.conditions[i];
@@ -743,6 +1177,16 @@ void rp2350_svc_inline_cnt() {
     // caller and callee privilege as expected; otherwise the condition fails.
     const bool direct_path = rec.direct == kRounds && rec.privilege == kRounds;
     record_check(names[i], rec.ok != 0 && direct_path, rec.valid, kRounds);
+
+    const auto &lr = rec.loop;
+    const bool loop_ok = (lr.flags & kLoopFlagOk) != 0u &&
+                         (lr.flags & kLoopFlagPrivilegeOk) != 0u &&
+                         (lr.flags & kLoopFlagNetValid) != 0u &&
+                         lr.valid_samples == kLoopSamples &&
+                         lr.direct_calls == kRounds &&
+                         lr.generic_hits == 0u &&
+                         lr.executed_calls == kRounds;
+    record_check(loop_names[i], loop_ok, lr.executed_calls, kRounds);
   }
 
   for (uint32_t i = 0; i < kReportLines; ++i) {

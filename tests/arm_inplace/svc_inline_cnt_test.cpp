@@ -195,5 +195,61 @@ int main() {
     static_assert(sizeof(api_record_t::intervals) == kIntervalCount * sizeof(interval_stat_t));
   }
 
+  // 7. Loop net subtraction & per-roundtrip calculation (normal, empty > total, N=0, overflow).
+  {
+    // 7a. Normal case with remainder, tenths rounding, and empty-loop MPU/DSB subtraction.
+    const auto ok = compute_loop_net(956000u, 10240u, 1024u, 12293u, 5u, 2050u, 2u);
+    assert(ok.valid);
+    assert(ok.net_cycles == 945760u);
+    assert(ok.per_call_whole == 923u);
+    assert(ok.per_call_rem == 608u);
+    assert(ok.per_call_int == 923u);
+    assert(ok.per_call_frac == 6u);
+    assert(ok.net_writes == 12288u);
+    assert(ok.writes_whole == 12u && ok.writes_rem == 0u);
+    assert(ok.writes_int == 12u && ok.writes_frac == 0u);
+    assert(ok.net_dsb == 2048u);
+    assert(ok.dsb_whole == 2u && ok.dsb_rem == 0u);
+    assert(ok.dsb_int == 2u && ok.dsb_frac == 0u);
+
+    // 7b. Rounding carry to next whole integer (923 + 998/1024 -> 924.0).
+    const auto carry = compute_loop_net(946150u, 0u, 1024u);
+    assert(carry.valid);
+    assert(carry.per_call_whole == 923u);
+    assert(carry.per_call_rem == 998u);
+    assert(carry.per_call_int == 924u);
+    assert(carry.per_call_frac == 0u);
+
+    // 7c. Empty loop > total cycles / writes / DSB must fail closed.
+    const auto empty_gt_cyc = compute_loop_net(1000u, 1001u, 1024u);
+    assert(!empty_gt_cyc.valid && empty_gt_cyc.net_cycles == 0u);
+    const auto empty_gt_writes = compute_loop_net(2000u, 1000u, 1024u, 4u, 5u, 0u, 0u);
+    assert(!empty_gt_writes.valid);
+    const auto empty_gt_dsb = compute_loop_net(2000u, 1000u, 1024u, 10u, 0u, 1u, 2u);
+    assert(!empty_gt_dsb.valid);
+
+    // 7d. N = 0 must fail closed (no division by zero).
+    const auto zero_n = compute_loop_net(1000u, 100u, 0u, 12u, 0u, 2u, 0u);
+    assert(!zero_n.valid && zero_n.per_call_whole == 0u);
+
+    // 7e. Overflow protection:
+    //     - Intermediate net * 10 > UINT32_MAX with N=1024 must not wrap 32-bit.
+    const auto large_net = compute_loop_net(0x30000000u, 0u, 1024u);
+    assert(large_net.valid);
+    assert(large_net.net_cycles == 0x30000000u);
+    assert(large_net.per_call_whole == 786432u && large_net.per_call_rem == 0u);
+    assert(large_net.per_call_int == 786432u && large_net.per_call_frac == 0u);
+    //     - Result tenths exceeding UINT32_MAX (e.g. N=1, net > UINT32_MAX / 10) must fail closed.
+    const auto tenths_ok_edge = compute_loop_net(429496729u, 0u, 1u);
+    assert(tenths_ok_edge.valid && tenths_ok_edge.per_call_int == 429496729u &&
+           tenths_ok_edge.per_call_frac == 0u);
+    const auto tenths_overflow = compute_loop_net(429496730u, 0u, 1u);
+    assert(!tenths_overflow.valid);
+    const auto writes_overflow = compute_loop_net(1000u, 0u, 1u, 0x20000000u, 0u, 0u, 0u);
+    assert(!writes_overflow.valid);
+    const auto dsb_overflow = compute_loop_net(1000u, 0u, 1u, 0u, 0u, 0x20000000u, 0u);
+    assert(!dsb_overflow.valid);
+  }
+
   return 0;
 }
