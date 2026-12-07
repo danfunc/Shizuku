@@ -103,6 +103,38 @@ int main() {
     for (unsigned i = 2; i < 18; ++i) assert(saved[i] == 0);
     assert(resumed->r0 == 0 && resumed->r1 == 0 && A::call_return_sp(c) == ret);
   }
+  // Candidate 8: construct r0/r1 directly from reply values while still zeroing r2/r3/r12/lr
+  // and preserving extended FP registers.
+  for (bool extended : {false, true}) {
+    std::memset(storage, 0xFF, sizeof(storage));
+    A::context_t c{};
+    c.exc_return = extended ? 0xffffffed : 0xfffffffd;
+    c.sp = reinterpret_cast<Frame *>(base + 512);
+    auto *fp = reinterpret_cast<uint32_t *>(c.sp + 1);
+    if (extended) {
+      for (unsigned i = 0; i < 18; ++i) fp[i] = 0x55aa0000u + i;
+    }
+    const uintptr_t target = base + 832 + (extended ? 24 : 0);
+    const uintptr_t ret = target + (extended ? 104 : 32);
+    constexpr uint32_t kError = 0x12u;
+    constexpr uint32_t kValue = 0xCAFEBABEu;
+    MockFP::count = 0;
+    A::s_resume_scrub[0] = false;
+    auto *result = A::call_resume_at<MockFP>(c, 0x12345679, ret, true,
+                                             0x2000, 0x3000, true, core, kError, kValue);
+    assert(reinterpret_cast<uintptr_t>(result) == target && c.sp == result);
+    assert(result->r0 == kError && result->r1 == kValue);
+    assert(result->r2 == 0 && result->r3 == 0 && result->r12 == 0 && result->lr == 0);
+    assert(result->pc == 0x12345679 && result->xPSR == (1u << 24));
+    assert(A::s_resume_scrub[0]);
+    A::s_resume_scrub[0] = false;
+    assert(MockFP::count == (extended ? 1u : 0u));
+    if (extended) {
+      for (unsigned i = 0; i < 18; ++i)
+        assert(reinterpret_cast<uint32_t *>(result + 1)[i] == 0x55aa0000u + i);
+    }
+    assert(A::call_return_sp(c) == ret);
+  }
   for (uintptr_t original = 0x10000; original < 0x10020; original += 8) {
     for (bool fp : {false, true}) {
       const auto ret = shizuku::armv8m_abi::trap_sp(original, fp);

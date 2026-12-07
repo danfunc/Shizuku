@@ -1,0 +1,90 @@
+#ifndef SHIZUKU_CONFIG_HPP
+#define SHIZUKU_CONFIG_HPP
+
+#include <cstdint>
+
+#include "arch/armv8m/armv8m.hpp"
+#include "shizuku/templates/thread.hpp"
+
+namespace shizuku::boards {
+struct resume_panic_exception {
+  const char *message;
+};
+
+struct armv8m_resume_host_board {
+  static inline unsigned panic_calls = 0;
+  [[noreturn]] static void panic(const char *message) {
+    ++panic_calls;
+    throw resume_panic_exception{message};
+  }
+};
+} // namespace shizuku::boards
+
+namespace shizuku::archs {
+struct armv8m_resume_host : armv8m<8, 4> {
+  static inline unsigned grant_calls = 0;
+  static inline uintptr_t last_grant_base = 0;
+  static inline uintptr_t last_grant_limit = 0;
+
+  static inline unsigned stack_calls = 0;
+  static inline uint32_t last_stack_rbar = 0;
+  static inline uint32_t last_stack_rlar = 0;
+
+  static inline unsigned caller_protection_calls = 0;
+  static inline uint32_t last_caller_object = 0;
+
+  static inline unsigned mpu_sync_calls = 0;
+
+  static void reset_trace() {
+    grant_calls = 0;
+    last_grant_base = 0;
+    last_grant_limit = 0;
+    stack_calls = 0;
+    last_stack_rbar = 0;
+    last_stack_rlar = 0;
+    caller_protection_calls = 0;
+    last_caller_object = 0;
+    mpu_sync_calls = 0;
+  }
+
+  static bool apply_grant_window(uintptr_t base, uintptr_t limit, core_num) {
+    ++grant_calls;
+    last_grant_base = base;
+    last_grant_limit = limit;
+    return true;
+  }
+
+  static void apply_stack_window(uint32_t rbar, uint32_t rlar, core_num) {
+    ++stack_calls;
+    last_stack_rbar = rbar;
+    last_stack_rlar = rlar;
+  }
+
+  static void switch_caller_protection(uint32_t object_id, core_num) {
+    ++caller_protection_calls;
+    last_caller_object = object_id;
+  }
+
+  static void mpu_sync(core_num) { ++mpu_sync_calls; }
+};
+} // namespace shizuku::archs
+
+namespace shizuku {
+using ARCH = archs::armv8m_resume_host;
+using BOARD = boards::armv8m_resume_host_board;
+
+struct resume_host_kernel {
+  using ARCH = shizuku::ARCH;
+  using BOARD = shizuku::BOARD;
+  using CONTEXT = ARCH::context_t;
+  using THREAD = templates::thread<CONTEXT>;
+
+  unsigned pending_step_calls = 0;
+
+  void consume_pending_step(ARCH::core_num) { ++pending_step_calls; }
+};
+
+using KERNEL = resume_host_kernel;
+} // namespace shizuku
+
+#endif // SHIZUKU_CONFIG_HPP

@@ -14,15 +14,6 @@ namespace shizuku {
   auto *context = thread.context;
   kernel.consume_pending_step(core);
   ARCH::apply_grant_window(context->region_base, context->region_limit, core);
-  uint32_t stack_limit = thread.stack_rlar;
-  if (thread.call_stack.depth != 0) {
-    const uintptr_t ceiling = ARCH::record_return_sp(thread.call_stack.top);
-    const uintptr_t full_ceiling = (thread.stack_rlar & ~uintptr_t(31)) + 32;
-    if ((ceiling & 31u) != 0 || ceiling > full_ceiling ||
-        ceiling <= (thread.stack_rbar & ~uintptr_t(31)))
-      KERNEL::BOARD::panic("invalid in-place stack ceiling");
-    stack_limit = ARCH::shrink_stack_limit(thread.stack_rlar, ceiling);
-  }
   // 窓が要るのは非特権が走るときだけ。特権は PRIVDEFENA で窓に制限されない (region 2 が覆わない
   // stack も特権には届く) ので、特権の再開では Region 2 を無効 (ARCH::PRIVILEGED_STACK_*) にする。
   // 無効は影の正規値 {0, 0} なので、特権 → 特権は影と同じで何も書かない。非特権の再開 (今が非特権) は
@@ -30,6 +21,15 @@ namespace shizuku {
   // ★判定は context の特権だけで、前回の再開を覚える状態は持たない (非特権の経路に費用を足さない)。
   //   遷移ごとの Region 2 の扱いは m2m-switch-20261117/report1.md の「4 回目 (W1 の採用)」の表。
   if (ARCH::context_unprivileged(*context)) {
+    uint32_t stack_limit = thread.stack_rlar;
+    if (thread.call_stack.depth != 0) {
+      const uintptr_t ceiling = ARCH::record_return_sp(thread.call_stack.top);
+      const uintptr_t full_ceiling = (thread.stack_rlar & ~uintptr_t(31)) + 32;
+      if ((ceiling & 31u) != 0 || ceiling > full_ceiling ||
+          ceiling <= (thread.stack_rbar & ~uintptr_t(31)))
+        KERNEL::BOARD::panic("invalid in-place stack ceiling");
+      stack_limit = ARCH::shrink_stack_limit(thread.stack_rlar, ceiling);
+    }
     ARCH::apply_stack_window(thread.stack_rbar, stack_limit, core);
     ARCH::switch_caller_protection(thread.identity_object(), core);
   } else {
