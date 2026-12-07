@@ -57,7 +57,13 @@ template <svc_direct_kind Kind = svc_direct_kind::GET_CURRENT>
 [[gnu::always_inline]] inline void return_resumed(KERNEL::CONTEXT *context, KERNEL::THREAD &thread,
                                                   ARCH::core_num core, uint32_t exc_return, uint32_t api) {
   probe(3, exc_return, api);
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+  armv8m_prepare_resume<Kind == svc_direct_kind::CALL_METHOD ||
+                        Kind == svc_direct_kind::CALL_DESCRIPTOR ||
+                        Kind == svc_direct_kind::EXIT_METHOD>(thread, core, kernel_object_instance);
+#else
   armv8m_prepare_resume(thread, core, kernel_object_instance);
+#endif
   probe(4, exc_return, api);
   // FPCA/SPSEL remain hardware-owned. Only nPRIV changes on an object switch.
   uint32_t next_control;
@@ -71,9 +77,9 @@ template <svc_direct_kind Kind = svc_direct_kind::GET_CURRENT>
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
   if constexpr (Kind == svc_direct_kind::CALL_METHOD ||
                 Kind == svc_direct_kind::CALL_DESCRIPTOR) {
-    shizuku::svc_inline_cnt::record_call_exit();
+    shizuku::svc_inline_cnt::finish_call(core.index(), thread.identity_object());
   } else if constexpr (Kind == svc_direct_kind::EXIT_METHOD) {
-    shizuku::svc_inline_cnt::record_exit_exit();
+    shizuku::svc_inline_cnt::finish_exit(core.index(), thread.identity_object());
   }
 #endif
   probe(6, exc_return, api);
@@ -140,14 +146,6 @@ template <svc_direct_kind Kind = svc_direct_kind::GET_CURRENT>
 // service gate) take the general path; the bodies change nothing before declining.
 template <svc_direct_kind Kind>
 [[gnu::always_inline]] inline void direct(uint32_t exc_return, uintptr_t psp, ARCH::core_num core) {
-#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
-  if constexpr (Kind == svc_direct_kind::CALL_METHOD ||
-                Kind == svc_direct_kind::CALL_DESCRIPTOR) {
-    shizuku::svc_inline_cnt::record_call_enter();
-  } else if constexpr (Kind == svc_direct_kind::EXIT_METHOD) {
-    shizuku::svc_inline_cnt::record_exit_enter();
-  }
-#endif
   constexpr bool is_call = Kind == svc_direct_kind::CALL_METHOD ||
                            Kind == svc_direct_kind::CALL_DESCRIPTOR;
   constexpr bool scrubs = Kind == svc_direct_kind::EXIT_METHOD ||
@@ -168,6 +166,12 @@ template <svc_direct_kind Kind>
   uint32_t control;
   asm volatile("mrs %0, control" : "=r"(control));
   const uint32_t api = frame->r0;
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+  if constexpr (is_call)
+    shizuku::svc_inline_cnt::begin_call(core.index(), thread.identity_object(), api, control);
+  else if constexpr (Kind == svc_direct_kind::EXIT_METHOD)
+    shizuku::svc_inline_cnt::begin_exit(core.index(), thread.identity_object(), control);
+#endif
   auto *context = thread.context;
   native::status result;
   [[maybe_unused]] bool caller_moved = false;
@@ -302,12 +306,15 @@ static_assert(shizuku::svc_direct_of((uintptr_t)shizuku::object_api::SET_BUDGET)
 // incoming return address. __builtin_return_address reads that original address
 // even when the prologue has saved LR; no naked asm-to-C call boundary is used.
 extern "C" SHIZUKU_SVC_RAM void shizuku_armv8m_svc_handler() {
-#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
-  shizuku::svc_inline_cnt::record_svc_entry();
-#endif
   using namespace shizuku;
   using namespace shizuku::armv8m_svc_detail;
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+  const uint32_t entry_stamp = svc_inline_cnt::read_cyccnt();
+#endif
   const ARCH::core_num core;
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+  svc_inline_cnt::record_svc_entry(core.index(), entry_stamp);
+#endif
   const uint32_t exc_return = (uint32_t)(uintptr_t)__builtin_return_address(0);
   uintptr_t psp;
   asm volatile("mrs %0, psp" : "=r"(psp));

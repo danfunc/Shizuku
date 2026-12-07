@@ -18,6 +18,7 @@
 #include "shizuku/native_time.hpp"
 #include "shizuku/stack_window.hpp"
 #include "shizuku/svc_attributes.hpp"
+#include "shizuku/svc_inline_cnt.hpp"
 #include "shizuku/templates/thread.hpp"
 
 // 呼出しの記録の方式は、ARCH の context_t::CALL_IN_PLACE (thread.hpp の call_in_place_of) で決まる。
@@ -300,7 +301,13 @@ template <class K, class KObj, bool CheckCallCount = true, bool WithResult = fal
           A::set_unprivileged_resume_metadata(*frame, ret_sp, A::trusted_stack_top(), scrub);
         }
         if constexpr (arch_has_core_num<A>) {
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+          svc_inline_cnt::begin_mpu(core.index(), false);
+#endif
           A::switch_caller_protection(caller_object, core);
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+          svc_inline_cnt::end_mpu(core.index());
+#endif
         } else {
           if constexpr (requires { A::switch_caller_protection(caller_object); }) {
             A::switch_caller_protection(caller_object);
@@ -456,7 +463,13 @@ template <class K, class KObj>
     A::set_priv(context, view.privileged);
     A::set_region_window(context, view.region_base, view.region_limit);
     if constexpr (arch_has_core_num<A>) {
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+      svc_inline_cnt::begin_mpu(core.index(), false);
+#endif
       A::switch_callee_protection(context, frame, view.id, view.privileged, core);
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+      svc_inline_cnt::end_mpu(core.index());
+#endif
     } else {
       A::switch_callee_protection(context, frame, view.id, view.privileged);
     }
