@@ -22,6 +22,7 @@ struct dispatcher_test_access {
     auto &target = o.m_objects[2];
     caller.created = target.created = true;
     caller.creator_object = 0;
+    caller.methods[0] = method;
     target.creator_object = 1;
     target.kind = shizuku::object_kind::PLAIN;
     target.parent_handler_object = 3;
@@ -31,6 +32,13 @@ struct dispatcher_test_access {
     target.region_base = 0x1000;
     target.region_limit = 0x2000;
     target.instance_generation = 7;
+  }
+  static void set_kernel_role(objects &o, unsigned id, bool role) {
+    o.m_objects[id].kernel_role = role;
+  }
+  static void set_created(objects &o, unsigned id, bool created, uint32_t creator) {
+    o.m_objects[id].created = created;
+    o.m_objects[id].creator_object = creator;
   }
   static void sequence(objects &o, unsigned id, uint32_t value) {
     __atomic_store_n(&o.m_objects[id].seq, value, __ATOMIC_SEQ_CST);
@@ -101,4 +109,44 @@ int main() {
   assert(!access::begin(o, 2));
   result = o.resolve_method_view(2, 0, 1, error, entry);
   assert(!result.found && error == shizuku::object_error::BAD_OBJECT);
+
+  // Restore target seq and verify Candidate 4/5/7 invariants.
+  access::sequence(o, 2, 2);
+  // Child -> parent succeeds (parent-child bidirectional).
+  result = o.resolve_method_view(1, 0, 2, error, entry);
+  assert(result.found && error == shizuku::object_error::OK && entry == method);
+  // Candidate 4: self-call refused with NOT_PRIVILEGED in both resolve_method_view and can_call_method.
+  result = o.resolve_method_view(2, 0, 2, error, entry);
+  assert(!result.found && error == shizuku::object_error::NOT_PRIVILEGED);
+  assert(!o.can_call_method(2, 2));
+  assert(o.can_create_method_descriptor(2, 2));
+  // Candidate 4: kernel_role does not bypass API 4, while API 32 descriptor creation keeps kernel_role.
+  access::set_created(o, 3, true, 0);
+  access::set_kernel_role(o, 3, true);
+  result = o.resolve_method_view(2, 0, 3, error, entry);
+  assert(!result.found && error == shizuku::object_error::NOT_PRIVILEGED);
+  assert(!o.can_call_method(3, 2));
+  assert(o.can_create_method_descriptor(3, 2));
+  // ROOT-like object (id=1, kernel_role=true) cannot call grandchild/unrelated object 3 via API 4.
+  access::set_kernel_role(o, 1, true);
+  result = o.resolve_method_view(3, 0, 1, error, entry);
+  assert(!result.found && error == shizuku::object_error::NOT_PRIVILEGED);
+  access::set_kernel_role(o, 1, false);
+  access::set_kernel_role(o, 3, false);
+  // Candidate 7: NOT_PRIVILEGED precedes BAD_METHOD and UNDECLARED_METHOD.
+  result = o.resolve_method_view(2, 2, 3, error, entry);
+  assert(!result.found && error == shizuku::object_error::NOT_PRIVILEGED);
+  result = o.resolve_method_view(2, 1, 3, error, entry);
+  assert(!result.found && error == shizuku::object_error::NOT_PRIVILEGED);
+  // Candidate 5: !tcreated precedes out-of-range caller (BAD_OBJECT before NOT_PRIVILEGED),
+  // and out-of-range caller on a created target yields NOT_PRIVILEGED.
+  result = o.resolve_method_view(2, 0, 99, error, entry);
+  assert(!result.found && error == shizuku::object_error::NOT_PRIVILEGED);
+  result = o.resolve_method_view(0, 0, 99, error, entry);
+  assert(!result.found && error == shizuku::object_error::BAD_OBJECT);
+  // Concurrent target update (odd seq) precedes NOT_PRIVILEGED and BAD_METHOD.
+  assert(access::begin(o, 2));
+  result = o.resolve_method_view(2, 2, 3, error, entry);
+  assert(!result.found && error == shizuku::object_error::BAD_OBJECT);
+  access::end(o, 2);
 }

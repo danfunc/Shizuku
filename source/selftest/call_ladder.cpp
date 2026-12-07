@@ -320,6 +320,19 @@ uintptr_t namer(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
 #endif
 }
 
+[[gnu::always_inline]] inline api_result call_descriptor_arg(uintptr_t index, uintptr_t argument) {
+#if defined(__riscv)
+  const auto result = ARCH::syscall((uintptr_t)object_api::CALL_METHOD_DESCRIPTOR,
+                                    index, argument, 0, 0, 0, 0, 0);
+#else
+  const auto result = ARCH::syscall((uintptr_t)object_api::CALL_METHOD_DESCRIPTOR,
+                                    index, argument);
+#endif
+  if (result.error & KERNEL_ERROR_MARK)
+    return {(uintptr_t)object_error::KERNEL_REFUSED, result.error};
+  return {result.error, result.value};
+}
+
 // ---- 1 段プローブ: 引数の受け渡しと identity の突き合わせ ---------------------
 uintptr_t g_leaf_self = 0;
 uintptr_t g_leaf_caller = 0;
@@ -631,12 +644,20 @@ uintptr_t leaf_dirty_scratch(uintptr_t argument, uintptr_t, uintptr_t, uintptr_t
 //   これが無いと、層をまたいで情報が入れ替わる類のバグ (§12.1 の「黙って化ける」) を
 //   検出できない。設計文書が identity の end-to-end 検証を必須にしているのはこのため。
 constexpr uint32_t MAX_LEVELS = 8;
+constexpr uintptr_t NEST_SETUP_KEY = 0x5E7;
 uintptr_t g_nest_self[MAX_LEVELS];
 uintptr_t g_nest_caller[MAX_LEVELS];
 uint32_t g_nest_depth[MAX_LEVELS];
 uint32_t g_nest_levels = 0;
+uintptr_t g_nest_desc_index = UINTPTR_MAX;
 
 uintptr_t nest(uintptr_t remaining, uintptr_t, uintptr_t, uintptr_t) {
+  if (remaining == NEST_SETUP_KEY) {
+    const api_result made =
+        api(object_api::CREATE_METHOD_DESCRIPTOR, OBJECT_NEST, 0);
+    g_nest_desc_index = made.value;
+    return made.error;
+  }
   const uint32_t level = g_nest_levels;
   if (level < MAX_LEVELS) {
     g_nest_self[level] = api(object_api::GET_CURRENT_OBJECT).value;
@@ -646,7 +667,8 @@ uintptr_t nest(uintptr_t remaining, uintptr_t, uintptr_t, uintptr_t) {
   }
   if (remaining == 0)
     return 0;
-  const api_result result = call_method(OBJECT_NEST, remaining - 1);
+  // 自己呼出しは CALL_METHOD ではなく descriptor (API 32 + API 33) を使う。
+  const api_result result = call_descriptor_arg(g_nest_desc_index, remaining - 1);
   if (result.error != (uintptr_t)object_error::OK)
     return 0xDEAD0000u | (uint32_t)result.error;
   return result.value + remaining;
@@ -654,6 +676,8 @@ uintptr_t nest(uintptr_t remaining, uintptr_t, uintptr_t, uintptr_t) {
 
 // ---- 異常系: スタックを掘り切ってもエラーで返ること --------------------------
 uint32_t g_deep_max = 0;
+uintptr_t g_deep_desc_index = UINTPTR_MAX;
+constexpr uintptr_t DEEP_SETUP_KEY = 0x5E8;
 #if defined(SHIZUKU_DEEP_DIAG)
 }
 extern "C" volatile uint32_t shizuku_push_diag[6];
@@ -664,8 +688,15 @@ namespace {
 #endif
 
 uintptr_t deep(uintptr_t depth, uintptr_t, uintptr_t, uintptr_t) {
+  if (depth == DEEP_SETUP_KEY) {
+    const api_result made =
+        api(object_api::CREATE_METHOD_DESCRIPTOR, OBJECT_DEEP, 0);
+    g_deep_desc_index = made.value;
+    return made.error;
+  }
   DEEP_TRACE(depth);
-  const api_result result = call_method(OBJECT_DEEP, depth + 1);
+  // 自己呼出しは CALL_METHOD ではなく descriptor (API 32 + API 33) を使う。
+  const api_result result = call_descriptor_arg(g_deep_desc_index, depth + 1);
   if (result.error == (uintptr_t)object_error::NO_STACK) {
     g_deep_max = (uint32_t)depth;
     return depth;
@@ -789,6 +820,10 @@ void call_ladder() {
 
   // N 段ネスト (6 段)。6+5+4+3+2+1 = 21。
   {
+    const api_result nest_setup = call_method(OBJECT_NEST, NEST_SETUP_KEY);
+    check("nested: setup self descriptor",
+          nest_setup.error == (uintptr_t)object_error::OK && nest_setup.value == 0,
+          (unsigned long)nest_setup.error, 0);
     g_nest_levels = 0;
     const api_result result = call_method(OBJECT_NEST, 6);
     check("call/6 nested: value", result.value == 21,
@@ -843,6 +878,10 @@ void call_ladder() {
   // スタックを掘り切る。panic でも無音ロックアップでもなく NO_STACK が返ること。
   {
     CL_PROG(808);
+    const api_result deep_setup = call_method(OBJECT_DEEP, DEEP_SETUP_KEY);
+    check("stack exhaustion: setup self descriptor",
+          deep_setup.error == (uintptr_t)object_error::OK && deep_setup.value == 0,
+          (unsigned long)deep_setup.error, 0);
     const api_result result = call_method(OBJECT_DEEP, 0);
     check("stack exhaustion: returned NO_STACK",
           result.error == (uintptr_t)object_error::OK && g_deep_max > 0,

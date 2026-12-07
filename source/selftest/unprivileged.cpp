@@ -106,7 +106,7 @@ uintptr_t probe(uintptr_t selector, uintptr_t, uintptr_t, uintptr_t) {
     return ARCH::syscall((uintptr_t)object_api::KILL_THREAD, UINT32_MAX).error;
   if (selector == 3)
     return ARCH::syscall((uintptr_t)object_api::FORWARD_CHILD_EXIT, 0, 0).error;
-  if (selector == 4) // 自分自身への呼出し (許可)
+  if (selector == 4) // 自分自身への CALL_METHOD (API 4 は親子間限定なので NOT_PRIVILEGED)
     return ARCH::syscall((uintptr_t)object_api::CALL_METHOD, OBJECT_PRIV_PROBE, METHOD_MAIN, 0).error;
   if (selector == 5) // 兄弟への呼出し (NOT_PRIVILEGED)
     return ARCH::syscall((uintptr_t)object_api::CALL_METHOD, OBJECT_UNPRIV_PROBE, METHOD_MAIN, 0).error;
@@ -118,15 +118,32 @@ uintptr_t probe(uintptr_t selector, uintptr_t, uintptr_t, uintptr_t) {
     return ARCH::syscall((uintptr_t)object_api::CALL_METHOD, OBJECT_UNPRIV_PROBE, KERNEL_OBJECT::METHOD_COUNT, 0).error;
   if (selector == 9) // 兄弟への UNDECLARED_METHOD 相当呼出し (NOT_PRIVILEGED が優先)
     return ARCH::syscall((uintptr_t)object_api::CALL_METHOD, OBJECT_UNPRIV_PROBE, 1, 0).error;
-  if (selector == 10) // 許可される自分自身への BAD_METHOD 呼出し (BAD_METHOD が返る)
+  if (selector == 10) // 自分自身への BAD_METHOD 相当呼出し (NOT_PRIVILEGED が優先)
     return ARCH::syscall((uintptr_t)object_api::CALL_METHOD, OBJECT_PRIV_PROBE, KERNEL_OBJECT::METHOD_COUNT, 0).error;
-  if (selector == 11) // 許可される自分自身への UNDECLARED_METHOD 呼出し (UNDECLARED_METHOD が返る)
+  if (selector == 11) // 自分自身への UNDECLARED_METHOD 相当呼出し (NOT_PRIVILEGED が優先)
     return ARCH::syscall((uintptr_t)object_api::CALL_METHOD, OBJECT_PRIV_PROBE, 1, 0).error;
+  if (selector == 15) { // 自分自身への呼出しは記述子 (API 32 + API 33) を使う
+    const auto desc = ARCH::syscall((uintptr_t)object_api::CREATE_METHOD_DESCRIPTOR,
+                                    OBJECT_PRIV_PROBE, METHOD_MAIN);
+    if (desc.error != (uintptr_t)object_error::OK) return desc.error;
+    return ARCH::syscall((uintptr_t)object_api::CALL_METHOD_DESCRIPTOR, desc.value, 0).error;
+  }
+  if (selector == 16) // 許可される親への BAD_METHOD 呼出し (BAD_METHOD が返る)
+    return ARCH::syscall((uintptr_t)object_api::CALL_METHOD, KERNEL_OBJECT::ROOT_OBJECT, KERNEL_OBJECT::METHOD_COUNT, 0).error;
+  if (selector == 17) // 許可される親への UNDECLARED_METHOD 呼出し (UNDECLARED_METHOD が返る)
+    return ARCH::syscall((uintptr_t)object_api::CALL_METHOD, KERNEL_OBJECT::ROOT_OBJECT, KERNEL_OBJECT::METHOD_COUNT - 1, 0).error;
   return ARCH::control_register();
 }
 
-uintptr_t krole_probe(uintptr_t target, uintptr_t, uintptr_t, uintptr_t) {
-  return ARCH::syscall((uintptr_t)object_api::CALL_METHOD, target, 0, 0).error;
+uintptr_t krole_probe(uintptr_t arg, uintptr_t, uintptr_t, uintptr_t) {
+  const uintptr_t target = arg & 0xFFFFu;
+  const bool use_descriptor = (arg >> 16) != 0;
+  if (!use_descriptor)
+    return ARCH::syscall((uintptr_t)object_api::CALL_METHOD, target, 0, 0).error;
+  const auto desc = ARCH::syscall((uintptr_t)object_api::CREATE_METHOD_DESCRIPTOR, target, 0);
+  if (desc.error != (uintptr_t)object_error::OK)
+    return desc.error;
+  return ARCH::syscall((uintptr_t)object_api::CALL_METHOD_DESCRIPTOR, desc.value, 0).error;
 }
 
 // ★拒否のテスト。許可のテストだけでは「保護が効いている」ことの証拠にならない
@@ -276,12 +293,18 @@ void unprivileged_probe() {
           sib_res.error == 0 && sib_res.value == (uintptr_t)object_error::NOT_PRIVILEGED,
           sib_res.value, (uintptr_t)object_error::NOT_PRIVILEGED);
 
-    // 2. 自分自身への CALL_METHOD は OK
+    // 2. 自分自身への CALL_METHOD は NOT_PRIVILEGED (API 4 は親子間限定)。記述子 (API 32+33) は OK
     const auto self_res = ARCH::syscall((uintptr_t)object_api::CALL_METHOD,
                                         OBJECT_PRIV_PROBE, METHOD_MAIN, 4);
-    check("method parent check: self call allowed",
-          self_res.error == 0 && self_res.value == (uintptr_t)object_error::OK,
-          self_res.value, (uintptr_t)object_error::OK);
+    check("method parent check: self CALL_METHOD refused with NOT_PRIVILEGED",
+          self_res.error == 0 && self_res.value == (uintptr_t)object_error::NOT_PRIVILEGED,
+          self_res.value, (uintptr_t)object_error::NOT_PRIVILEGED);
+
+    const auto self_desc_res = ARCH::syscall((uintptr_t)object_api::CALL_METHOD,
+                                             OBJECT_PRIV_PROBE, METHOD_MAIN, 15);
+    check("method parent check: self descriptor call allowed",
+          self_desc_res.error == 0 && self_desc_res.value == (uintptr_t)object_error::OK,
+          self_desc_res.value, (uintptr_t)object_error::OK);
 
     // 3. 親 (ROOT_OBJECT) への CALL_METHOD は権限許可 (NOT_PRIVILEGED にならない)
     const auto parent_res = ARCH::syscall((uintptr_t)object_api::CALL_METHOD,
@@ -311,33 +334,49 @@ void unprivileged_probe() {
           sib_um_res.error == 0 && sib_um_res.value == (uintptr_t)object_error::NOT_PRIVILEGED,
           sib_um_res.value, (uintptr_t)object_error::NOT_PRIVILEGED);
 
-    // 許可される自分自身への BAD_METHOD / UNDECLARED_METHOD
+    // 自分自身への BAD_METHOD / UNDECLARED_METHOD も NOT_PRIVILEGED が先
     const auto self_bm_res = ARCH::syscall((uintptr_t)object_api::CALL_METHOD,
                                            OBJECT_PRIV_PROBE, METHOD_MAIN, 10);
-    check("method parent check: self BAD_METHOD yields BAD_METHOD",
-          self_bm_res.error == 0 && self_bm_res.value == (uintptr_t)object_error::BAD_METHOD,
-          self_bm_res.value, (uintptr_t)object_error::BAD_METHOD);
+    check("method parent check: self BAD_METHOD yields NOT_PRIVILEGED",
+          self_bm_res.error == 0 && self_bm_res.value == (uintptr_t)object_error::NOT_PRIVILEGED,
+          self_bm_res.value, (uintptr_t)object_error::NOT_PRIVILEGED);
 
     const auto self_um_res = ARCH::syscall((uintptr_t)object_api::CALL_METHOD,
                                            OBJECT_PRIV_PROBE, METHOD_MAIN, 11);
-    check("method parent check: self UNDECLARED yields UNDECLARED_METHOD",
-          self_um_res.error == 0 && self_um_res.value == (uintptr_t)object_error::UNDECLARED_METHOD,
-          self_um_res.value, (uintptr_t)object_error::UNDECLARED_METHOD);
+    check("method parent check: self UNDECLARED yields NOT_PRIVILEGED",
+          self_um_res.error == 0 && self_um_res.value == (uintptr_t)object_error::NOT_PRIVILEGED,
+          self_um_res.value, (uintptr_t)object_error::NOT_PRIVILEGED);
 
-    // 6. kernel 役からの呼出しは相手を問わず許可
-    // ★kernel_role 付与の正当性:
-    //   「kernel 役 (kernel_role) を持つ呼び出し元は、親子関係にない相手 (兄弟など) であっても
-    //   CALL_METHOD が即許可される」という仕様境界そのものを検証するための専用テストケースである。
+    // 許可される親 (ROOT_OBJECT) への BAD_METHOD / UNDECLARED_METHOD
+    const auto parent_bm_res = ARCH::syscall((uintptr_t)object_api::CALL_METHOD,
+                                             OBJECT_PRIV_PROBE, METHOD_MAIN, 16);
+    check("method parent check: parent BAD_METHOD yields BAD_METHOD",
+          parent_bm_res.error == 0 && parent_bm_res.value == (uintptr_t)object_error::BAD_METHOD,
+          parent_bm_res.value, (uintptr_t)object_error::BAD_METHOD);
+
+    const auto parent_um_res = ARCH::syscall((uintptr_t)object_api::CALL_METHOD,
+                                             OBJECT_PRIV_PROBE, METHOD_MAIN, 17);
+    check("method parent check: parent UNDECLARED yields UNDECLARED_METHOD",
+          parent_um_res.error == 0 && parent_um_res.value == (uintptr_t)object_error::UNDECLARED_METHOD,
+          parent_um_res.value, (uintptr_t)object_error::UNDECLARED_METHOD);
+
+    // 6. kernel 役でも API 4 (CALL_METHOD) で兄弟は呼べない (NOT_PRIVILEGED)。
+    //    作成時認可 (API 32) は kernel_role を残すため、descriptor (API 32 + API 33) なら成功する。
     ARCH::syscall((uintptr_t)object_api::CREATE_OBJECT, OBJECT_KERNEL_CALLER,
                   method_entry<ARCH, &krole_probe>(),
                   KERNEL_OBJECT::INTERNAL_FLAG_KERNEL_ROLE);
-    // kernel 役から兄弟 (OBJECT_UNPRIV_PROBE) を呼ぶ
     const auto krole_call = ARCH::syscall((uintptr_t)object_api::CALL_METHOD,
                                           OBJECT_KERNEL_CALLER, METHOD_MAIN,
                                           OBJECT_UNPRIV_PROBE);
-    check("method parent check: kernel_role caller calls sibling successfully",
-          krole_call.error == 0 && krole_call.value == (uintptr_t)object_error::OK,
-          krole_call.value, (uintptr_t)object_error::OK);
+    check("method parent check: kernel_role caller CALL_METHOD sibling refused with NOT_PRIVILEGED",
+          krole_call.error == 0 && krole_call.value == (uintptr_t)object_error::NOT_PRIVILEGED,
+          krole_call.value, (uintptr_t)object_error::NOT_PRIVILEGED);
+    const auto krole_desc_call = ARCH::syscall((uintptr_t)object_api::CALL_METHOD,
+                                               OBJECT_KERNEL_CALLER, METHOD_MAIN,
+                                               OBJECT_UNPRIV_PROBE | (1u << 16));
+    check("method parent check: kernel_role caller calls sibling via descriptor successfully",
+          krole_desc_call.error == 0 && krole_desc_call.value == (uintptr_t)object_error::OK,
+          krole_desc_call.value, (uintptr_t)object_error::OK);
   }
 
   // ---- 拒否のテスト: 触れないはずの場所を触ったら、そのスレッドだけが止まる ----
