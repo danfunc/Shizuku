@@ -457,6 +457,9 @@ public:
     context.region_limit = (uint32_t)limit;
   }
   static constexpr bool HAS_OBJECT_PROTECTION = true;
+  // Object MPU windows (data/MMIO) are programmed once in armv8m_prepare_resume,
+  // not at native call entry/return.
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = true;
   // The converter owns normal register preservation; only exception paths scrub.
   static constexpr bool SCRUB_CALLEE_SAVED_ON_CALL = false;
 

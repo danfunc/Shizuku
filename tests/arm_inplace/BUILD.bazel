@@ -106,6 +106,25 @@ cc_test(
 )
 
 cc_test(
+    name = "armv8m_object_window_resume_test",
+    srcs = [
+        "arm_inplace_fixture.hpp",
+        "armv8m_object_window_resume_config/shizuku/config.hpp",
+        "armv8m_object_window_resume_test.cpp",
+        "core_num_test_access.hpp",
+    ],
+    copts = [
+        "-std=c++20",
+        "-iquote",
+        "tests/arm_inplace/armv8m_object_window_resume_config",
+    ],
+    defines = ["SHIZUKU_RP2350_SVC_BREAKDOWN=0"],
+    deps = [
+        "//:internal_headers",
+    ],
+)
+
+cc_test(
     name = "object_row_snapshot_test",
     srcs = ["object_row_snapshot_test.cpp"],
     copts = ["-std=c++20"],

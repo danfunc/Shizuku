@@ -37,6 +37,13 @@ template <class A> constexpr bool arch_call_in_place() {
     return false;
 }
 
+template <class A> constexpr bool arch_object_window_at_resume() {
+  if constexpr (requires { A::OBJECT_WINDOW_AT_RESUME; })
+    return A::OBJECT_WINDOW_AT_RESUME;
+  else
+    return false;
+}
+
 template <typename C>
 static constexpr bool is_context_unprivileged(const C *ctx) {
   if constexpr (requires { ctx->control; }) {
@@ -300,17 +307,19 @@ template <class K, class KObj, bool CheckCallCount = true, bool WithResult = fal
         if constexpr (requires { A::set_unprivileged_resume_metadata(*frame, ret_sp, A::trusted_stack_top(), scrub); }) {
           A::set_unprivileged_resume_metadata(*frame, ret_sp, A::trusted_stack_top(), scrub);
         }
-        if constexpr (arch_has_core_num<A>) {
+        if constexpr (!arch_object_window_at_resume<A>()) {
+          if constexpr (arch_has_core_num<A>) {
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
-          svc_inline_cnt::begin_mpu(core.index(), false);
+            svc_inline_cnt::begin_mpu(core.index(), false);
 #endif
-          A::switch_caller_protection(caller_object, core);
+            A::switch_caller_protection(caller_object, core);
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
-          svc_inline_cnt::end_mpu(core.index());
+            svc_inline_cnt::end_mpu(core.index());
 #endif
-        } else {
-          if constexpr (requires { A::switch_caller_protection(caller_object); }) {
-            A::switch_caller_protection(caller_object);
+          } else {
+            if constexpr (requires { A::switch_caller_protection(caller_object); }) {
+              A::switch_caller_protection(caller_object);
+            }
           }
         }
       }
@@ -462,16 +471,20 @@ template <class K, class KObj>
     }
     A::set_priv(context, view.privileged);
     A::set_region_window(context, view.region_base, view.region_limit);
-    if constexpr (arch_has_core_num<A>) {
+    if constexpr (!arch_object_window_at_resume<A>()) {
+      if constexpr (arch_has_core_num<A>) {
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
-      svc_inline_cnt::begin_mpu(core.index(), false);
+        svc_inline_cnt::begin_mpu(core.index(), false);
 #endif
-      A::switch_callee_protection(context, frame, view.id, view.privileged, core);
+        A::switch_callee_protection(context, frame, view.id, view.privileged, core);
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
-      svc_inline_cnt::end_mpu(core.index());
+        svc_inline_cnt::end_mpu(core.index());
 #endif
+      } else {
+        A::switch_callee_protection(context, frame, view.id, view.privileged);
+      }
     } else {
-      A::switch_callee_protection(context, frame, view.id, view.privileged);
+      (void)core;
     }
     return kernel_error::OK;
   } else {
