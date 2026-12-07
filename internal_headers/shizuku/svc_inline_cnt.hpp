@@ -47,12 +47,13 @@ struct shizuku_svc_inline_cnt_interval_t {
 };
 
 struct shizuku_svc_inline_cnt_api_record_t {
-  shizuku_svc_inline_cnt_interval_t intervals[15];
+  shizuku_svc_inline_cnt_interval_t intervals[16]; // 16 = kIntervalCount (static_assert below)
   uint32_t median_exact_mask;
   uint32_t ok;
   uint32_t valid;
   uint32_t direct;
   uint32_t privilege;
+  uint32_t periods;       // accepted consecutive-call periods (kPeriod statistic)
   uint32_t writes[4];
   uint32_t dsb[4];
 };
@@ -78,7 +79,11 @@ inline constexpr uint32_t kMagic = 0x53494E43u; // "SINC"
 inline constexpr uint32_t kVersion = 2u;
 inline constexpr uint32_t kRounds = 1024u;
 inline constexpr uint32_t kWarmupRounds = 32u;
-inline constexpr size_t kIntervalCount = 15u;
+inline constexpr size_t kIntervalCount = 16u;
+// Consecutive-call period sampling: blocks of back-to-back calls (block 0 is warm-up).
+inline constexpr uint32_t kPeriodBlockLen = 32u;
+inline constexpr uint32_t kPeriodBlocks = 33u;
+inline constexpr uint32_t kPeriodExpected = (kPeriodBlocks - 1u) * (kPeriodBlockLen - 1u);
 inline constexpr size_t kExactBins = 56u;
 inline constexpr size_t kCoarseBins = 12u;
 inline constexpr uint32_t kCoarseStep = 32u;
@@ -115,6 +120,10 @@ enum interval_index : size_t {
   kCallResume,
   kExitNative,
   kExitResume,
+  // t1_call[i+1] - t1_call[i] for consecutive accepted calls of one condition. This is the
+  // round trip plus the loop term (arm_sample, stop_and_snapshot, stamp store); the U
+  // conditions' call() also contains the controller's outer call_parent SVC.
+  kPeriod,
 };
 
 struct interval_hist_t {
@@ -281,6 +290,30 @@ inline uint32_t round_trip_writes(const Record &r) {
 template <class Record>
 inline uint32_t round_trip_dsb(const Record &r) {
   return r.dsb[0] + r.dsb[1] + r.dsb[2] + r.dsb[3];
+}
+
+// Period between the t1_call stamps of two consecutive accepted calls of one condition.
+// Rejects an interrupted pair (the caller drops `prev` before calling this), a zero delta,
+// and a backward or wrapped delta (>= 2^31), so only ordered, in-range periods are counted.
+inline bool period_between(uint32_t prev_t1, uint32_t cur_t1, uint32_t &period) {
+  if (!delta_valid(prev_t1, cur_t1)) return false;
+  period = cur_t1 - prev_t1;
+  return true;
+}
+
+// Reduces one block of back-to-back rounds to its periods. good[j] == false marks a round
+// that failed or was interrupted; it breaks the chain on both sides. Calls sink(period) for
+// each accepted pair and returns how many were accepted.
+template <size_t N, class Sink>
+inline uint32_t collect_block_periods(const uint32_t (&t1)[N], const bool (&good)[N], Sink &&sink) {
+  uint32_t accepted = 0;
+  for (size_t j = 1; j < N; ++j) {
+    uint32_t period = 0;
+    if (!good[j - 1] || !good[j] || !period_between(t1[j - 1], t1[j], period)) continue;
+    sink(period);
+    ++accepted;
+  }
+  return accepted;
 }
 
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)

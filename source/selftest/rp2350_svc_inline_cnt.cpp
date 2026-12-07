@@ -305,6 +305,46 @@ bool interval_available(const measurement_target &target, size_t index) {
   return true;
 }
 
+// Consecutive-call periods. Each block runs back-to-back rounds with only the loop between
+// two calls: arm_sample, call, stop_and_snapshot, and a store of t1_call and a validity flag.
+// Block 0 is warm-up. The block is reduced after its last call, so the extraction and the
+// histogram work stay out of the periods. The loop body is the same for every condition, so
+// period(t1_call[i+1] - t1_call[i]) = call + return + loop term. For U conditions call() also
+// holds the controller's outer call_parent SVC, which P conditions do not; only P's
+// period - measured_rtt(t0->t6) is a loop term that can be read off the report.
+template <typename CallFn>
+void measure_periods(const measurement_target &target, CallFn &call, uint32_t &periods) {
+  uint32_t t1[kPeriodBlockLen];
+  bool good[kPeriodBlockLen];
+  uint32_t warm_min = UINT32_MAX;
+  periods = 0;
+  for (uint32_t b = 0; b < kPeriodBlocks; ++b) {
+    for (uint32_t j = 0; j < kPeriodBlockLen; ++j) {
+      arm_sample(target);
+      const bool call_ok = call();
+      const scratch_t snap = stop_and_snapshot();
+      good[j] = call_ok && snap.phase == kExitCaptured &&
+                snap.call_control != kControlUnset && snap.exit_control != kControlUnset &&
+                (snap.call_control & 1u) == target.u_caller &&
+                (snap.exit_control & 1u) == target.u_callee;
+      t1[j] = snap.t1_call;
+    }
+    if (b == 0) {
+      collect_block_periods(t1, good, [&](uint32_t period) {
+        if (period < warm_min) warm_min = period;
+      });
+    } else {
+      periods += collect_block_periods(t1, good, [](uint32_t period) {
+        hist_record(g_svc_inline_cnt_workspace.hists[kPeriod], period);
+      });
+    }
+    if (b == 0) {
+      hist_init(g_svc_inline_cnt_workspace.hists[kPeriod],
+                warm_min == UINT32_MAX ? 0u : warm_min);
+    }
+  }
+}
+
 template <typename CallFn>
 void measure_api(const measurement_target &target, CallFn call, volatile api_record_t &out) {
   uint32_t warm_min[kIntervalCount];
@@ -342,13 +382,14 @@ void measure_api(const measurement_target &target, CallFn call, volatile api_rec
     }
 
     if (warmup) {
-      for (size_t k = 0; k < kIntervalCount; ++k) {
+      // kPeriod is not an interval of this round: it comes from measure_periods.
+      for (size_t k = 0; k < kPeriod; ++k) {
         if (deltas[k] < warm_min[k]) warm_min[k] = deltas[k];
       }
       continue;
     }
 
-    for (size_t k = 0; k < kIntervalCount; ++k) {
+    for (size_t k = 0; k < kPeriod; ++k) {
       if (interval_available(target, k)) hist_record(g_svc_inline_cnt_workspace.hists[k], deltas[k]);
     }
     for (size_t k = 0; k < kWindowCount; ++k) {
@@ -358,11 +399,13 @@ void measure_api(const measurement_target &target, CallFn call, volatile api_rec
     ++valid;
   }
 
+  uint32_t periods = 0;
+  measure_periods(target, call, periods);
   uint32_t exact_mask = 0;
   for (size_t k = 0; k < kIntervalCount; ++k) {
     interval_stat_t stat{};
     bool exact = false;
-    hist_finalize(g_svc_inline_cnt_workspace.hists[k], valid, stat, exact);
+    hist_finalize(g_svc_inline_cnt_workspace.hists[k], k == kPeriod ? periods : valid, stat, exact);
     // Warmup-based underflow estimates can land above every measured sample.
     if (!exact && stat.median > stat.max) stat.median = stat.max;
     out.intervals[k].min = stat.min;
@@ -375,6 +418,7 @@ void measure_api(const measurement_target &target, CallFn call, volatile api_rec
     out.dsb[k] = dsb[k];
   }
   out.valid = valid;
+  out.periods = periods;
   out.direct = direct;
   out.privilege = privilege;
   out.median_exact_mask = exact_mask;
@@ -526,7 +570,7 @@ void run_u_modes(bool &up_ok, bool &uu_ok) {
   uu_ok = run_u_mode(kUU, parent_stub, child_stub, data);
 }
 
-constexpr uint32_t kLinesPerCondition = 6;
+constexpr uint32_t kLinesPerCondition = 7;
 constexpr uint32_t kReportLines = kConditionCount * kLinesPerCondition;
 
 void emit_line(uint32_t line) {
@@ -612,6 +656,21 @@ void emit_line(uint32_t line) {
           (unsigned long)callee_trap.min, (unsigned long)callee_trap.median,
           (unsigned long)callee_trap.max);
     }
+    break;
+  }
+
+  case 6: {
+    // Consecutive-call period (t1_call[i+1] - t1_call[i]). It is the round trip plus the loop
+    // term of measure_periods; the difference is not computed here. Same loop body for all
+    // conditions; the U conditions also include the controller's outer call_parent SVC.
+    const auto &period = stats[kPeriod];
+    BOARD::diag_printf(
+        "[INLINE-CNT] mode=%s api=%lu period(t1_call->next t1_call)=%lu/%lu/%lu cyc "
+        "periods=%lu/%lu (block=%lu, blocks=%lu, loop=round-trip+loop-term) %s\n",
+        name, api, (unsigned long)period.min, (unsigned long)period.median,
+        (unsigned long)period.max, (unsigned long)rec.periods, (unsigned long)kPeriodExpected,
+        (unsigned long)kPeriodBlockLen, (unsigned long)kPeriodBlocks,
+        (rec.median_exact_mask & (1u << kPeriod)) ? "exact-median" : "coarse-median");
     break;
   }
 

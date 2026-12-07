@@ -158,5 +158,42 @@ int main() {
     assert(round_trip_dsb(vr) == 3u);
   }
 
+  // 6. Consecutive-call period: only ordered, nonzero, non-wrapped pairs are accepted.
+  {
+    uint32_t p = 0xFFFFFFFFu;
+    assert(period_between(1000u, 1700u, p));
+    assert(p == 700u);
+    assert(period_between(0xFFFFFFF0u, 0x00000010u, p)); // 32-bit CYCCNT wrap is still ordered
+    assert(p == 0x20u);
+    assert(!period_between(500u, 500u, p));              // zero period
+    assert(!period_between(600u, 500u, p));              // backward (rejected, p untouched)
+    assert(p == 0x20u);
+    assert(!period_between(0u, 0x80000000u, p));         // delta >= 2^31 is not an ordered pair
+
+    // Block reduction: a failed or interrupted round breaks the chain on both sides.
+    const uint32_t t1[6] = {100u, 110u, 125u, 999u, 1010u, 1020u};
+    const bool good[6] = {true, true, false, true, true, true};
+    // Pairs: (100,110) ok; (110,125) round 2 bad -> drop; (125,999) bad -> drop;
+    //        (999,1010) ok; (1010,1020) ok  => 3 accepted.
+    uint32_t seen[5] = {}, n = 0;
+    const uint32_t accepted = collect_block_periods(t1, good, [&](uint32_t v) { seen[n++] = v; });
+    assert(accepted == 3u && n == 3u);
+    assert(seen[0] == 10u && seen[1] == 11u && seen[2] == 10u);
+    // Wrapped stamps inside a clean block are still ordered and counted.
+    const uint32_t wt1[3] = {0xFFFFFFF0u, 0x00000008u, 0x00000018u};
+    const bool wgood[3] = {true, true, true};
+    uint32_t wsum = 0;
+    assert(collect_block_periods(wt1, wgood, [&](uint32_t v) { wsum += v; }) == 2u);
+    assert(wsum == 0x18u + 0x10u);
+    // A backward stamp (not a clean wrap) is excluded.
+    const uint32_t bt1[3] = {500u, 400u, 450u};
+    assert(collect_block_periods(bt1, wgood, [](uint32_t) {}) == 1u);
+    // Period bookkeeping: index, interval count and expected sample count.
+    static_assert(kPeriod == kIntervalCount - 1u);
+    static_assert(kIntervalCount == 16u);
+    static_assert(kPeriodExpected == 32u * 31u);
+    static_assert(sizeof(api_record_t::intervals) == kIntervalCount * sizeof(interval_stat_t));
+  }
+
   return 0;
 }
