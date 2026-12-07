@@ -67,7 +67,7 @@ template <class A, class Thread, class Context, class Frame>
   record->via = via;
   record->unwind_floor = (uint16_t)floor;
   record->depth = (uint16_t)(stack.depth + 1u);
-  record->reserved = 0;
+  record->prev_native_route = thread.native_route ? 1u : 0u;
   record->generation = 0; // dispatch 段は世代を持たない。call 段は呼び出し側が上書きする。
   stack.top = reinterpret_cast<uintptr_t>(record);
   stack.depth = stack.depth + 1u;
@@ -301,6 +301,9 @@ template <class K, class KObj, bool CheckCallCount = true, bool WithResult = fal
     }
     thread.call_stack.top = prev_address;
     thread.call_stack.depth = depth - 1;
+    if (restore) {
+      thread.native_route = record->prev_native_route != 0;
+    }
   }
   return true;
 }
@@ -362,6 +365,17 @@ template <class A, class Frame>
   } else {
     (void)callee_id;
     A::set_entry(frame, entry_pc, A::return_stub());
+  }
+}
+
+template <class K, class View>
+[[gnu::always_inline]] inline bool callee_native_route(const K &kernel, const View &view) {
+  if constexpr (requires { view.native_route; }) {
+    (void)kernel;
+    return view.native_route;
+  } else {
+    return view.parent_handler_entry == 0 ||
+           view.parent_handler_object == kernel.svc_handler_object();
   }
 }
 
@@ -427,6 +441,7 @@ template <class K, class KObj>
       record->generation = view.instance_generation;
       stack.call_count = stack.call_count + 1;
       stack.call_top_rec = reinterpret_cast<uintptr_t>(record);
+      thread.native_route = callee_native_route(kernel, view);
       set_callee_entry<A>(frame, entry_pc, view.id);
     }
     A::set_priv(context, view.privileged);

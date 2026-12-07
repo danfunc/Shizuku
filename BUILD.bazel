@@ -188,6 +188,31 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "native_route_test",
+    srcs = [
+        "tests/native_route_test.cpp",
+        "tests/native_route_config/shizuku/config.hpp",
+        "source/kernel/dispatch.cpp",
+        "source/kernel/thread.cpp",
+        "source/kernel_object/handler.cpp",
+        "source/kernel_object/memory.cpp",
+        "source/memory_manager/freestanding.cpp",
+    ],
+    copts = [
+        "-std=c++20",
+        "-iquote",
+        "tests/native_route_config",
+    ],
+    local_defines = ["SHIZUKU_C6_SKELETON_PERMITTED=1"],
+    deps = [
+        ":internal_headers",
+        ":object_ids",
+        "//boards/esp32_c6:headers",
+        "//chips/esp32_c6:headers",
+    ],
+)
+
 # カーネル本体のソース。//:kernel と //:shizuku_kernel (ESP32-C6 の .a) で共有する。
 KERNEL_SRCS = [
     "source/cpu_manager/init.cpp",

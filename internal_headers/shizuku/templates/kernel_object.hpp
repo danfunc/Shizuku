@@ -195,6 +195,7 @@ private:
     // ★kernel object の役を負うか。種別 (kind) とは別の軸で、ID では判定しない。
     //   kind は dispatch の callee_kind の偽装防止のため変えない。
     bool kernel_role;
+    bool native_route;
     // ★親 handling object の情報 (解決済み binding: Codex 指摘 5)
     uint32_t parent_handler_object;
     uintptr_t parent_handler_entry;
@@ -263,6 +264,7 @@ public:
     copy.kind = row_load(row.kind);
     copy.creator_object = row_load(row.creator_object);
     copy.kernel_role = row_load(row.kernel_role);
+    copy.native_route = row_load(row.native_route);
     copy.parent_handler_object = row_load(row.parent_handler_object);
     copy.parent_handler_entry = row_load(row.parent_handler_entry);
     for (uintptr_t i = 0; i < METHOD_COUNT_T; ++i)
@@ -287,6 +289,7 @@ public:
     bool privileged;
     uint32_t region_base;
     uint32_t region_limit;
+    bool native_route;
   };
   // Only the target-row fields needed to construct a callee_view. Keeping this
   // separate from object_t avoids zero-initializing the full table row.
@@ -298,6 +301,7 @@ public:
     uint32_t instance_generation;
     uint32_t region_base;
     uint32_t region_limit;
+    bool native_route;
   };
   // 方法記述子 (caller が callee を呼ぶ入口)。caller の表の 1 項目で、32 バイト (2 の冪なので index は
   //   シフトで引く)。呼出しに要る値は作成 (publish_descriptor) が呼び先の行から前計算して写す:
@@ -328,7 +332,9 @@ public:
     uint8_t callee;
     uint8_t parent_handler_object;
     uint8_t kind : 4;
-    uint8_t privileged : 4;
+    uint8_t privileged : 1;
+    uint8_t native_route : 1;
+    uint8_t reserved_bits : 2;
     uint8_t seq;
   };
   static constexpr uint8_t DESCRIPTOR_NONE = 0xFF;
@@ -387,7 +393,8 @@ public:
     return callee_view{(uint32_t)desc.callee,       (object_kind)desc.kind,
                        desc.parent_handler_object,  desc.parent_handler_entry,
                        desc.instance_generation,    desc.privileged != 0,
-                       desc.region_base,            desc.region_limit};
+                       desc.region_base,            desc.region_limit,
+                       desc.native_route != 0};
   }
   // 呼び先の行から入場の形を作る (CALL_METHOD と、作成時の写しの元)。
   template <class Row> callee_view view_of_row(uint32_t id, const Row &row) const {
@@ -398,7 +405,8 @@ public:
                        instance_generation_of(row),
                        (row.flags & OBJECT_UNPRIVILEGED) == 0,
                        row.region_base,
-                       row.region_limit};
+                       row.region_limit,
+                       row.native_route};
   }
   // object が特権で走るか (表の flags から。STACK 方式の戻りで caller の特権を引く)。
   bool privileged_of(uint32_t id) const { return (m_objects[id].flags & OBJECT_UNPRIVILEGED) == 0; }
@@ -420,6 +428,7 @@ public:
     desc.kind = (uint8_t)row.kind;
     desc.parent_handler_object = (uint8_t)row.parent_handler_object;
     desc.privileged = (row.flags & OBJECT_UNPRIVILEGED) == 0 ? 1 : 0;
+    desc.native_route = row.native_route ? 1 : 0;
     desc.callee = (uint8_t)callee_id;
     __atomic_store_n(&desc.seq, (uint8_t)(cur_seq + 2u), __ATOMIC_RELEASE);
   }
@@ -643,6 +652,7 @@ public:
       view_row.region_base = row_load(trow.region_base);
       view_row.region_limit = row_load(trow.region_limit);
       view_row.instance_generation = instance_generation_of(trow);
+      view_row.native_route = row_load(trow.native_route);
       if (row_load(trow.seq) != tseq || !tcreated) {
         error = object_error::BAD_OBJECT;
         return {false, {}};

@@ -36,6 +36,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdarg>
+#if defined(SHIZUKU_TEST_REAL_KERNEL_OBJECT)
+#include <sys/mman.h>
+#endif
 
 namespace shizuku {
 KERNEL kernel_instance;
@@ -67,6 +70,26 @@ call_request KERNEL_OBJECT::callee_request(uintptr_t id, uintptr_t entry_pc) con
 namespace selftest {
 // kobj の表 (private) を試験が直接組み立てるための口。
 struct dispatcher_test_access {
+#if defined(SHIZUKU_TEST_REAL_KERNEL_OBJECT)
+  static uintptr_t make_owner_test_allocation(uintptr_t owner) {
+    constexpr size_t storage_size = 4096;
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#if defined(MAP_32BIT)
+    flags |= MAP_32BIT;
+#endif
+    void *storage = mmap(nullptr, storage_size, PROT_READ | PROT_WRITE, flags, -1, 0);
+    assert(storage != MAP_FAILED);
+    const uintptr_t base = reinterpret_cast<uintptr_t>(storage);
+    // RV32 registers are 32-bit: both the allocation and its block header must
+    // remain mapped at their original addresses, not merely truncated values.
+    assert(base <= UINT32_MAX - storage_size);
+    kernel_object_instance.arena_init(kernel_object_instance.m_objects_arena,
+                                      base, storage_size);
+    const uintptr_t handle = kernel_object_instance.arena_allocate(kernel_object_instance.m_objects_arena, 32, owner);
+    assert(handle > base && handle < base + storage_size && handle <= UINT32_MAX);
+    return handle;
+  }
+#endif
   // 表の錠の語 (0 = 放されている)。trap 内の直接 call は inline の錠 (CAS) を取り・放す。
   static uint32_t lock_word() { return kernel_object_instance.m_table_lock; }
   // 方法記述子 (owner が target を呼ぶ入口) を据える。generation は呼び先の version と突き合わせる値。
@@ -140,6 +163,9 @@ struct dispatcher_test_access {
     object.flags = flags;
     object.parent_handler_object = parent_handler_object;
     object.parent_handler_entry = parent_handler_entry;
+    object.native_route =
+        (parent_handler_entry == 0 ||
+         parent_handler_object == kernel_instance.svc_handler_object());
     object.methods[method] = entry;
   }
   static void set_creator(uint32_t id, uint32_t creator) {
@@ -154,6 +180,8 @@ struct dispatcher_test_access {
   static void set_parent_handler(uint32_t id, uint32_t parent, uintptr_t entry) {
     kernel_object_instance.m_objects[id].parent_handler_object = parent;
     kernel_object_instance.m_objects[id].parent_handler_entry = entry;
+    kernel_object_instance.m_objects[id].native_route =
+        (entry == 0 || parent == kernel_instance.svc_handler_object());
   }
   static void undeclare(uint32_t id, uintptr_t method) {
     kernel_object_instance.m_objects[id].methods[method] = nullptr;
@@ -316,12 +344,15 @@ static void fake_call_entry(KERNEL::THREAD &t, uint32_t index, uint32_t object, 
   r.via = via;
   r.unwind_floor = floor;
   r.depth = (uint16_t)(index + 1);
+  r.prev_native_route = t.native_route ? 1u : 0u;
   r.prev = index == 0 ? 0 : t.call_stack.top;
   r.prev_call = index == 0 ? 0 : t.call_stack.call_top_rec;
   t.call_stack.top = reinterpret_cast<uintptr_t>(&r);
   t.call_stack.depth = index + 1;
   t.call_stack.call_count++;
   t.call_stack.call_top_rec = reinterpret_cast<uintptr_t>(&r);
+  t.native_route = (handler_entry == 0 ||
+                    handler_object == kernel_instance.svc_handler_object());
 }
 //   index 段から戻るときの caller の再開点を据える (ctx->sp は caller の ecall 時点の trap フレーム)。
 static void fake_return_record(KERNEL::CONTEXT &c, KERNEL::THREAD &t, uint32_t index, uintptr_t pc,
@@ -564,6 +595,50 @@ static void run_dispatcher_tests() {
   assert(ARCH::frame_pc(*ctx->sp) == ROOT_HANDLER_ENTRY);
   assert(ARCH::arg(*ctx->sp, 0) == (uintptr_t)object_api::MEMORY_OWNER);
   printf("  4b. mode=thread MEMORY_OWNER remains on actor path: PASS\n");
+
+  // handler 0 still delivers a non-O(1) request to root and returns the
+  // handler's reply through the real dispatcher and primitive RETURN.
+  kernel_instance.set_thread_ledger(0, ledger, 32, ROOT_APP_ID,
+                                    (uint32_t)object_kind::PLAIN, CUSTOM_HANDLER_ID, 0);
+  ctx->sp = frame;
+  frame->mepc = 0x42001234;
+  frame->a0 = (uintptr_t)object_api::MEMORY_OWNER;
+#if defined(SHIZUKU_TEST_REAL_KERNEL_OBJECT)
+  const uintptr_t owner_handle = selftest::dispatcher_test_access::make_owner_test_allocation(ROOT_APP_ID);
+  assert(owner_handle != 0);
+#else
+  const uintptr_t owner_handle = 0x1234;
+#endif
+  frame->a1 = owner_handle;
+  kernel_instance.svc_dispatch(ctx);
+  assert(kernel_instance.current_depth() == 1);
+  assert(record_of(thread, 0).via == KERNEL::LEDGER_DISPATCH);
+  assert(record_of(thread, 0).object == ROOT_KOBJ_ID);
+  assert(record_of(thread, 0).kind == (uint8_t)object_kind::KERNEL_OBJECT);
+  assert(ARCH::frame_pc(*ctx->sp) == ROOT_HANDLER_ENTRY);
+  assert(ARCH::arg(*ctx->sp, 0) == (uintptr_t)object_api::MEMORY_OWNER);
+  assert(ARCH::arg(*ctx->sp, 1) == owner_handle);
+#if defined(SHIZUKU_TEST_REAL_KERNEL_OBJECT)
+  // Execute the real handler on its dispatched arguments; its normal return stub
+  // is represented by the primitive RETURN below.
+  const uintptr_t handler_result = kernel_object_instance.handle(
+      ARCH::arg(*ctx->sp, 0), ARCH::arg(*ctx->sp, 1), ARCH::arg(*ctx->sp, 2),
+      ARCH::arg(*ctx->sp, 3), ARCH::arg(*ctx->sp, 4));
+  assert(handler_result == ROOT_APP_ID);
+#else
+  const uintptr_t handler_result = 0x5678;
+#endif
+  ctx->sp->a0 = (uintptr_t)primitive::RETURN;
+  ctx->sp->a1 = 1;
+  ctx->sp->a2 = handler_result;
+  ctx->sp->a3 = (uintptr_t)object_error::OK;
+  ctx->sp->a4 = RETURN_STUB_MARKER;
+  kernel_instance.svc_dispatch(ctx);
+  assert(kernel_instance.current_depth() == 0);
+  assert(ctx->sp == frame && frame->mepc == 0x42001234);
+  assert(frame->a0 == (uintptr_t)object_error::OK && frame->a1 == handler_result);
+  kernel_instance.set_thread_ledger(0, ledger, 32, ROOT_APP_ID,
+                                    (uint32_t)object_kind::PLAIN, ROOT_KOBJ_ID, ROOT_HANDLER_ENTRY);
 
   thread.call_stack.depth = 0;
   thread.call_stack.top = 0;
@@ -1077,13 +1152,15 @@ static void run_dispatcher_tests() {
   access::declare_descriptor(ROOT_APP_ID, 4, C_ID, ENTRY_CD, 0, 4);
   {
     fresh(ROOT_APP_ID, true);
+    kernel_instance.set_thread_ledger(0, ledger, 32, ROOT_APP_ID,
+                                      (uint32_t)object_kind::PLAIN, CUSTOM_HANDLER_ID, 0);
     mark_regs(frame, 0x700);
     frame->mepc = A_PC;
     frame->a0 = (uintptr_t)object_api::CALL_METHOD_DESCRIPTOR;
     frame->a1 = 3;
     frame->a2 = 0x11; frame->a3 = 0x12; frame->a4 = 0x13;
     frame->a5 = 0x14; frame->a6 = 0x15; frame->a7 = 0x16;
-    kernel_instance.svc_dispatch(ctx);
+    kernel_instance.svc_entry<&KERNEL::svc_call_descriptor>(ctx);
     assert(access::lock_word() == 0);
     assert(kernel_instance.current_depth() == 1 && count_dispatch_frames() == 0);
     assert(record_of(thread, 0).via == KERNEL::LEDGER_DESCRIPTOR_CALL && record_of(thread, 0).object == B_ID);
@@ -2040,7 +2117,7 @@ static void run_dispatcher_tests() {
   // -------------------------------------------------------------------------
   {
     assert(!kernel_instance.grant_active() && kernel_instance.current_thread_id() == 0);
-    // 17a. 経路の判定: 一般オブジェクト + root 宛て = native、dedicated 親ハンドラ配下 / kobj 本人 = native でない。
+    // 17a. root 宛て / handler 未登録は native、専用ハンドラ配下 / kobj 本人は除外。
     fresh(ROOT_APP_ID, true);
     assert(kernel_instance.svc_native_route());
     kernel_instance.set_thread_ledger(0, ledger, 32, CHILD_ID, (uint32_t)object_kind::PLAIN,
@@ -2048,10 +2125,20 @@ static void run_dispatcher_tests() {
     assert(!kernel_instance.svc_native_route());
     as_kobj_a();
     assert(!kernel_instance.svc_native_route());
-    printf("  17a. svc_native_route: plain object under root == true, under a dedicated handler == false, kobj itself == false: PASS\n");
+    kernel_instance.set_thread_ledger(0, ledger, 32, ROOT_APP_ID, (uint32_t)object_kind::PLAIN,
+                                      CUSTOM_HANDLER_ID, 0);
+    assert(kernel_instance.svc_native_route());
+    ctx->sp = frame;
+    frame->a0 = (uintptr_t)object_api::GET_CURRENT_OBJECT;
+    kernel_instance.svc_dispatch(ctx);
+    assert(frame->a0 == (uintptr_t)object_error::OK && frame->a1 == ROOT_APP_ID);
+    assert(kernel_instance.current_depth() == 0);
+    printf("  17a. root and zero handler are native; dedicated handler and kobj are not: PASS\n");
 
     // 17b. GET_CURRENT / GET_CALLER / CALL_METHOD / EXIT_METHOD を entry から (dispatch 段なし)。
     fresh(ROOT_APP_ID, true);
+    kernel_instance.set_thread_ledger(0, ledger, 32, ROOT_APP_ID,
+                                      (uint32_t)object_kind::PLAIN, CUSTOM_HANDLER_ID, 0);
     frame->mcause = RV32_TAG_ECALL;
     frame->mepc = A_PC;
     frame->a0 = (uintptr_t)object_api::GET_CURRENT_OBJECT;
@@ -2071,6 +2158,9 @@ static void run_dispatcher_tests() {
     assert(record_of(thread, 0).via == KERNEL::LEDGER_CALL && record_of(thread, 0).object == B_ID);
     assert(ARCH::frame_pc(*ctx->sp) == ENTRY_B && ARCH::arg(*ctx->sp, 0) == 0x21);
     assert(ctx->sp == frame && frame->mcause == RV32_TAG_ENTRY); // 呼び先の入口の目印
+    record_of(thread, 0).handler_object = CUSTOM_HANDLER_ID;
+    record_of(thread, 0).handler_entry = 0;
+    assert(kernel_instance.svc_native_route());
     frame->mcause = RV32_TAG_ECALL;
     frame->a0 = (uintptr_t)object_api::GET_CALLER_OBJECT;
     kernel_instance.svc_entry<&KERNEL::svc_get_caller>(ctx);
@@ -2165,7 +2255,7 @@ static void run_dispatcher_tests() {
     printf("  17e. svc_entry FORWARD_CHILD_EXIT: PLAIN origin NOT_PRIVILEGED (nothing popped), dedicated HANDLER origin pops 2 frames (value 0x25): PASS\n");
 
     // 17f. native でない立場は番号に関係なく svc_dispatch へ回る:
-    //      dedicated 親ハンドラ配下の raw svc は無加工で配送、kobj 本人の SWITCH は primitive として処理。
+    //      dedicated 親ハンドラ配下の raw svc は無加工で配送、kobj 本人は primitive として処理。
     kernel_instance.set_thread_ledger(0, ledger, 32, CHILD_ID, (uint32_t)object_kind::PLAIN,
                                       CUSTOM_HANDLER_ID, CUSTOM_HANDLER_ENTRY);
     ctx->sp = frame;
@@ -2180,9 +2270,16 @@ static void run_dispatcher_tests() {
     assert(ARCH::arg(*ctx->sp, 0) == (uintptr_t)object_api::GET_CURRENT_OBJECT);
     assert(ARCH::arg(*ctx->sp, 1) == B_ID && ARCH::arg(*ctx->sp, 3) == 0x5B);
     as_kobj_a();
-    frame->a0 = (uintptr_t)primitive::SWITCH;
+    frame->a0 = (uintptr_t)primitive::RETURN;
     frame->a1 = 1;
-    kernel_instance.svc_entry<&KERNEL::svc_get_current>(ctx); // 番号は SWITCH。kobj 本人なので primitive
+    frame->a4 = 0;
+    kernel_instance.svc_entry<&KERNEL::svc_exit_method>(ctx);
+    assert(frame->a0 == (uintptr_t)kernel_error::DEPTH_MISMATCH);
+    assert(thread.call_stack.depth == 0);
+    frame->a0 = (uintptr_t)primitive::GRANT;
+    frame->a1 = 1;
+    frame->a2 = 5000;
+    kernel_instance.svc_entry<&KERNEL::svc_call_method>(ctx); // 4 is primitive GRANT for kobj
     assert(frame->a0 == (uintptr_t)kernel_error::OK);
     assert(kernel_instance.current_thread_id() == 1 && kernel_instance.grant_active());
     assert(kernel_instance.thread_state(0) == thread_state::WAIT_GRANT);
@@ -2190,7 +2287,7 @@ static void run_dispatcher_tests() {
     ctx1->sp->a0 = (uintptr_t)object_api::YIELD;
     kernel_instance.svc_entry<&KERNEL::svc_yield>(ctx1);
     assert(kernel_instance.current_thread_id() == 0 && !kernel_instance.grant_active());
-    printf("  17f. svc_entry from a dedicated-handler child delivers the raw svc unchanged; from the kobj itself runs the primitive (SWITCH grants, borrower YIELD returns): PASS\n");
+    printf("  17f. dedicated child raw svc; kobj RETURN and GRANT use primitives: PASS\n");
   }
 
   // -------------------------------------------------------------------------

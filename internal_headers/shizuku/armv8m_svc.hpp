@@ -161,10 +161,9 @@ template <svc_direct_kind Kind>
   // core_num は trap 入口で一度だけ構築され以後引き回される。
   auto &thread = kernel.current_thread_on(core.index());
   auto *frame = reinterpret_cast<ARCH::exception_frame_t *>(psp);
-  const uintptr_t pc = frame->pc;
-  if (pc == reinterpret_cast<uintptr_t>(&shizuku_v2_service_resume) ||
-      !kernel.svc_native_route_of(thread))
+  if (!kernel.svc_native_route_of(thread))
     return generic(exc_return, core);
+  [[maybe_unused]] const uintptr_t pc = (!lean && moves_caller) ? frame->pc : 0;
   uint32_t control;
   asm volatile("mrs %0, control" : "=r"(control));
   const uint32_t api = frame->r0;

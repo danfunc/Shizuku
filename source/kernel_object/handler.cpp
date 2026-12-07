@@ -241,6 +241,7 @@ template <> void KERNEL_OBJECT::init() {
   m_objects[KERNEL_OBJECT_ID].kind = object_kind::HANDLER;
   m_objects[KERNEL_OBJECT_ID].parent_handler_object = (uint32_t)KERNEL_OBJECT_ID;
   m_objects[KERNEL_OBJECT_ID].parent_handler_entry = handler_entry();
+  m_objects[KERNEL_OBJECT_ID].native_route = true;
   m_objects[ROOT_OBJECT].created = true;
   ARCH::store_release32(&m_objects[ROOT_OBJECT].generation, 1u);
   ARCH::store_release32(&m_objects[ROOT_OBJECT].instance_generation, 1u);
@@ -248,6 +249,7 @@ template <> void KERNEL_OBJECT::init() {
   m_objects[ROOT_OBJECT].kind = object_kind::PLAIN;
   m_objects[ROOT_OBJECT].parent_handler_object = (uint32_t)KERNEL_OBJECT_ID;
   m_objects[ROOT_OBJECT].parent_handler_entry = handler_entry();
+  m_objects[ROOT_OBJECT].native_route = true;
   for (uintptr_t index = 0; index < STREAM_COUNT; ++index) {
     m_streams[index] = {};
     m_streams[index].generation = 1;
@@ -503,6 +505,7 @@ uintptr_t KERNEL_OBJECT::create_object(uintptr_t id, uintptr_t entry,
         // 専用ハンドラ自身の親ハンドラは root kernel object
         row_store(m_objects[id].parent_handler_object, (uint32_t)KERNEL_OBJECT_ID);
         row_store(m_objects[id].parent_handler_entry, handler_entry());
+        row_store(m_objects[id].native_route, true);
       } else {
         row_store(m_objects[id].kind, object_kind::PLAIN);
         // ★親ハンドラの自動導出 (指摘 1, 5, 7):
@@ -510,12 +513,14 @@ uintptr_t KERNEL_OBJECT::create_object(uintptr_t id, uintptr_t entry,
         // 作成者が Root 等なら、root kernel object が親になる。
         if (creator != KERNEL_OBJECT_ID && creator != ROOT_OBJECT &&
             m_objects[creator].kind == object_kind::HANDLER) {
+          const uintptr_t h_entry = (uintptr_t)m_objects[creator].methods[0];
           row_store(m_objects[id].parent_handler_object, creator);
-          row_store(m_objects[id].parent_handler_entry,
-              (uintptr_t)m_objects[creator].methods[0]);
+          row_store(m_objects[id].parent_handler_entry, h_entry);
+          row_store(m_objects[id].native_route, h_entry == 0);
         } else {
           row_store(m_objects[id].parent_handler_object, (uint32_t)KERNEL_OBJECT_ID);
           row_store(m_objects[id].parent_handler_entry, handler_entry());
+          row_store(m_objects[id].native_route, true);
         }
       }
       row_write_end(m_objects[id]);
