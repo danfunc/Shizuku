@@ -53,6 +53,8 @@ build:svc_breakdown --copt=-USHIZUKU_RP2350_SVC_BREAKDOWN
 build:svc_breakdown --copt=-DSHIZUKU_RP2350_SVC_BREAKDOWN=1
 build:ipc_breakdown --copt=-DSHIZUKU_RP2350_IPC_BREAKDOWN=1
 build:ipc_compare --copt=-DSHIZUKU_RP2350_IPC_COMPARE=1
+build:ipc_mtime --config=ipc_compare
+build:ipc_mtime --copt=-DSHIZUKU_RP2350_IPC_MTIME=1
 build:svc_in_ram --copt=-DSHIZUKU_SVC_IN_RAM=1
 
 # 計測時だけ全経路を SRAM / IRAM に置く。通常の配置・起動動作の既定は off。

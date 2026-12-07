@@ -10,7 +10,6 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstdio>
-#include <algorithm>
 #include "shizuku/kernel.hpp"
 #include "shizuku/object_api.hpp"
 #include "shizuku/object_ids.hpp"
@@ -20,7 +19,7 @@
 #include "shizuku/xip_cost.hpp"
 #include "shizuku/armv8m_abi.hpp"
 #include "shizuku/ipc_breakdown_probe.hpp"
-#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_COMPARE)
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_MTIME)
 #include "hardware/sync.h"
 // RP2350-E2: MTIME_CTRL writes also release hardware spinlock 9. The SDK
 // must use atomic software locks before this diagnostic may configure MTIME.
@@ -52,7 +51,7 @@ volatile uint8_t u_cost_layout_pad_bss[shizuku::layout_pad_bytes];
 // 各 object が使う data は従来どおり個別の MPU 窓でだけ開示する。
 alignas(32) __attribute__((used, no_reorder, section(".bss.u_cost_data")))
 uint8_t u_cost_p_data_pool[
-#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_COMPARE)
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_MTIME)
     256 + 2048 * sizeof(uint32_t)
 #else
     256
@@ -127,7 +126,7 @@ SHIZUKU_U_COST_CODE uintptr_t u_cost_denied_probe_worker(uintptr_t mode, uintptr
                                                         uintptr_t, uintptr_t) {
   if (mode == 90) u_cost_probe_code_access();
   if (mode == 91) u_cost_probe_data_access();
-#if defined(SHIZUKU_RP2350_IPC_COMPARE)
+#if defined(SHIZUKU_RP2350_IPC_MTIME)
   if (mode == 92) {
     auto *data = reinterpret_cast<volatile uint32_t *>(u_cost_p_data_pool);
     uint32_t control;
@@ -173,27 +172,37 @@ SHIZUKU_U_COST_CODE uintptr_t u_cost_parent_worker(uintptr_t cmd, uintptr_t arg1
     uintptr_t errors = 0, bad_values = 0;
     if (cmd == 7) {
       for (uintptr_t i = 0; i < n; ++i) {
+#if defined(SHIZUKU_RP2350_IPC_MTIME)
         const uint32_t t0 = ipc_mtime();
+#endif
         const auto result = syscall(4, target, 0, 41);
+#if defined(SHIZUKU_RP2350_IPC_MTIME)
         const uint32_t t1 = ipc_mtime();
         data[64 + i] = t1 - t0;
+#endif
         errors |= result.error;
         bad_values += result.value != 42;
       }
     } else if (cmd == 8) {
       for (uintptr_t i = 0; i < n; ++i) {
+#if defined(SHIZUKU_RP2350_IPC_MTIME)
         const uint32_t t0 = ipc_mtime();
+#endif
         const auto result = syscall(33, target, 41);
+#if defined(SHIZUKU_RP2350_IPC_MTIME)
         const uint32_t t1 = ipc_mtime();
         data[64 + i] = t1 - t0;
+#endif
         errors |= result.error;
         bad_values += result.value != 42;
       }
     } else {
       for (uintptr_t i = 0; i < n; ++i) {
+#if defined(SHIZUKU_RP2350_IPC_MTIME)
         const uint32_t t0 = ipc_mtime();
         const uint32_t t1 = ipc_mtime();
         data[64 + i] = t1 - t0;
+#endif
         uintptr_t v = 42, e = 0;
         asm volatile("" : "+r"(v), "+r"(e) : "r"(target) : "memory");
         errors |= e;
@@ -378,7 +387,6 @@ constexpr uint32_t ROUNDS = 2048;
 #if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_COMPARE)
 static ipc_breakdown::histogram ipc_compare_total;
 static ipc_breakdown::histogram ipc_compare_empty;
-static uint32_t ipc_sorted[2048];
 #endif
 
 // 例外の入口別カウンタ (fault 各種と SysTick) の前後差。DWT 窓の外で読むだけで、
@@ -1382,6 +1390,7 @@ void rp2350_u_cost() {
     }
 
 #if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_COMPARE)
+#if defined(SHIZUKU_RP2350_IPC_MTIME)
     auto &mtime_ctrl = *reinterpret_cast<volatile uint32_t *>(0xd00001a4u);
     const uint32_t saved_mtime_ctrl = mtime_ctrl;
     constexpr uintptr_t mtime_window_begin = 0xd00001a0u;
@@ -1445,6 +1454,7 @@ void rp2350_u_cost() {
     // A denied U read faults only the spawned probe thread. Never retry it in
     // the boot thread; the existing outer-window measurements remain available.
     if (mtime_ok) {
+#endif
     // These IDs are used only by the RISC-V benchmark in call_cost.cpp. On
     // ARM they give the symmetric P/U 4-way matrix distinct parent relationships.
     constexpr uintptr_t P_LEGACY_LEAF = object_id::cost_owner;
@@ -1494,7 +1504,7 @@ void rp2350_u_cost() {
     record_check("IPC compare: symmetric targets and descriptors created", objects_ok, objects_ok, 1);
 
     if (objects_ok) {
-      auto run_legacy_root_pp = [&](uint32_t want_fpca, const char *label, const char *check_label) {
+      auto run_root_pp = [&](auto call, uint32_t want_fpca, const char *label, const char *check_label) {
         set_boot_fpca(want_fpca);
         ipc_compare_empty = {};
         ipc_compare_total = {};
@@ -1505,11 +1515,11 @@ void rp2350_u_cost() {
         }
         const auto read_median = ipc_breakdown::median(ipc_compare_empty);
         for (uint32_t i = 0; i < 32; ++i)
-          (void)ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD), P_LEGACY_LEAF, 0, 41);
+          (void)call();
         uint32_t bad = 0;
         for (uint32_t i = 0; i < ipc_breakdown::capacity; ++i) {
           const uint32_t t0 = cycles_now<ARCH>();
-          const auto result = ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD), P_LEGACY_LEAF, 0, 41);
+          const auto result = call();
           const uint32_t t1 = cycles_now<ARCH>();
           ipc_breakdown::add(ipc_compare_total, static_cast<int64_t>(t1 - t0));
           if (result.error != 0 || result.value != 42) ++bad;
@@ -1522,8 +1532,21 @@ void rp2350_u_cost() {
         record_check(check_label, bad == 0 && ipc_compare_total.count == ipc_breakdown::capacity, bad, 0);
       };
 
-      run_legacy_root_pp(default_fpca, "ROOT-P-P default_fpca", "IPC compare ROOT P-P default_fpca returns 42");
-      run_legacy_root_pp(0, "ROOT-P-P fpca=0", "IPC compare ROOT P-P fpca=0 returns 42");
+      const auto root_method = [&] {
+        return ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD), P_LEGACY_LEAF, 0, 41);
+      };
+      run_root_pp(root_method, default_fpca, "ROOT-P-P default_fpca", "IPC compare ROOT P-P default_fpca returns 42");
+      run_root_pp(root_method, 0, "ROOT-P-P m4 fpca=0", "IPC compare ROOT P-P fpca=0 returns 42");
+      const auto root_desc = ARCH::syscall(static_cast<uintptr_t>(object_api::CREATE_METHOD_DESCRIPTOR),
+                                          P_LEGACY_LEAF, 0);
+      record_check("IPC compare ROOT P-P descriptor created", root_desc.error == 0, root_desc.error, 0);
+      if (root_desc.error == 0) {
+        const auto root_descriptor_call = [&] {
+          return ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD_DESCRIPTOR), root_desc.value, 41);
+        };
+        run_root_pp(root_descriptor_call, 0, "ROOT-P-P d33 fpca=0",
+                    "IPC compare ROOT P-P descriptor returns 42");
+      }
 
       struct route_spec {
         const char *tag;
@@ -1565,23 +1588,16 @@ void rp2350_u_cost() {
         shared[54] = r.callee;
         shared[62] = r.desc;
         shared[61] = ROUNDS;
-#if defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
-        shizuku_ipc_route_begin(r.caller, r.callee);
-#endif
         const uint32_t tb0 = cycles_now<ARCH>();
         const auto res_base = ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD), r.caller, 0, 9);
         const uint32_t tb1 = cycles_now<ARCH>();
-#if defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
-        shizuku_ipc_route_report(r.tag, "baseline");
-#endif
         const uint32_t base_cyc = tb1 - tb0;
+#if defined(SHIZUKU_RP2350_IPC_MTIME)
         ipc_compare_empty = {};
         for (uint32_t i = 0; i < ROUNDS; ++i)
           ipc_breakdown::add(ipc_compare_empty, shared[64 + i]);
         const auto mtime_empty_med = ipc_breakdown::median(ipc_compare_empty);
-        for (uint32_t i = 0; i < ROUNDS; ++i) ipc_sorted[i] = shared[64 + i];
-        std::sort(ipc_sorted, ipc_sorted + ROUNDS);
-        const uint32_t exact_empty = ipc_sorted[(ROUNDS - 1) / 2];
+#endif
         const bool base_ok = res_base.error == 0 && res_base.value == ROUNDS &&
                              shared[55] == 0 && shared[56] == 0 &&
                              ctrl_matches(shared[59], r.priv_caller, r.fpca) &&
@@ -1591,39 +1607,48 @@ void rp2350_u_cost() {
         shared[54] = r.callee;
         shared[62] = r.desc;
         shared[61] = ROUNDS;
+        const auto call_worker = [&] {
+          return ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD),
+                               r.caller, 0, r.use_desc ? 8 : 7);
+        };
+        const auto valid_worker = [&](const auto &result) {
+          return result.error == 0 && result.value == ROUNDS && shared[55] == 0 && shared[56] == 0 &&
+                 ctrl_matches(shared[59], r.priv_caller, r.fpca) &&
+                 ctrl_matches(shared[60], r.priv_caller, r.fpca);
+        };
+        const uint32_t plain_start = cycles_now<ARCH>();
+        const auto plain_result = call_worker();
+        const uint32_t plain_cycles = cycles_now<ARCH>() - plain_start;
+        const bool plain_ok = valid_worker(plain_result);
 #if defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+        set_boot_fpca(r.fpca);
         shizuku_ipc_arm(r.caller, r.callee, r.use_desc ? 33u : 4u);
         shizuku_ipc_route_begin(r.caller, r.callee);
-#endif
         const uint32_t tm0 = cycles_now<ARCH>();
-        const auto res_meas = ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD), r.caller, 0, r.use_desc ? 8 : 7);
+        const auto res_meas = call_worker();
         const uint32_t tm1 = cycles_now<ARCH>();
-#if defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
+        const bool instrumented_ok = valid_worker(res_meas);
         shizuku_ipc_disarm();
         shizuku_ipc_route_report(r.tag, "measurement");
+        const uint32_t instrumented_cycles = tm1 - tm0;
+        BOARD::diag_printf("[IPC-INTRUSION] route=%s rounds=%lu disarmed=%lu armed=%lu delta=%ld ok=%u\n",
+            r.tag, (unsigned long)ROUNDS, (unsigned long)plain_cycles, (unsigned long)instrumented_cycles,
+            (long)(int64_t(instrumented_cycles) - plain_cycles), unsigned(plain_ok && instrumented_ok));
+        drain_diag_if_supported<BOARD>();
+        record_check("IPC instrumented worker completed", instrumented_ok, instrumented_ok, 1);
 #endif
-        const uint32_t meas_cyc = tm1 - tm0;
+        const uint32_t meas_cyc = plain_cycles;
+#if defined(SHIZUKU_RP2350_IPC_MTIME)
         ipc_compare_total = {};
         for (uint32_t i = 0; i < ROUNDS; ++i)
           ipc_breakdown::add(ipc_compare_total, shared[64 + i]);
-        for (uint32_t i = 0; i < ROUNDS; ++i) ipc_sorted[i] = shared[64 + i];
-        std::sort(ipc_sorted, ipc_sorted + ROUNDS);
-        BOARD::diag_printf("[IPC-EXACT] route=%s n=%lu raw=%lu/%lu/%lu overhead=%lu net=%ld/%ld/%ld median=lower\n",
-            r.tag, (unsigned long)ROUNDS, (unsigned long)ipc_sorted[0],
-            (unsigned long)ipc_sorted[(ROUNDS-1)/2], (unsigned long)ipc_sorted[ROUNDS-1],
-            (unsigned long)exact_empty, (long)int32_t(ipc_sorted[0]-exact_empty),
-            (long)int32_t(ipc_sorted[(ROUNDS-1)/2]-exact_empty),
-            (long)int32_t(ipc_sorted[ROUNDS-1]-exact_empty));
-        drain_diag_if_supported<BOARD>();
         BOARD::diag_printf("[IPC-PERCALL] route=%s clock=MTIME n=%lu\n", r.tag, (unsigned long)ROUNDS);
         drain_diag_if_supported<BOARD>();
         ipc_breakdown::report_histogram_simple<BOARD>(r.tag, ipc_compare_total,
             mtime_empty_med.known, mtime_empty_med.lo);
         ipc_breakdown::report_histogram_simple<BOARD>("MTIME empty", ipc_compare_empty, false, 0);
-        const bool meas_ok = res_meas.error == 0 && res_meas.value == ROUNDS &&
-                             shared[55] == 0 && shared[56] == 0 &&
-                             ctrl_matches(shared[59], r.priv_caller, r.fpca) &&
-                             ctrl_matches(shared[60], r.priv_caller, r.fpca);
+#endif
+        const bool meas_ok = plain_ok;
         const uint32_t outer_net = meas_cyc > base_cyc ? (meas_cyc - base_cyc) / ROUNDS : 0;
         const uint32_t outer_raw = meas_cyc / ROUNDS;
         const uint32_t base_mean = base_cyc / ROUNDS;
@@ -1644,6 +1669,7 @@ void rp2350_u_cost() {
       }
       set_boot_fpca(default_fpca);
     }
+#if defined(SHIZUKU_RP2350_IPC_MTIME)
     }
     if (mtime_probe_enabled) {
       ARCH::region_restore(7, saved_sio_rbar, saved_sio_rlar);
@@ -1653,6 +1679,7 @@ void rp2350_u_cost() {
       mtime_ctrl = saved_mtime_ctrl;
       asm volatile("dsb\nisb" ::: "memory");
     }
+#endif
 #endif
     shizuku_rp2350_u_cost_stage = 0xC050FFu;
   }
