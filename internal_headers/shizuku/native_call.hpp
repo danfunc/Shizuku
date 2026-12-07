@@ -178,16 +178,47 @@ template <class OBJECTS>
   return {window.base, window.limit};
 }
 
+template <class A, bool WithResult, class Context>
+[[gnu::always_inline]] inline auto *resume_frame_at(
+    Context &context, uintptr_t ret_pc, uintptr_t ret_sp,
+    bool caller_privileged, bool scrub, core_arg_t<A> core,
+    uintptr_t error, uintptr_t value) {
+  if constexpr (arch_has_core_num<A>) {
+    if constexpr (WithResult && requires {
+      A::call_resume_at(context, ret_pc, ret_sp, caller_privileged, 0, 0, scrub, core, error, value);
+    }) {
+      return A::call_resume_at(
+          context, ret_pc, ret_sp, caller_privileged, 0, 0, scrub, core, error, value);
+    } else {
+      auto *frame = A::call_resume_at(context, ret_pc, ret_sp, caller_privileged, 0, 0, scrub, core);
+      if constexpr (WithResult) A::set_result(*frame, error, value);
+      return frame;
+    }
+  } else {
+    (void)core;
+    if constexpr (WithResult && requires {
+      A::call_resume_at(context, ret_pc, ret_sp, caller_privileged, 0, 0, scrub, error, value);
+    }) {
+      return A::call_resume_at(
+          context, ret_pc, ret_sp, caller_privileged, 0, 0, scrub, error, value);
+    } else {
+      auto *frame = A::call_resume_at(context, ret_pc, ret_sp, caller_privileged, 0, 0, scrub);
+      if constexpr (WithResult) A::set_result(*frame, error, value);
+      return frame;
+    }
+  }
+}
+
 // 台帳の最上段を 1 つ落とす (call の段なら識別を戻す)。ヘッダ枠方式 ARCH 専用。
-// 前提: depth >= 1 (呼び出し側が戻り先 d と count を検査済み)。call の段なのに call_count == 0 なら
-// 何も変えず false (不変条件の破れ)。scrub は再開フレームの目印 (出口でレジスタを消すか):
-// callee が自分の意思で戻らない巻き戻しのときだけ true。
-template <class K, class KObj>
-[[gnu::always_inline]] inline bool pop_in_place(KObj &kobj, typename K::THREAD &thread,
-                                                typename K::CONTEXT &context,
-                                                typename K::FRAME *&frame, bool restore,
-                                                bool scrub,
-                                                core_arg_t<typename K::ARCH> core) {
+// 前提: depth >= 1 (呼び出し側が戻り先 d と count を検査済み)。CheckCallCount == true のときは
+// call の段なのに call_count == 0 なら何も変えず false (不変条件の破れ)。CheckCallCount == false は
+// 呼び出し側が d == 0 かつ 1 段戻りの call_count != 0 を既に確認済みの経路専用。
+// scrub は再開フレームの目印 (出口でレジスタを消すか): callee が自分の意思で戻らない巻き戻しのときだけ true。
+template <class K, class KObj, bool CheckCallCount = true, bool WithResult = false>
+[[gnu::always_inline]] inline bool pop_in_place_impl(
+    KObj &kobj, typename K::THREAD &thread, typename K::CONTEXT &context,
+    typename K::FRAME *&frame, bool restore, bool scrub,
+    core_arg_t<typename K::ARCH> core, uintptr_t error, uintptr_t value) {
   using A = typename K::ARCH;
   static_assert(templates::call_in_place_of<typename K::CONTEXT>() == arch_call_in_place<A>(),
                 "context_t::CALL_IN_PLACE must agree with ARCH::CALL_IN_PLACE");
@@ -205,8 +236,10 @@ template <class K, class KObj>
     const uint8_t caller_via = prev != nullptr ? prev->via : 0;
     const bool caller_is_dispatch = caller_via == K::LEDGER_DISPATCH;
     const bool is_call = via == K::LEDGER_CALL || via == K::LEDGER_DESCRIPTOR_CALL;
-    if (is_call && thread.call_stack.call_count == 0)
-      return false;
+    if constexpr (CheckCallCount) {
+      if (is_call && thread.call_stack.call_count == 0)
+        return false;
+    }
     const uintptr_t prev_call_address = record->prev_call;
     const uint32_t caller_object = prev_call_address != 0
         ? reinterpret_cast<const Record *>(prev_call_address)->object
@@ -248,11 +281,8 @@ template <class K, class KObj>
       }
     }
     if (restore) {
-      if constexpr (arch_has_core_num<A>) {
-        frame = A::call_resume_at(context, ret_pc, ret_sp, caller_privileged, 0, 0, scrub, core);
-      } else {
-        frame = A::call_resume_at(context, ret_pc, ret_sp, caller_privileged, 0, 0, scrub);
-      }
+      frame = resume_frame_at<A, WithResult>(
+          context, ret_pc, ret_sp, caller_privileged, scrub, core, error, value);
       const auto window = resolve_return_region_window(
           kobj, caller_via, K::LEDGER_DISPATCH, caller_object);
       A::set_region_window(context, window.base, window.limit);
@@ -276,6 +306,16 @@ template <class K, class KObj>
 }
 
 template <class K, class KObj>
+[[gnu::always_inline]] inline bool pop_in_place(KObj &kobj, typename K::THREAD &thread,
+                                                typename K::CONTEXT &context,
+                                                typename K::FRAME *&frame, bool restore,
+                                                bool scrub,
+                                                core_arg_t<typename K::ARCH> core) {
+  return pop_in_place_impl<K, KObj, true, false>(
+      kobj, thread, context, frame, restore, scrub, core, 0, 0);
+}
+
+template <class K, class KObj>
 requires (!arch_has_core_num<typename K::ARCH>)
 [[gnu::always_inline]] inline bool pop_in_place(KObj &kobj, typename K::THREAD &thread,
                                                 typename K::CONTEXT &context,
@@ -287,15 +327,17 @@ requires (!arch_has_core_num<typename K::ARCH>)
 // 台帳の上から count 段を落とす。最後に落とした段の caller だけが再開する。
 // 再開の目印は、2 段以上を一度に落とす (callee が自分の意思で戻らない巻き戻し) か forced_scrub
 // (FORWARD_CHILD_EXIT) のとき消去 (RV32_TAG_ECALL_SCRUB)、1 段の普通の戻りのときは素通し。
-template <class K, class KObj>
+template <class K, class KObj, bool WithResult = false>
 [[gnu::always_inline]] inline bool unwind_in_place(KObj &kobj, typename K::THREAD &thread,
                                                    typename K::CONTEXT &context,
                                                    typename K::FRAME *&frame, uintptr_t count,
                                                    bool forced_scrub,
-                                                   core_arg_t<typename K::ARCH> core) {
+                                                   core_arg_t<typename K::ARCH> core,
+                                                   uintptr_t error = 0, uintptr_t value = 0) {
   const bool scrub = forced_scrub || count > 1;
   for (uintptr_t index = 0; index < count; ++index)
-    if (!pop_in_place<K, KObj>(kobj, thread, context, frame, index + 1 == count, scrub, core))
+    if (!pop_in_place_impl<K, KObj, true, WithResult>(
+            kobj, thread, context, frame, index + 1 == count, scrub, core, error, value))
       return false;
   return true;
 }
@@ -633,8 +675,19 @@ template <class K, class KObj, bool Forward>
     }
     // スレッドの最外のメソッドが戻ったとき (d == 0 かつ呼出し段なし) は「スレッドの終わり」で、
     // 次のスレッドの選び方に踏み込むので kobj の exit_thread に任せる。
-    if (d == 0 && thread.call_stack.call_count == 0)
-      return status::FORWARD;
+    if (d == 0) {
+      if (thread.call_stack.call_count == 0)
+        return status::FORWARD;
+      // 通常の 1 段戻り (depth == 1, floor == 0, d == 0) では call_count != 0 を上で確認済み。
+      if (depth == 1u && floor == 0u) {
+        const uintptr_t value = A::arg(*frame, 2);
+        const uintptr_t error = A::arg(*frame, 3);
+        if (!pop_in_place_impl<K, KObj, false, true>(
+                kobj, thread, context, frame, true, Forward, core, error, value))
+          return status::CORRUPT;
+        return status::DONE;
+      }
+    }
     const uint32_t target = (uint32_t)d;
     const uintptr_t count = target < depth ? depth - target : 0;
     const kernel_error validation = validate_return_depth(depth, floor, target, count);
@@ -646,9 +699,8 @@ template <class K, class KObj, bool Forward>
     const uintptr_t value = A::arg(*frame, 2);
     const uintptr_t error = A::arg(*frame, 3);
     // FORWARD_CHILD_EXIT は親ハンドラが子を取り上げて戻す巻き戻しなので、1 段でも消去の目印。
-    if (!unwind_in_place<K, KObj>(kobj, thread, context, frame, count, Forward, core))
+    if (!unwind_in_place<K, KObj, true>(kobj, thread, context, frame, count, Forward, core, error, value))
       return status::CORRUPT;
-    A::set_result(*frame, error, value);
     return status::DONE;
   } else {
     return status::FORWARD;

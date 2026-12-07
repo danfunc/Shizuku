@@ -929,6 +929,87 @@ void run_inplace_exit_validation(const char *tag) {
   assert(ctx.sp->r0 == (uint32_t)shizuku::object_error::OK);
   assert(ctx.sp->r1 == 84);
 
+  // 4. Outermost exit (d == 0, call_count == 0) forwards to thread exit without touching ledger
+  ctx.sp = &slots[0].frame;
+  slots[0].frame.r0 = (uint32_t)shizuku::object_api::EXIT_METHOD;
+  slots[0].frame.r1 = 0;
+  thread.call_stack.depth = 0;
+  thread.call_stack.call_count = 0;
+  thread.call_stack.top = 0;
+  auto st_forward = shizuku::native::exit_in_place<mock_kernel<Adapter>, mock_kobj, false>(
+      kernel, kobj, thread, ctx, core);
+  assert(st_forward == shizuku::native::status::FORWARD);
+  assert(thread.call_stack.depth == 0 && thread.call_stack.call_count == 0);
+
+  // 5. Return stub 1-step return (d via RETURN_STUB_MARKER -> floor=0, depth=1, call_count=1)
+  r0 = {};
+  r0.object = 1;
+  r0.handler_object = 1;
+  r0.via = mock_kernel<Adapter>::LEDGER_CALL;
+  r0.kind = (uint8_t)shizuku::object_kind::PLAIN;
+  r0.unwind_floor = 0;
+  r0.depth = 1;
+  r0.prev = 0;
+  r0.prev_call = 0;
+  r0.ret_pc = 0x10001000;
+  thread.call_stack.depth = 1;
+  thread.call_stack.call_count = 1;
+  thread.call_stack.top = reinterpret_cast<uintptr_t>(&r0);
+  thread.call_stack.call_top_rec = reinterpret_cast<uintptr_t>(&r0);
+  ctx.sp = &slots[0].frame;
+  slots[0].frame.r0 = (uint32_t)shizuku::object_api::EXIT_METHOD;
+  slots[0].frame.r1 = 99; // ignored when RETURN_STUB_MARKER is present
+  slots[0].frame.r2 = 0xBEEFu;
+  slots[0].frame.r3 = (uint32_t)shizuku::object_error::OK;
+  slots[0].frame.r12 = shizuku::RETURN_STUB_MARKER;
+  auto st_stub = shizuku::native::exit_in_place<mock_kernel<Adapter>, mock_kobj, false>(
+      kernel, kobj, thread, ctx, core);
+  assert(st_stub == shizuku::native::status::DONE);
+  assert(thread.call_stack.depth == 0 && thread.call_stack.call_count == 0);
+  assert(ctx.sp->r0 == (uint32_t)shizuku::object_error::OK && ctx.sp->r1 == 0xBEEFu);
+  slots[0].frame.r12 = 0;
+
+  // 6. General multi-pop unwind (d=0, depth=2, floor=0) still checks call_count at each step
+  r0 = {};
+  r0.object = 1;
+  r0.via = mock_kernel<Adapter>::LEDGER_CALL;
+  r0.unwind_floor = 0;
+  r0.depth = 1;
+  r0.prev = 0;
+  r0.ret_pc = 0x10001000;
+  r1 = {};
+  r1.object = 2;
+  r1.via = mock_kernel<Adapter>::LEDGER_CALL;
+  r1.unwind_floor = 0;
+  r1.depth = 2;
+  r1.prev = reinterpret_cast<uintptr_t>(&r0);
+  r1.prev_call = reinterpret_cast<uintptr_t>(&r0);
+  r1.ret_pc = 0x10002000;
+  thread.call_stack.depth = 2;
+  thread.call_stack.call_count = 1; // Deliberately short for 2 LEDGER_CALL frames
+  thread.call_stack.top = reinterpret_cast<uintptr_t>(&r1);
+  thread.call_stack.call_top_rec = reinterpret_cast<uintptr_t>(&r1);
+  ctx.sp = &slots[1].frame;
+  slots[1].frame.r0 = (uint32_t)shizuku::object_api::EXIT_METHOD;
+  slots[1].frame.r1 = 0;
+  slots[1].frame.r2 = 0;
+  slots[1].frame.r3 = 0;
+  auto st_corrupt_multi = shizuku::native::exit_in_place<mock_kernel<Adapter>, mock_kobj, false>(
+      kernel, kobj, thread, ctx, core);
+  assert(st_corrupt_multi == shizuku::native::status::CORRUPT);
+
+  // 7. Nested 1-step return (d=1 != 0) still checks call_count == 0 before decrementing
+  thread.call_stack.depth = 2;
+  thread.call_stack.call_count = 0;
+  thread.call_stack.top = reinterpret_cast<uintptr_t>(&r1);
+  r1.unwind_floor = 1;
+  ctx.sp = &slots[1].frame;
+  slots[1].frame.r0 = (uint32_t)shizuku::object_api::EXIT_METHOD;
+  slots[1].frame.r1 = 1;
+  auto st_corrupt_nested = shizuku::native::exit_in_place<mock_kernel<Adapter>, mock_kobj, false>(
+      kernel, kobj, thread, ctx, core);
+  assert(st_corrupt_nested == shizuku::native::status::CORRUPT);
+
   printf("  [%s] PASS: exit_validation\n", tag);
 }
 

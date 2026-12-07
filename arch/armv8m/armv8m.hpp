@@ -497,6 +497,14 @@ public:
     return call_resume_at<FloatingPointState>(context, pc, sp, privileged, base, limit, scrub, core.index());
   }
 
+  template <class FloatingPointState = lazy_fp_state>
+  static exception_frame_t *call_resume_at(context_t &context, uintptr_t pc,
+      uintptr_t sp, bool privileged, uintptr_t base, uintptr_t limit, bool scrub,
+      core_num core, uintptr_t r0, uintptr_t r1) {
+    return call_resume_at<FloatingPointState>(
+        context, pc, sp, privileged, base, limit, scrub, core.index(), r0, r1);
+  }
+
   // 例外フレーム 8 語を、語ごとのストアで全部ゼロにする (呼び先へ前のスタックの値を漏らさない)。
   //   `*next = exception_frame_t{}` は 32 バイトの memset 呼出しになるので、展開した直接ストアで書く。
   //   always_inline なので、直後の pc / xPSR の上書きで死ぬ 2 語のゼロ書きは消え、残るのは r0..lr の 6 語
@@ -504,6 +512,19 @@ public:
   [[gnu::always_inline]] static inline void zero_exception_frame(exception_frame_t &frame) {
     frame.r0 = 0; frame.r1 = 0; frame.r2 = 0; frame.r3 = 0;
     frame.r12 = 0; frame.lr = 0; frame.pc = 0; frame.xPSR = 0;
+  }
+
+  // 再開フレームの 8 語を一度に構成する。r0/r1 は応答値で直接組み、r2/r3/r12/lr はゼロで消去する。
+  [[gnu::always_inline]] static inline void init_resume_frame(
+      exception_frame_t &frame, uintptr_t pc, uintptr_t r0, uintptr_t r1) {
+    frame.r0 = (uint32_t)r0;
+    frame.r1 = (uint32_t)r1;
+    frame.r2 = 0;
+    frame.r3 = 0;
+    frame.r12 = 0;
+    frame.lr = 0;
+    frame.pc = (uint32_t)pc;
+    frame.xPSR = 1u << 24;
   }
 
   static inline bool s_in_svc[2] = {};
@@ -856,7 +877,7 @@ private:
   template <class FloatingPointState = lazy_fp_state>
   static exception_frame_t *call_resume_at(context_t &context, uintptr_t pc,
       uintptr_t sp, bool privileged, uintptr_t base, uintptr_t limit, bool scrub,
-      uint32_t core) {
+      uint32_t core, uintptr_t r0 = 0, uintptr_t r1 = 0) {
     const uint32_t bytes = exc_frame_bytes(context);
     auto *next = reinterpret_cast<exception_frame_t *>(sp - bytes);
     if (bytes != sizeof(exception_frame_t)) {
@@ -867,9 +888,7 @@ private:
                       reinterpret_cast<uint8_t *>(context.sp) + sizeof(exception_frame_t),
                       bytes - sizeof(exception_frame_t));
     }
-    zero_exception_frame(*next);
-    next->pc = (uint32_t)pc;
-    next->xPSR = 1u << 24;
+    init_resume_frame(*next, pc, r0, r1);
     context.sp = next;
     set_priv(context, privileged);
     set_region_window(context, base, limit);
