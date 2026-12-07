@@ -1,0 +1,618 @@
+phase	PC	encoding	instruction	next_PC	DWARF	count_group
+entry_common	40806300	0800006f	j 0x40806380	40806380	c6_vectors.S:12	other
+entry_common	40806380	34011173	csrrw sp, mscratch, sp	40806384	rv32_trap.S:26	other
+entry_common	40806384	02011063	bnez sp, 0x408063a4	40806388	rv32_trap.S:27	other
+entry_common	40806388	34011173	csrrw sp, mscratch, sp	4080638c	rv32_trap.S:31	other
+entry_common	4080638c	f7010113	addi sp, sp, -0x90	40806390	rv32_trap.S:32	other
+entry_common	40806390	00512223	sw t0, 0x4(sp)	40806394	rv32_trap.S:33	other
+entry_common	40806394	09010293	addi t0, sp, 0x90	40806398	rv32_trap.S:34	other
+entry_common	40806398	08512423	sw t0, 0x88(sp)	4080639c	rv32_trap.S:35	other
+entry_common	4080639c	08012623	sw zero, 0x8c(sp)	408063a0	rv32_trap.S:36	other
+entry_common	408063a0	01c0006f	j 0x408063bc	408063bc	rv32_trap.S:37	other
+entry_common	408063bc	342022f3	csrr t0, mcause	408063c0	rv32_trap.S:54	other
+entry_common	408063c0	0802c263	bltz t0, 0x40806444	408063c4	rv32_trap.S:55	other
+entry_common	408063c4	01429293	slli t0, t0, 0x14	408063c8	rv32_trap.S:56	other
+entry_common	408063c8	0142d293	srli t0, t0, 0x14	408063cc	rv32_trap.S:57	other
+entry_common	408063cc	ff528293	addi t0, t0, -0xb	408063d0	rv32_trap.S:58	other
+entry_common	408063d0	00029663	bnez t0, 0x408063dc	408063d4	rv32_trap.S:59	other
+entry_common	408063d4	00b00313	li t1, 0xb	408063d8	rv32_trap.S:60	other
+entry_common	408063d8	0100006f	j 0x408063e8	408063e8	rv32_trap.S:61	other
+entry_common	408063e8	00a12823	sw a0, 0x10(sp)	408063ec	rv32_trap.S:114	other
+entry_common	408063ec	00b12a23	sw a1, 0x14(sp)	408063f0	rv32_trap.S:115	other
+entry_common	408063f0	00c12c23	sw a2, 0x18(sp)	408063f4	rv32_trap.S:116	other
+entry_common	408063f4	00d12e23	sw a3, 0x1c(sp)	408063f8	rv32_trap.S:117	other
+entry_common	408063f8	02e12023	sw a4, 0x20(sp)	408063fc	rv32_trap.S:118	other
+entry_common	408063fc	02f12223	sw a5, 0x24(sp)	40806400	rv32_trap.S:119	other
+entry_common	40806400	03012423	sw a6, 0x28(sp)	40806404	rv32_trap.S:120	other
+entry_common	40806404	03112623	sw a7, 0x2c(sp)	40806408	rv32_trap.S:121	other
+entry_common	40806408	341022f3	csrr t0, mepc	4080640c	rv32_trap.S:122	other
+entry_common	4080640c	00428293	addi t0, t0, 0x4	40806410	rv32_trap.S:124	other
+entry_common	40806410	04512023	sw t0, 0x40(sp)	40806414	rv32_trap.S:125	other
+entry_common	40806414	300022f3	csrr t0, mstatus	40806418	rv32_trap.S:126	other
+entry_common	40806418	04512223	sw t0, 0x44(sp)	4080641c	rv32_trap.S:127	other
+entry_common	4080641c	04612423	sw t1, 0x48(sp)	40806420	rv32_trap.S:128	other
+entry_common	40806420	02300293	li t0, 0x23	40806424	rv32_trap.S:131	other
+entry_common	40806424	00556463	bltu a0, t0, 0x4080642c	4080642c	rv32_trap.S:132	other
+entry_common	4080642c	00251513	slli a0, a0, 0x2	40806430	rv32_trap.S:135	other
+entry_common	40806430	0182e317	auipc t1, 0x182e	40806434	rv32_trap.S:136	other
+entry_common	40806434	59030313	addi t1, t1, 0x590	40806438	rv32_trap.S:136	other
+entry_common	40806438	00a30333	add t1, t1, a0	4080643c	rv32_trap.S:137	other
+entry_common	4080643c	00032303	lw t1, 0x0(t1)	40806440	rv32_trap.S:138	other
+entry_common	40806440	0a00006f	j 0x408064e0	408064e0	rv32_trap.S:139	other
+entry_common	408064e0	00010513	mv a0, sp	408064e4	rv32_trap.S:182	other
+entry_common	408064e4	ff010113	addi sp, sp, -0x10	408064e8	rv32_trap.S:183	other
+entry_common	408064e8	00a12223	sw a0, 0x4(sp)	408064ec	rv32_trap.S:183	other
+entry_common	408064ec	000300e7	jalr t1	-	rv32_trap.S:184	other
+call4	408054fe	408516b7	lui a3, 0x40851	40805502	trap.cpp:858	probe+nested
+call4	40805502	7c46a783	lw a5, 0x7c4(a3)	40805506	trap.cpp:858	probe+nested
+call4	40805506	3ff00613	li a2, 0x3ff	4080550a	trap.cpp:859	probe+nested
+call4	4080550a	00c7f5b3	and a1, a5, a2	4080550e	trap.cpp:859	probe+nested
+call4	4080550e	28c58a63	beq a1, a2, 0x408057a2	40805512	trap.cpp:859	probe+nested
+call4	40805512	40851637	lui a2, 0x40851	40805516	trap.cpp:862	probe+nested
+call4	40805516	75462603	lw a2, 0x754(a2)	4080551a	trap.cpp:862	probe+nested
+call4	4080551a	0785	addi a5, a5, 0x1	4080551c	trap.cpp:861	probe+nested
+call4	4080551c	7cf6a223	sw a5, 0x7c4(a3)	40805520	trap.cpp:861	probe+nested
+call4	40805520	3c061563	bnez a2, 0x408058ea	40805524	trap.cpp:862	probe+nested
+call4	40805524	4082f5b7	lui a1, 0x4082f	40805528	kernel.hpp:373	other
+call4	40805528	68058593	addi a1, a1, 0x680	4080552c	kernel.hpp:373	other
+call4	4080552c	499c	lw a5, 0x10(a1)	4080552e	kernel.hpp:373	other
+call4	4080552e	0a85a603	lw a2, 0xa8(a1)	40805532	kernel.hpp:373	other
+call4	40805532	872a	mv a4, a0	40805534	kernel.hpp:373	other
+call4	40805534	47d4	lw a3, 0xc(a5)	40805536	kernel.hpp:222	route
+call4	40805536	24068f63	beqz a3, 0x40805794	40805794	kernel.hpp:222	route
+call4	40805794	57e8	lw a0, 0x6c(a5)	40805796	kernel.hpp:229	route
+call4	40805796	4689	li a3, 0x2	40805798	kernel.hpp:229	route
+call4	40805798	14d50563	beq a0, a3, 0x408058e2	4080579c	kernel.hpp:229	route
+call4	4080579c	5bf4	lw a3, 0x74(a5)	4080579e	kernel.hpp:232	route
+call4	4080579e	e691	bnez a3, 0x408057aa	408057aa	kernel.hpp:232	route
+call4	408057aa	5bb4	lw a3, 0x70(a5)	408057ac	kernel.hpp:232	route
+call4	408057ac	fed61ae3	bne a2, a3, 0x408057a0	408057b0	kernel.hpp:232	route
+call4	408057b0	b375	j 0x4080555c	4080555c	kernel.hpp:232	route
+call4	4080555c	04472303	lw t1, 0x44(a4)	40805560	rv32.hpp:561	other
+call4	40805560	6609	lui a2, 0x2	40805562	rv32.hpp:561	other
+call4	40805562	7139	addi sp, sp, -0x40	40805564	trap.cpp:895	other
+call4	40805564	80060613	addi a2, a2, -0x800	40805568	rv32.hpp:561	other
+call4	40805568	de06	sw ra, 0x3c(sp)	4080556a	trap.cpp:895	other
+call4	4080556a	00c376b3	and a3, t1, a2	4080556e	rv32.hpp:561	other
+call4	4080556e	04c68063	beq a3, a2, 0x408055ae	408055ae	rv32.hpp:561	other
+call4	408055ae	767d	lui a2, 0xfffff	408055b0	rv32.hpp:502	other
+call4	408055b0	43c8	lw a0, 0x4(a5)	408055b2	trap.cpp:869	other
+call4	408055b2	80060613	addi a2, a2, -0x800	408055b6	rv32.hpp:502	other
+call4	408055b6	96b2	add a3, a3, a2	408055b8	rv32.hpp:502	other
+call4	408055b8	4b90	lw a2, 0x10(a5)	408055ba	thread.hpp:290	other
+call4	408055ba	0016b693	seqz a3, a3	408055be	rv32.hpp:502	other
+call4	408055be	02d50c23	sb a3, 0x38(a0)	408055c2	rv32.hpp:502	other
+call4	408055c2	c118	sw a4, 0x0(a0)	408055c4	trap.cpp:870	other
+call4	408055c4	01472803	lw a6, 0x14(a4)	408055c8	rv32.hpp:160	other
+call4	408055c8	22060d63	beqz a2, 0x40805802	40805802	thread.hpp:290	other
+call4	40805802	04700e13	li t3, 0x47	40805806	kernel_object.hpp:571	method
+call4	40805806	0687ae83	lw t4, 0x68(a5)	4080580a	thread.hpp:290	method
+call4	4080580a	dd0e78e3	bgeu t3, a6, 0x408055da	408055da	kernel_object.hpp:571	method
+call4	408055da	40824637	lui a2, 0x40824	408055de	kernel_object.hpp:572	method
+call4	408055de	00b80f93	addi t6, a6, 0xb	408055e2	kernel_object.hpp:572	method
+call4	408055e2	90060613	addi a2, a2, -0x700	408055e6	kernel_object.hpp:572	method
+call4	408055e6	007f9893	slli a7, t6, 0x7	408055ea	kernel_object.hpp:572	method
+call4	408055ea	98b2	add a7, a7, a2	408055ec	kernel_object.hpp:572	method
+call4	408055ec	0008cf03	lbu t5, 0x0(a7)	408055f0	kernel_object.hpp:572	method
+call4	408055f0	200f0f63	beqz t5, 0x4080580e	408055f4	kernel_object.hpp:572	method
+call4	408055f4	21de6f63	bltu t3, t4, 0x40805812	408055f8	kernel_object.hpp:504	method
+call4	408055f8	00be8e13	addi t3, t4, 0xb	408055fc	kernel_object.hpp:504	method
+call4	408055fc	0e1e	slli t3, t3, 0x7	408055fe	kernel_object.hpp:504	method
+call4	408055fe	9e32	add t3, t3, a2	40805600	kernel_object.hpp:504	method
+call4	40805600	000e4f03	lbu t5, 0x0(t3)	40805604	kernel_object.hpp:504	method
+call4	40805604	200f0763	beqz t5, 0x40805812	40805608	kernel_object.hpp:504	method
+call4	40805608	010e4f03	lbu t5, 0x10(t3)	4080560c	kernel_object.hpp:510	method
+call4	4080560c	dc22	sw s0, 0x38(sp)	4080560e	kernel_object.hpp:510	method
+call4	4080560e	da26	sw s1, 0x34(sp)	40805610	kernel_object.hpp:510	method
+call4	40805610	d84a	sw s2, 0x30(sp)	40805612	kernel_object.hpp:510	method
+call4	40805612	d64e	sw s3, 0x2c(sp)	40805614	kernel_object.hpp:510	method
+call4	40805614	d452	sw s4, 0x28(sp)	40805616	kernel_object.hpp:510	method
+call4	40805616	d256	sw s5, 0x24(sp)	40805618	kernel_object.hpp:510	method
+call4	40805618	d05a	sw s6, 0x20(sp)	4080561a	kernel_object.hpp:510	method
+call4	4080561a	000f1d63	bnez t5, 0x40805634	4080561e	kernel_object.hpp:510	method
+call4	4080561e	01d80b63	beq a6, t4, 0x40805634	40805622	kernel_object.hpp:510	method
+call4	40805622	00ce2e03	lw t3, 0xc(t3)	40805626	kernel_object.hpp:509	method
+call4	40805626	01c80763	beq a6, t3, 0x40805634	4080562a	kernel_object.hpp:509	method
+call4	4080562a	00c8ae03	lw t3, 0xc(a7)	4080562e	kernel_object.hpp:510	method
+call4	4080562e	48cd	li a7, 0x13	40805630	kernel_object.hpp:510	method
+call4	40805630	31ce9f63	bne t4, t3, 0x4080594e	40805634	kernel_object.hpp:510	method
+call4	40805634	01872e03	lw t3, 0x18(a4)	40805638	rv32.hpp:161	method
+call4	40805638	48bd	li a7, 0xf	4080563a	kernel_object.hpp:580	method
+call4	4080563a	31c8e963	bltu a7, t3, 0x4080594c	4080563e	kernel_object.hpp:580	method
+call4	4080563e	00581893	slli a7, a6, 0x5	40805642	kernel_object.hpp:584	method
+call4	40805642	98f2	add a7, a7, t3	40805644	kernel_object.hpp:584	method
+call4	40805644	16088893	addi a7, a7, 0x160	40805648	kernel_object.hpp:584	method
+call4	40805648	088a	slli a7, a7, 0x2	4080564a	kernel_object.hpp:584	method
+call4	4080564a	98b2	add a7, a7, a2	4080564c	kernel_object.hpp:584	method
+call4	4080564c	01c8a283	lw t0, 0x1c(a7)	40805650	kernel_object.hpp:584	method
+call4	40805650	34028363	beqz t0, 0x40805996	40805654	kernel_object.hpp:585	method
+call4	40805654	007f9693	slli a3, t6, 0x7	40805658	kernel_object.hpp:395	method
+call4	40805658	9636	add a2, a2, a3	4080565a	kernel_object.hpp:395	method
+call4	4080565a	4a54	lw a3, 0x14(a2)	4080565c	kernel_object.hpp:396	method
+call4	4080565c	00862f03	lw t5, 0x8(a2)	40805660	kernel_object.hpp:395	method
+call4	40805660	01862383	lw t2, 0x18(a2)	40805664	kernel_object.hpp:397	method
+call4	40805664	8936	mv s2, a3	40805666	kernel_object.hpp:396	method
+call4	40805666	4f54	lw a3, 0x1c(a4)	40805668	rv32.hpp:162	method
+call4	40805668	408248b7	lui a7, 0x40824	4080566c	kernel_object.hpp:225	method
+call4	4080566c	ee888893	addi a7, a7, -0x118	40805670	kernel_object.hpp:225	method
+call4	40805670	89b6	mv s3, a3	40805672	rv32.hpp:162	method
+call4	40805672	00781693	slli a3, a6, 0x7	40805676	kernel_object.hpp:225	method
+call4	40805676	96c6	add a3, a3, a7	40805678	kernel_object.hpp:225	method
+call4	40805678	0006af83	lw t6, 0x0(a3)	4080567c	kernel_object.hpp:225	method
+call4	4080567c	4889	li a7, 0x2	4080567e	native_call.hpp:349	method
+call4	4080567e	03854683	lbu a3, 0x38(a0)	40805682	rv32.hpp:428	method
+call4	40805682	00052e83	lw t4, 0x0(a0)	40805686	rv32.hpp:428	method
+call4	40805686	131f0863	beq t5, a7, 0x408057b6	4080568a	native_call.hpp:349	method
+call4	4080568a	0a85a303	lw t1, 0xa8(a1)	4080568e	native_call.hpp:350	method
+call4	4080568e	26680263	beq a6, t1, 0x408058f2	40805692	native_call.hpp:350	method
+call4	40805692	05c62883	lw a7, 0x5c(a2)	40805696	kernel_object.hpp:400	method
+call4	40805696	00462e03	lw t3, 0x4(a2)	4080569a	kernel_object.hpp:399	method
+call4	4080569a	5230	lw a2, 0x60(a2)	4080569c	kernel_object.hpp:400	method
+call4	4080569c	8ac6	mv s5, a7	4080569e	kernel_object.hpp:400	method
+call4	4080569e	002e7e13	andi t3, t3, 0x2	408056a2	kernel_object.hpp:399	method
+call4	408056a2	00c7a883	lw a7, 0xc(a5)	408056a6	native_call.hpp:353	method
+call4	408056a6	8a32	mv s4, a2	408056a8	kernel_object.hpp:400	method
+call4	408056a8	1a069d63	bnez a3, 0x40805862	40805862	rv32.hpp:428	stack_room
+call4	40805862	40813337	lui t1, 0x40813	40805866	trap.cpp:106	stack_room
+call4	40805866	8e030313	addi t1, t1, -0x720	4080586a	trap.cpp:106	stack_room
+call4	4080586a	090e8613	addi a2, t4, 0x90	4080586e	rv32.hpp:430	stack_room
+call4	4080586e	026ee963	bltu t4, t1, 0x408058a0	408058a0	pmp_c6.hpp:113	stack_room
+call4	408058a0	03452303	lw t1, 0x34(a0)	408058a4	rv32.hpp:515	stack_room
+call4	408058a4	bfe9	j 0x4080587e	4080587e	rv32.hpp:515	stack_room
+call4	4080587e	00030a63	beqz t1, 0x40805892	40805882	rv32.hpp:421	stack_room
+call4	40805882	fc6666e3	bltu a2, t1, 0x4080584e	40805886	rv32.hpp:422	stack_room
+call4	40805886	40660333	sub t1, a2, t1	4080588a	rv32.hpp:422	stack_room
+call4	4080588a	2f300413	li s0, 0x2f3	4080588e	rv32.hpp:422	stack_room
+call4	4080588e	fc6470e3	bgeu s0, t1, 0x4080584e	40805892	rv32.hpp:422	stack_room
+call4	40805892	000e1a63	bnez t3, 0x408058a6	40805896	native_call.hpp:364	other
+call4	40805896	e60896e3	bnez a7, 0x40805702	4080589a	native_call.hpp:62	other
+call4	4080589a	4685	li a3, 0x1	4080589c	native_call.hpp:63	other
+call4	4080589c	db94	sw a3, 0x30(a5)	4080589e	native_call.hpp:63	other
+call4	4080589e	b595	j 0x40805702	40805702	native_call.hpp:63	other
+call4	40805702	57d4	lw a3, 0x2c(a5)	40805704	native_call.hpp:65	other
+call4	40805704	0087a303	lw t1, 0x8(a5)	40805708	native_call.hpp:64	other
+call4	40805708	c254	sw a3, 0x4(a2)	4080570a	native_call.hpp:65	other
+call4	4080570a	040ea683	lw a3, 0x40(t4)	4080570e	native_call.hpp:66	other
+call4	4080570e	00662023	sw t1, 0x0(a2)	40805712	native_call.hpp:64	other
+call4	40805712	01161c23	sh a7, 0x18(a2)	40805716	native_call.hpp:68	other
+call4	40805716	c614	sw a3, 0x8(a2)	40805718	native_call.hpp:66	other
+call4	40805718	4685	li a3, 0x1	4080571a	native_call.hpp:67	other
+call4	4080571a	00d60ea3	sb a3, 0x1d(a2)	4080571e	native_call.hpp:67	other
+call4	4080571e	96c6	add a3, a3, a7	40805720	native_call.hpp:69	other
+call4	40805720	00d61d23	sh a3, 0x1a(a2)	40805724	native_call.hpp:69	other
+call4	40805724	00061f23	sh zero, 0x1e(a2)	40805728	native_call.hpp:70	other
+call4	40805728	0885	addi a7, a7, 0x1	4080572a	native_call.hpp:73	other
+call4	4080572a	0117a623	sw a7, 0xc(a5)	4080572e	native_call.hpp:73	other
+call4	4080572e	c790	sw a2, 0x8(a5)	40805730	native_call.hpp:72	other
+call4	40805730	01e60e23	sb t5, 0x1c(a2)	40805734	native_call.hpp:384	other
+call4	40805734	0107a883	lw a7, 0x10(a5)	40805738	native_call.hpp:386	other
+call4	40805738	408076b7	lui a3, 0x40807	4080573c	rv32.hpp:229	other
+call4	4080573c	01061a23	sh a6, 0x14(a2)	40805740	native_call.hpp:381	other
+call4	40805740	01261b23	sh s2, 0x16(a2)	40805744	native_call.hpp:382	other
+call4	40805744	00762623	sw t2, 0xc(a2)	40805748	native_call.hpp:383	other
+call4	40805748	01f62823	sw t6, 0x10(a2)	4080574c	native_call.hpp:385	other
+call4	4080574c	0885	addi a7, a7, 0x1	4080574e	native_call.hpp:386	other
+call4	4080574e	d7d0	sw a2, 0x2c(a5)	40805750	native_call.hpp:387	other
+call4	40805750	0117a823	sw a7, 0x10(a5)	40805754	native_call.hpp:386	other
+call4	40805754	82068793	addi a5, a3, -0x7e0	40805758	rv32.hpp:229	other
+call4	40805758	10000693	li a3, 0x100	4080575c	rv32.hpp:232	other
+call4	4080575c	00fea023	sw a5, 0x0(t4)	40805760	rv32.hpp:229	other
+call4	40805760	045ea023	sw t0, 0x40(t4)	40805764	rv32.hpp:228	other
+call4	40805764	04dea423	sw a3, 0x48(t4)	40805768	rv32.hpp:232	other
+call4	40805768	001e3793	seqz a5, t3	4080576c	kernel_object.hpp:399	other
+call4	4080576c	03552e23	sw s5, 0x3c(a0)	40805770	rv32.hpp:538	other
+call4	40805770	05452023	sw s4, 0x40(a0)	40805774	rv32.hpp:538	other
+call4	40805774	02f50c23	sb a5, 0x38(a0)	40805778	rv32.hpp:496	other
+call4	40805778	044ea303	lw t1, 0x44(t4)	4080577c	trap.cpp:829	other
+call4	4080577c	180e1163	bnez t3, 0x408058fe	40805780	rv32.hpp:545	other
+call4	40805780	01372823	sw s3, 0x10(a4)	40805784	rv32.hpp:182	other
+call4	40805784	5462	lw s0, 0x38(sp)	40805786	trap.cpp:828	other
+call4	40805786	54d2	lw s1, 0x34(sp)	40805788	trap.cpp:828	other
+call4	40805788	5942	lw s2, 0x30(sp)	4080578a	trap.cpp:828	other
+call4	4080578a	59b2	lw s3, 0x2c(sp)	4080578c	trap.cpp:828	other
+call4	4080578c	5a22	lw s4, 0x28(sp)	4080578e	trap.cpp:828	other
+call4	4080578e	5a92	lw s5, 0x24(sp)	40805790	trap.cpp:828	other
+call4	40805790	5b02	lw s6, 0x20(sp)	40805792	trap.cpp:828	other
+call4	40805792	a8a9	j 0x408057ec	408057ec	trap.cpp:828	other
+call4	408057ec	6789	lui a5, 0x2	408057ee	trap.cpp:829	other
+call4	408057ee	88078793	addi a5, a5, -0x780	408057f2	trap.cpp:829	other
+call4	408057f2	00f367b3	or a5, t1, a5	408057f6	trap.cpp:829	other
+call4	408057f6	04fea223	sw a5, 0x44(t4)	408057fa	trap.cpp:829	other
+call4	408057fa	50f2	lw ra, 0x3c(sp)	408057fc	trap.cpp:900	other
+call4	408057fc	8576	mv a0, t4	408057fe	trap.cpp:900	other
+call4	408057fe	6121	addi sp, sp, 0x40	40805800	trap.cpp:900	other
+call4	40805800	8082	ret	-	trap.cpp:900	other
+call33	408059f2	408516b7	lui a3, 0x40851	408059f6	trap.cpp:858	probe+nested
+call33	408059f6	7c46a703	lw a4, 0x7c4(a3)	408059fa	trap.cpp:858	probe+nested
+call33	408059fa	3ff00613	li a2, 0x3ff	408059fe	trap.cpp:859	probe+nested
+call33	408059fe	00c775b3	and a1, a4, a2	40805a02	trap.cpp:859	probe+nested
+call33	40805a02	1cc58563	beq a1, a2, 0x40805bcc	40805a06	trap.cpp:859	probe+nested
+call33	40805a06	40851637	lui a2, 0x40851	40805a0a	trap.cpp:862	probe+nested
+call33	40805a0a	75462603	lw a2, 0x754(a2)	40805a0e	trap.cpp:862	probe+nested
+call33	40805a0e	0705	addi a4, a4, 0x1	40805a10	trap.cpp:861	probe+nested
+call33	40805a10	7ce6a223	sw a4, 0x7c4(a3)	40805a14	trap.cpp:861	probe+nested
+call33	40805a14	20061663	bnez a2, 0x40805c20	40805a18	trap.cpp:862	probe+nested
+call33	40805a18	4082f5b7	lui a1, 0x4082f	40805a1c	kernel.hpp:373	other
+call33	40805a1c	68058593	addi a1, a1, 0x680	40805a20	kernel.hpp:373	other
+call33	40805a20	4990	lw a2, 0x10(a1)	40805a22	kernel.hpp:373	other
+call33	40805a22	0a85a683	lw a3, 0xa8(a1)	40805a26	kernel.hpp:373	other
+call33	40805a26	87aa	mv a5, a0	40805a28	kernel.hpp:373	other
+call33	40805a28	4658	lw a4, 0xc(a2)	40805a2a	kernel.hpp:222	route
+call33	40805a2a	18070a63	beqz a4, 0x40805bbe	40805bbe	kernel.hpp:222	route
+call33	40805bbe	5668	lw a0, 0x6c(a2)	40805bc0	kernel.hpp:229	route
+call33	40805bc0	4709	li a4, 0x2	40805bc2	kernel.hpp:229	route
+call33	40805bc2	04e50363	beq a0, a4, 0x40805c08	40805bc6	kernel.hpp:229	route
+call33	40805bc6	5a78	lw a4, 0x74(a2)	40805bc8	kernel.hpp:232	route
+call33	40805bc8	e711	bnez a4, 0x40805bd4	40805bd4	kernel.hpp:232	route
+call33	40805bd4	5a38	lw a4, 0x70(a2)	40805bd6	kernel.hpp:232	route
+call33	40805bd6	fee69ae3	bne a3, a4, 0x40805bca	40805bda	kernel.hpp:232	route
+call33	40805bda	bd9d	j 0x40805a50	40805a50	kernel.hpp:232	route
+call33	40805a50	0447a803	lw a6, 0x44(a5)	40805a54	rv32.hpp:561	other
+call33	40805a54	6689	lui a3, 0x2	40805a56	rv32.hpp:561	other
+call33	40805a56	7139	addi sp, sp, -0x40	40805a58	trap.cpp:901	other
+call33	40805a58	80068693	addi a3, a3, -0x800	40805a5c	rv32.hpp:561	other
+call33	40805a5c	de06	sw ra, 0x3c(sp)	40805a5e	trap.cpp:901	other
+call33	40805a5e	00d87733	and a4, a6, a3	40805a62	rv32.hpp:561	other
+call33	40805a62	04d70063	beq a4, a3, 0x40805aa2	40805aa2	rv32.hpp:561	other
+call33	40805aa2	76fd	lui a3, 0xfffff	40805aa4	rv32.hpp:502	other
+call33	40805aa4	4248	lw a0, 0x4(a2)	40805aa6	trap.cpp:869	other
+call33	40805aa6	80068693	addi a3, a3, -0x800	40805aaa	rv32.hpp:502	other
+call33	40805aaa	9736	add a4, a4, a3	40805aac	rv32.hpp:502	other
+call33	40805aac	4a14	lw a3, 0x10(a2)	40805aae	thread.hpp:290	other
+call33	40805aae	00173713	seqz a4, a4	40805ab2	rv32.hpp:502	other
+call33	40805ab2	02e50c23	sb a4, 0x38(a0)	40805ab6	rv32.hpp:502	other
+call33	40805ab6	c11c	sw a5, 0x0(a0)	40805ab8	trap.cpp:870	other
+call33	40805ab8	14068463	beqz a3, 0x40805c00	40805c00	thread.hpp:290	other
+call33	40805c00	5634	lw a3, 0x68(a2)	40805c02	thread.hpp:290	other
+call33	40805c02	01c62e03	lw t3, 0x1c(a2)	40805c06	thread.hpp:297	other
+call33	40805c06	b5c9	j 0x40805ac8	40805ac8	thread.hpp:297	other
+call33	40805ac8	0147a883	lw a7, 0x14(a5)	40805acc	rv32.hpp:160	other
+call33	40805acc	0108b313	sltiu t1, a7, 0x10	40805ad0	native_call.hpp:515	descriptor
+call33	40805ad0	10030663	beqz t1, 0x40805bdc	40805ad4	native_call.hpp:515	descriptor
+call33	40805ad4	0486b313	sltiu t1, a3, 0x48	40805ad8	native_call.hpp:515	descriptor
+call33	40805ad8	10030263	beqz t1, 0x40805bdc	40805adc	native_call.hpp:515	descriptor
+call33	40805adc	0692	slli a3, a3, 0x4	40805ade	native_call.hpp:525	descriptor
+call33	40805ade	96c6	add a3, a3, a7	40805ae0	native_call.hpp:525	descriptor
+call33	40805ae0	680d	lui a6, 0x3	40805ae2	native_call.hpp:525	descriptor
+call33	40805ae2	00569e93	slli t4, a3, 0x5	40805ae6	native_call.hpp:525	descriptor
+call33	40805ae6	99f80813	addi a6, a6, -0x661	40805aea	native_call.hpp:525	descriptor
+call33	40805aea	408248b7	lui a7, 0x40824	40805aee	native_call.hpp:525	descriptor
+call33	40805aee	9876	add a6, a6, t4	40805af0	native_call.hpp:525	descriptor
+call33	40805af0	90088893	addi a7, a7, -0x700	40805af4	native_call.hpp:525	descriptor
+call33	40805af4	9846	add a6, a6, a7	40805af6	native_call.hpp:525	descriptor
+call33	40805af6	630d	lui t1, 0x3	40805af8	native_call.hpp:525	descriptor
+call33	40805af8	00080703	lb a4, 0x0(a6)	40805afc	native_call.hpp:525	descriptor
+call33	40805afc	0ff77f13	zext.b t5, a4	40805b00	native_call.hpp:525	descriptor
+call33	40805b00	001f7713	andi a4, t5, 0x1	40805b04	native_call.hpp:532	descriptor
+call33	40805b04	ef2d	bnez a4, 0x40805b7e	40805b06	native_call.hpp:532	descriptor
+call33	40805b06	01d88733	add a4, a7, t4	40805b0a	kernel_object.hpp:387	descriptor
+call33	40805b0a	933a	add t1, t1, a4	40805b0c	kernel_object.hpp:387	descriptor
+call33	40805b0c	99c34f83	lbu t6, -0x664(t1)	40805b10	kernel_object.hpp:387	descriptor
+call33	40805b10	14c68713	addi a4, a3, 0x14c	40805b14	kernel_object.hpp:388	descriptor
+call33	40805b14	0716	slli a4, a4, 0x5	40805b16	kernel_object.hpp:388	descriptor
+call33	40805b16	c87e	sw t6, 0x10(sp)	40805b18	kernel_object.hpp:387	descriptor
+call33	40805b18	99e35683	lhu a3, -0x662(t1)	40805b1c	kernel_object.hpp:387	descriptor
+call33	40805b1c	9746	add a4, a4, a7	40805b1e	kernel_object.hpp:388	descriptor
+call33	40805b1e	99d34f83	lbu t6, -0x663(t1)	40805b22	kernel_object.hpp:388	descriptor
+call33	40805b22	00472283	lw t0, 0x4(a4)	40805b26	kernel_object.hpp:390	descriptor
+call33	40805b26	99032303	lw t1, -0x670(t1)	40805b2a	kernel_object.hpp:390	descriptor
+call33	40805b2a	8abd	andi a3, a3, 0xf	40805b2c	kernel_object.hpp:387	descriptor
+call33	40805b2c	ca36	sw a3, 0x14(sp)	40805b2e	kernel_object.hpp:387	descriptor
+call33	40805b2e	668d	lui a3, 0x3	40805b30	kernel_object.hpp:387	descriptor
+call33	40805b30	ce16	sw t0, 0x1c(sp)	40805b32	kernel_object.hpp:390	descriptor
+call33	40805b32	cc7e	sw t6, 0x18(sp)	40805b34	kernel_object.hpp:388	descriptor
+call33	40805b34	d01a	sw t1, 0x20(sp)	40805b36	kernel_object.hpp:390	descriptor
+call33	40805b36	99068693	addi a3, a3, -0x670	40805b3a	kernel_object.hpp:390	descriptor
+call33	40805b3a	01e74303	lbu t1, 0x1e(a4)	40805b3e	kernel_object.hpp:389	descriptor
+call33	40805b3e	96f6	add a3, a3, t4	40805b40	kernel_object.hpp:389	descriptor
+call33	40805b40	96c6	add a3, a3, a7	40805b42	kernel_object.hpp:389	descriptor
+call33	40805b42	0046a883	lw a7, 0x4(a3)	40805b46	kernel_object.hpp:390	descriptor
+call33	40805b46	0086ae83	lw t4, 0x8(a3)	40805b4a	kernel_object.hpp:390	descriptor
+call33	40805b4a	01033693	sltiu a3, t1, 0x10	40805b4e	kernel_object.hpp:389	descriptor
+call33	40805b4e	0016b693	seqz a3, a3	40805b52	kernel_object.hpp:389	descriptor
+call33	40805b52	02d10223	sb a3, 0x24(sp)	40805b56	kernel_object.hpp:389	descriptor
+call33	40805b56	d446	sw a7, 0x28(sp)	40805b58	kernel_object.hpp:390	descriptor
+call33	40805b58	00072303	lw t1, 0x0(a4)	40805b5c	native_call.hpp:540	descriptor
+call33	40805b5c	00872883	lw a7, 0x8(a4)	40805b60	native_call.hpp:541	descriptor
+call33	40805b60	4754	lw a3, 0xc(a4)	40805b62	native_call.hpp:542	descriptor
+call33	40805b62	d676	sw t4, 0x2c(sp)	40805b64	kernel_object.hpp:390	descriptor
+call33	40805b64	00080703	lb a4, 0x0(a6)	40805b68	native_call.hpp:548	descriptor
+call33	40805b68	0ff77713	zext.b a4, a4	40805b6c	native_call.hpp:548	descriptor
+call33	40805b6c	00ef1963	bne t5, a4, 0x40805b7e	40805b70	native_call.hpp:552	descriptor
+call33	40805b70	4842	lw a6, 0x10(sp)	40805b72	native_call.hpp:558	descriptor
+call33	40805b72	04700713	li a4, 0x47	40805b76	native_call.hpp:559	descriptor
+call33	40805b76	15076c63	bltu a4, a6, 0x40805cce	40805b7a	native_call.hpp:559	descriptor
+call33	40805b7a	0dc88663	beq a7, t3, 0x40805c46	40805c46	native_call.hpp:563	descriptor
+call33	40805c46	408248b7	lui a7, 0x40824	40805c4a	kernel_object.hpp:225	descriptor
+call33	40805c4a	ee488893	addi a7, a7, -0x11c	40805c4e	kernel_object.hpp:225	descriptor
+call33	40805c4e	00781713	slli a4, a6, 0x7	40805c52	kernel_object.hpp:225	descriptor
+call33	40805c52	9746	add a4, a4, a7	40805c54	kernel_object.hpp:225	descriptor
+call33	40805c54	4318	lw a4, 0x0(a4)	40805c56	kernel_object.hpp:225	descriptor
+call33	40805c56	8e99	sub a3, a3, a4	40805c58	native_call.hpp:568	descriptor
+call33	40805c58	00d036b3	snez a3, a3	40805c5c	native_call.hpp:568	descriptor
+call33	40805c5c	00173713	seqz a4, a4	40805c60	native_call.hpp:568	descriptor
+call33	40805c60	00d768b3	or a7, a4, a3	40805c64	native_call.hpp:568	descriptor
+call33	40805c64	03854703	lbu a4, 0x38(a0)	40805c68	rv32.hpp:428	descriptor
+call33	40805c68	4114	lw a3, 0x0(a0)	40805c6a	rv32.hpp:428	descriptor
+call33	40805c6a	08089c63	bnez a7, 0x40805d02	40805c6e	native_call.hpp:568	descriptor
+call33	40805c6e	00c62e03	lw t3, 0xc(a2)	40805c72	native_call.hpp:353	other
+call33	40805c72	eb5d	bnez a4, 0x40805d28	40805d28	rv32.hpp:428	stack_room
+call33	40805d28	40813eb7	lui t4, 0x40813	40805d2c	trap.cpp:106	stack_room
+call33	40805d2c	8e0e8e93	addi t4, t4, -0x720	40805d30	trap.cpp:106	stack_room
+call33	40805d30	09068893	addi a7, a3, 0x90	40805d34	rv32.hpp:430	stack_room
+call33	40805d34	13d6e463	bltu a3, t4, 0x40805e5c	40805e5c	pmp_c6.hpp:113	stack_room
+call33	40805e5c	03452e83	lw t4, 0x34(a0)	40805e60	rv32.hpp:515	stack_room
+call33	40805e60	b5d5	j 0x40805d44	40805d44	rv32.hpp:515	stack_room
+call33	40805d44	000e8a63	beqz t4, 0x40805d58	40805d48	rv32.hpp:421	stack_room
+call33	40805d48	f7d8e0e3	bltu a7, t4, 0x40805ca8	40805d4c	rv32.hpp:422	stack_room
+call33	40805d4c	41d88eb3	sub t4, a7, t4	40805d50	rv32.hpp:422	stack_room
+call33	40805d50	2f300f13	li t5, 0x2f3	40805d54	rv32.hpp:422	stack_room
+call33	40805d54	f5df7ae3	bgeu t5, t4, 0x40805ca8	40805d58	rv32.hpp:422	stack_room
+call33	40805d58	02414e83	lbu t4, 0x24(sp)	40805d5c	native_call.hpp:364	other
+call33	40805d5c	040e9463	bnez t4, 0x40805da4	40805da4	native_call.hpp:364	other
+call33	40805da4	000e1363	bnez t3, 0x40805daa	40805da8	native_call.hpp:62	other
+call33	40805da8	da18	sw a4, 0x30(a2)	40805daa	native_call.hpp:63	other
+call33	40805daa	00862f03	lw t5, 0x8(a2)	40805dae	native_call.hpp:64	other
+call33	40805dae	5658	lw a4, 0x2c(a2)	40805db0	native_call.hpp:65	other
+call33	40805db0	0406a283	lw t0, 0x40(a3)	40805db4	native_call.hpp:66	other
+call33	40805db4	4f8d	li t6, 0x3	40805db6	native_call.hpp:67	other
+call33	40805db6	01e8a023	sw t5, 0x0(a7)	40805dba	native_call.hpp:64	other
+call33	40805dba	00e8a223	sw a4, 0x4(a7)	40805dbe	native_call.hpp:65	other
+call33	40805dbe	001e0f13	addi t5, t3, 0x1	40805dc2	native_call.hpp:69	other
+call33	40805dc2	4752	lw a4, 0x14(sp)	40805dc4	native_call.hpp:384	other
+call33	40805dc4	01f88ea3	sb t6, 0x1d(a7)	40805dc8	native_call.hpp:67	other
+call33	40805dc8	01c89c23	sh t3, 0x18(a7)	40805dcc	native_call.hpp:68	other
+call33	40805dcc	01e89d23	sh t5, 0x1a(a7)	40805dd0	native_call.hpp:69	other
+call33	40805dd0	0058a423	sw t0, 0x8(a7)	40805dd4	native_call.hpp:66	other
+call33	40805dd4	00089f23	sh zero, 0x1e(a7)	40805dd8	native_call.hpp:70	other
+call33	40805dd8	01e62623	sw t5, 0xc(a2)	40805ddc	native_call.hpp:73	other
+call33	40805ddc	01162423	sw a7, 0x8(a2)	40805de0	native_call.hpp:72	other
+call33	40805de0	00e88e23	sb a4, 0x1c(a7)	40805de4	native_call.hpp:384	other
+call33	40805de4	01062e03	lw t3, 0x10(a2)	40805de8	native_call.hpp:386	other
+call33	40805de8	4fe2	lw t6, 0x18(sp)	40805dea	native_call.hpp:382	other
+call33	40805dea	4f72	lw t5, 0x1c(sp)	40805dec	native_call.hpp:383	other
+call33	40805dec	5702	lw a4, 0x20(sp)	40805dee	native_call.hpp:385	other
+call33	40805dee	01f89b23	sh t6, 0x16(a7)	40805df2	native_call.hpp:382	other
+call33	40805df2	01e8a623	sw t5, 0xc(a7)	40805df6	native_call.hpp:383	other
+call33	40805df6	00e8a823	sw a4, 0x10(a7)	40805dfa	native_call.hpp:385	other
+call33	40805dfa	01089a23	sh a6, 0x14(a7)	40805dfe	native_call.hpp:381	other
+call33	40805dfe	5fb2	lw t6, 0x2c(sp)	40805e00	native_call.hpp:391	other
+call33	40805e00	5f22	lw t5, 0x28(sp)	40805e02	rv32.hpp:538	other
+call33	40805e02	0e05	addi t3, t3, 0x1	40805e04	native_call.hpp:386	other
+call33	40805e04	40807737	lui a4, 0x40807	40805e08	rv32.hpp:229	other
+call33	40805e08	01c62823	sw t3, 0x10(a2)	40805e0c	native_call.hpp:386	other
+call33	40805e0c	03162623	sw a7, 0x2c(a2)	40805e10	native_call.hpp:387	other
+call33	40805e10	82070713	addi a4, a4, -0x7e0	40805e14	rv32.hpp:229	other
+call33	40805e14	10000613	li a2, 0x100	40805e18	rv32.hpp:232	other
+call33	40805e18	0466a023	sw t1, 0x40(a3)	40805e1c	rv32.hpp:228	other
+call33	40805e1c	c298	sw a4, 0x0(a3)	40805e1e	rv32.hpp:229	other
+call33	40805e1e	c6b0	sw a2, 0x48(a3)	40805e20	rv32.hpp:232	other
+call33	40805e20	03d50c23	sb t4, 0x38(a0)	40805e24	rv32.hpp:496	other
+call33	40805e24	05f52023	sw t6, 0x40(a0)	40805e28	rv32.hpp:538	other
+call33	40805e28	03e52e23	sw t5, 0x3c(a0)	40805e2c	rv32.hpp:538	other
+call33	40805e2c	060e8063	beqz t4, 0x40805e8c	40805e30	rv32.hpp:545	other
+call33	40805e30	0187a803	lw a6, 0x18(a5)	40805e34	rv32.hpp:186	other
+call33	40805e34	01c7a303	lw t1, 0x1c(a5)	40805e38	rv32.hpp:186	other
+call33	40805e38	0207a883	lw a7, 0x20(a5)	40805e3c	rv32.hpp:186	other
+call33	40805e3c	53cc	lw a1, 0x24(a5)	40805e3e	rv32.hpp:186	other
+call33	40805e3e	57d8	lw a4, 0x2c(a5)	40805e40	rv32.hpp:186	other
+call33	40805e40	5790	lw a2, 0x28(a5)	40805e42	rv32.hpp:186	other
+call33	40805e42	0067aa23	sw t1, 0x14(a5)	40805e46	rv32.hpp:186	other
+call33	40805e46	d3d8	sw a4, 0x24(a5)	40805e48	rv32.hpp:186	other
+call33	40805e48	0117ac23	sw a7, 0x18(a5)	40805e4c	rv32.hpp:186	other
+call33	40805e4c	0107a823	sw a6, 0x10(a5)	40805e50	rv32.hpp:186	other
+call33	40805e50	cfcc	sw a1, 0x1c(a5)	40805e52	rv32.hpp:186	other
+call33	40805e52	d390	sw a2, 0x20(a5)	40805e54	rv32.hpp:186	other
+call33	40805e54	0446a803	lw a6, 0x44(a3)	40805e58	trap.cpp:829	other
+call33	40805e58	8776	mv a4, t4	40805e5a	trap.cpp:829	other
+call33	40805e5a	b3b9	j 0x40805ba8	40805ba8	trap.cpp:829	other
+call33	40805ba8	c341	beqz a4, 0x40805c28	40805baa	trap.cpp:828	other
+call33	40805baa	6789	lui a5, 0x2	40805bac	trap.cpp:829	other
+call33	40805bac	88078793	addi a5, a5, -0x780	40805bb0	trap.cpp:829	other
+call33	40805bb0	00f867b3	or a5, a6, a5	40805bb4	trap.cpp:829	other
+call33	40805bb4	c2fc	sw a5, 0x44(a3)	40805bb6	trap.cpp:829	other
+call33	40805bb6	50f2	lw ra, 0x3c(sp)	40805bb8	trap.cpp:906	other
+call33	40805bb8	8536	mv a0, a3	40805bba	trap.cpp:906	other
+call33	40805bba	6121	addi sp, sp, 0x40	40805bbc	trap.cpp:906	other
+call33	40805bbc	8082	ret	-	trap.cpp:906	other
+resume_entry	408064f0	00050113	mv sp, a0	408064f4	rv32_trap.S:186	other
+resume_entry	408064f4	04812283	lw t0, 0x48(sp)	408064f8	rv32_trap.S:189	other
+resume_entry	408064f8	00b00313	li t1, 0xb	408064fc	rv32_trap.S:190	other
+resume_entry	408064fc	0c628c63	beq t0, t1, 0x408065d4	40806500	rv32_trap.S:191	other
+resume_entry	40806500	10000313	li t1, 0x100	40806504	rv32_trap.S:192	other
+resume_entry	40806504	18628863	beq t0, t1, 0x40806694	40806694	rv32_trap.S:193	other
+resume_entry	40806694	04012283	lw t0, 0x40(sp)	40806698	rv32_trap.S:331	other
+resume_entry	40806698	34129073	csrw mepc, t0	4080669c	rv32_trap.S:332	other
+resume_entry	4080669c	04412283	lw t0, 0x44(sp)	408066a0	rv32_trap.S:333	other
+resume_entry	408066a0	30029073	csrw mstatus, t0	408066a4	rv32_trap.S:334	other
+resume_entry	408066a4	00012083	lw ra, 0x0(sp)	408066a8	rv32_trap.S:335	other
+resume_entry	408066a8	01012503	lw a0, 0x10(sp)	408066ac	rv32_trap.S:336	other
+resume_entry	408066ac	01412583	lw a1, 0x14(sp)	408066b0	rv32_trap.S:337	other
+resume_entry	408066b0	01812603	lw a2, 0x18(sp)	408066b4	rv32_trap.S:338	other
+resume_entry	408066b4	01c12683	lw a3, 0x1c(sp)	408066b8	rv32_trap.S:339	other
+resume_entry	408066b8	02012703	lw a4, 0x20(sp)	408066bc	rv32_trap.S:340	other
+resume_entry	408066bc	02412783	lw a5, 0x24(sp)	408066c0	rv32_trap.S:341	other
+resume_entry	408066c0	02812803	lw a6, 0x28(sp)	408066c4	rv32_trap.S:342	other
+resume_entry	408066c4	02c12883	lw a7, 0x2c(sp)	408066c8	rv32_trap.S:343	other
+resume_entry	408066c8	09010113	addi sp, sp, 0x90	408066cc	rv32_trap.S:344	other
+resume_entry	408066cc	34001073	csrw mscratch, zero	408066d0	rv32_trap.S:346	other
+resume_entry	408066d0	30200073	mret	-	rv32_trap.S:348	other
+return_stub	40806820	fe010113	addi sp, sp, -0x20	40806824	rv32_trap.S:462	other
+return_stub	40806824	00050613	mv a2, a0	40806828	rv32_trap.S:464	other
+return_stub	40806828	00200513	li a0, 0x2	4080682c	rv32_trap.S:465	other
+return_stub	4080682c	00100593	li a1, 0x1	40806830	rv32_trap.S:466	other
+return_stub	40806830	00000693	li a3, 0x0	40806834	rv32_trap.S:467	other
+return_stub	40806834	0000a737	lui a4, 0xa	40806838	rv32_trap.S:468	other
+return_stub	40806838	55a70713	addi a4, a4, 0x55a	4080683c	rv32_trap.S:468	other
+return_stub	4080683c	00000073	ecall	-	rv32_trap.S:469	other
+exit2	40802596	40851637	lui a2, 0x40851	4080259a	trap.cpp:858	probe+nested
+exit2	4080259a	7c462703	lw a4, 0x7c4(a2)	4080259e	trap.cpp:858	probe+nested
+exit2	4080259e	3ff00693	li a3, 0x3ff	408025a2	trap.cpp:859	probe+nested
+exit2	408025a2	00d775b3	and a1, a4, a3	408025a6	trap.cpp:859	probe+nested
+exit2	408025a6	0cd58863	beq a1, a3, 0x40802676	408025aa	trap.cpp:859	probe+nested
+exit2	408025aa	408516b7	lui a3, 0x40851	408025ae	trap.cpp:862	probe+nested
+exit2	408025ae	7546a583	lw a1, 0x754(a3)	408025b2	trap.cpp:862	probe+nested
+exit2	408025b2	0705	addi a4, a4, 0x1	408025b4	trap.cpp:861	probe+nested
+exit2	408025b4	7ce62223	sw a4, 0x7c4(a2)	408025b8	trap.cpp:861	probe+nested
+exit2	408025b8	e9e1	bnez a1, 0x40802688	408025ba	trap.cpp:862	probe+nested
+exit2	408025ba	4082f737	lui a4, 0x4082f	408025be	kernel.hpp:373	other
+exit2	408025be	68070713	addi a4, a4, 0x680	408025c2	kernel.hpp:373	other
+exit2	408025c2	01072883	lw a7, 0x10(a4)	408025c6	kernel.hpp:373	other
+exit2	408025c6	7179	addi sp, sp, -0x30	408025c8	trap.cpp:883	other
+exit2	408025c8	d606	sw ra, 0x2c(sp)	408025ca	trap.cpp:883	other
+exit2	408025ca	00c8a683	lw a3, 0xc(a7)	408025ce	kernel.hpp:222	route
+exit2	408025ce	0a872703	lw a4, 0xa8(a4)	408025d2	kernel.hpp:222	route
+exit2	408025d2	87aa	mv a5, a0	408025d4	kernel.hpp:222	route
+exit2	408025d4	c2d1	beqz a3, 0x40802658	408025d6	kernel.hpp:222	route
+exit2	408025d6	0088a603	lw a2, 0x8(a7)	408025da	thread.hpp:268	other
+exit2	408025da	4509	li a0, 0x2	408025dc	kernel.hpp:224	route
+exit2	408025dc	01c64803	lbu a6, 0x1c(a2)	408025e0	kernel.hpp:224	route
+exit2	408025e0	00a81663	bne a6, a0, 0x408025ec	408025ec	kernel.hpp:224	route
+exit2	408025ec	4648	lw a0, 0xc(a2)	408025ee	kernel.hpp:227	route
+exit2	408025ee	c149	beqz a0, 0x40802670	408025f0	kernel.hpp:227	route
+exit2	408025f0	01665503	lhu a0, 0x16(a2)	408025f4	kernel.hpp:227	route
+exit2	408025f4	06a71e63	bne a4, a0, 0x40802670	408025f8	kernel.hpp:227	route
+exit2	408025f8	43e8	lw a0, 0x44(a5)	408025fa	rv32.hpp:561	other
+exit2	408025fa	6709	lui a4, 0x2	408025fc	rv32.hpp:561	other
+exit2	408025fc	80070713	addi a4, a4, -0x800	40802600	rv32.hpp:561	other
+exit2	40802600	8d79	and a0, a0, a4	40802602	rv32.hpp:561	other
+exit2	40802602	12e50f63	beq a0, a4, 0x40802740	40802740	rv32.hpp:561	other
+exit2	40802740	0048a503	lw a0, 0x4(a7)	40802744	trap.cpp:869	other
+exit2	40802744	4705	li a4, 0x1	40802746	rv32.hpp:502	other
+exit2	40802746	c11c	sw a5, 0x0(a0)	40802748	trap.cpp:870	other
+exit2	40802748	02e50c23	sb a4, 0x38(a0)	4080274c	rv32.hpp:502	other
+exit2	4080274c	b5cd	j 0x4080262e	4080262e	trap.cpp:884	other
+exit2	4080262e	0207a303	lw t1, 0x20(a5)	40802632	native_call.hpp:631	exit_floor_marker
+exit2	40802632	6829	lui a6, 0xa	40802634	native_call.hpp:631	exit_floor_marker
+exit2	40802634	55a80813	addi a6, a6, 0x55a	40802638	native_call.hpp:631	exit_floor_marker
+exit2	40802638	01865703	lhu a4, 0x18(a2)	4080263c	native_call.hpp:628	exit_floor_marker
+exit2	4080263c	17030063	beq t1, a6, 0x4080279c	4080279c	native_call.hpp:631	exit_floor_marker
+exit2	4080279c	c305	beqz a4, 0x408027bc	408027bc	native_call.hpp:636	exit_floor_marker
+exit2	408027bc	0108a703	lw a4, 0x10(a7)	408027c0	native_call.hpp:636	exit_floor_marker
+exit2	408027c0	8336	mv t1, a3	408027c2	native_call.hpp:636	exit_floor_marker
+exit2	408027c2	c329	beqz a4, 0x40802804	408027c4	native_call.hpp:636	exit_floor_marker
+exit2	408027c4	0187ae03	lw t3, 0x18(a5)	408027c8	rv32.hpp:162	other
+exit2	408027c8	01c7a803	lw a6, 0x1c(a5)	408027cc	rv32.hpp:162	other
+exit2	408027cc	00168713	addi a4, a3, 0x1	408027d0	rv32.hpp:162	other
+exit2	408027d0	40670733	sub a4, a4, t1	408027d4	rv32.hpp:162	other
+exit2	408027d4	40668eb3	sub t4, a3, t1	408027d8	rv32.hpp:162	other
+exit2	408027d8	ce19	beqz a2, 0x408027f6	408027da	native_call.hpp:85	exit_chain
+exit2	408027da	01a65f03	lhu t5, 0x1a(a2)	408027de	native_call.hpp:85	exit_chain
+exit2	408027de	00df1c63	bne t5, a3, 0x408027f6	408027e2	native_call.hpp:85	exit_chain
+exit2	408027e2	00062f03	lw t5, 0x0(a2)	408027e6	native_call.hpp:87	exit_chain
+exit2	408027e6	fff68f93	addi t6, a3, -0x1	408027ea	native_call.hpp:88	exit_chain
+exit2	408027ea	001fb393	seqz t2, t6	408027ee	native_call.hpp:88	exit_chain
+exit2	408027ee	001f3293	seqz t0, t5	408027f2	native_call.hpp:88	exit_chain
+exit2	408027f2	04538363	beq t2, t0, 0x40802838	40802838	native_call.hpp:88	exit_chain
+exit2	40802838	d422	sw s0, 0x28(sp)	4080283a	trap.cpp:887	other
+exit2	4080283a	d04a	sw s2, 0x20(sp)	4080283c	trap.cpp:887	other
+exit2	4080283c	ce4e	sw s3, 0x1c(sp)	4080283e	trap.cpp:887	other
+exit2	4080283e	cc52	sw s4, 0x18(sp)	40802840	trap.cpp:887	other
+exit2	40802840	ca56	sw s5, 0x14(sp)	40802842	trap.cpp:887	other
+exit2	40802842	200f1063	bnez t5, 0x40802a42	40802846	native_call.hpp:88	exit_chain
+exit2	40802846	01d64383	lbu t2, 0x1d(a2)	4080284a	native_call.hpp:207	exit_via_count
+exit2	4080284a	4405	li s0, 0x1	4080284c	native_call.hpp:208	exit_via_count
+exit2	4080284c	0fd3f393	andi t2, t2, 0xfd	40802850	native_call.hpp:207	exit_via_count
+exit2	40802850	22839263	bne t2, s0, 0x40802a74	40802854	native_call.hpp:208	exit_via_count
+exit2	40802854	4a01	li s4, 0x0	40802856	native_call.hpp:205	exit_via_count
+exit2	40802856	0108a383	lw t2, 0x10(a7)	4080285a	native_call.hpp:208	exit_via_count
+exit2	4080285a	1e038863	beqz t2, 0x40802a4a	4080285e	native_call.hpp:208	exit_via_count
+exit2	4080285e	4240	lw s0, 0x4(a2)	40802860	native_call.hpp:210	other
+exit2	40802860	d226	sw s1, 0x24(sp)	40802862	native_call.hpp:210	other
+exit2	40802862	8922	mv s2, s0	40802864	native_call.hpp:210	other
+exit2	40802864	24040d63	beqz s0, 0x40802abe	40802abe	native_call.hpp:212	other
+exit2	40802abe	0688a403	lw s0, 0x68(a7)	40802ac2	native_call.hpp:211	other
+exit2	40802ac2	8aa2	mv s5, s0	40802ac4	native_call.hpp:211	other
+exit2	40802ac4	b36d	j 0x4080286e	4080286e	native_call.hpp:211	other
+exit2	4080286e	4385	li t2, 0x1	40802870	native_call.hpp:211	other
+exit2	40802870	200f0a63	beqz t5, 0x40802a84	40802a84	native_call.hpp:217	other
+exit2	40802a84	0308a403	lw s0, 0x30(a7)	40802a88	native_call.hpp:216	other
+exit2	40802a88	00803433	snez s0, s0	40802a8c	native_call.hpp:216	other
+exit2	40802a8c	89a2	mv s3, s0	40802a8e	native_call.hpp:216	other
+exit2	40802a8e	bd11	j 0x408028a2	408028a2	native_call.hpp:216	other
+exit2	408028a2	4600	lw s0, 0x8(a2)	408028a4	native_call.hpp:219	other
+exit2	408028a4	84a2	mv s1, s0	408028a6	native_call.hpp:219	other
+exit2	408028a6	4405	li s0, 0x1	408028a8	native_call.hpp:221	other
+exit2	408028a8	0a839f63	bne t2, s0, 0x40802966	408028ac	native_call.hpp:221	other
+exit2	408028ac	01465403	lhu s0, 0x14(a2)	408028b0	native_call.hpp:230	other
+exit2	408028b0	408243b7	lui t2, 0x40824	408028b4	kernel_object.hpp:404	other
+exit2	408028b4	90038393	addi t2, t2, -0x700	408028b8	kernel_object.hpp:404	other
+exit2	408028b8	041e	slli s0, s0, 0x7	408028ba	kernel_object.hpp:404	other
+exit2	408028ba	93a2	add t2, t2, s0	408028bc	kernel_object.hpp:404	other
+exit2	408028bc	0108a403	lw s0, 0x10(a7)	408028c0	native_call.hpp:222	other
+exit2	408028c0	0328a623	sw s2, 0x2c(a7)	408028c4	native_call.hpp:223	other
+exit2	408028c4	147d	addi s0, s0, -0x1	408028c6	native_call.hpp:222	other
+exit2	408028c6	0088a823	sw s0, 0x10(a7)	408028ca	native_call.hpp:222	other
+exit2	408028ca	5843a383	lw t2, 0x584(t2)	408028ce	kernel_object.hpp:404	other
+exit2	408028ce	0023f393	andi t2, t2, 0x2	408028d2	kernel_object.hpp:404	other
+exit2	408028d2	08038a63	beqz t2, 0x40802966	40802966	native_call.hpp:230	other
+exit2	40802966	0ee69863	bne a3, a4, 0x40802a56	4080296a	native_call.hpp:250	other
+exit2	4080296a	4685	li a3, 0x1	4080296c	rv32.hpp:443	exit_frame
+exit2	4080296c	fa962823	sw s1, -0x50(a2)	40802970	rv32.hpp:441	exit_frame
+exit2	40802970	fa062a23	sw zero, -0x4c(a2)	40802974	rv32.hpp:442	exit_frame
+exit2	40802974	f7060793	addi a5, a2, -0x90	40802978	rv32.hpp:440	exit_frame
+exit2	40802978	472d	li a4, 0xb	4080297a	rv32.hpp:443	exit_frame
+exit2	4080297a	00d30463	beq t1, a3, 0x40802982	40802982	rv32.hpp:443	exit_frame
+exit2	40802982	c7b8	sw a4, 0x48(a5)	40802984	rv32.hpp:443	exit_frame
+exit2	40802984	08c7a423	sw a2, 0x88(a5)	40802988	rv32.hpp:446	exit_frame
+exit2	40802988	0807a623	sw zero, 0x8c(a5)	4080298c	rv32.hpp:447	exit_frame
+exit2	4080298c	c11c	sw a5, 0x0(a0)	4080298e	rv32.hpp:448	exit_frame
+exit2	4080298e	03350c23	sb s3, 0x38(a0)	40802992	rv32.hpp:449	exit_frame
+exit2	40802992	4709	li a4, 0x2	40802994	native_call.hpp:175	other
+exit2	40802994	12ea0963	beq s4, a4, 0x40802ac6	40802998	native_call.hpp:175	other
+exit2	40802998	04700713	li a4, 0x47	4080299c	kernel_object.hpp:468	exit_grant
+exit2	4080299c	4681	li a3, 0x0	4080299e	kernel_object.hpp:468	exit_grant
+exit2	4080299e	03576063	bltu a4, s5, 0x408029be	408029a2	kernel_object.hpp:468	exit_grant
+exit2	408029a2	40824737	lui a4, 0x40824	408029a6	kernel_object.hpp:468	exit_grant
+exit2	408029a6	00ba8e93	addi t4, s5, 0xb	408029aa	kernel_object.hpp:468	exit_grant
+exit2	408029aa	0e9e	slli t4, t4, 0x7	408029ac	kernel_object.hpp:468	exit_grant
+exit2	408029ac	90070713	addi a4, a4, -0x700	408029b0	kernel_object.hpp:468	exit_grant
+exit2	408029b0	9776	add a4, a4, t4	408029b2	kernel_object.hpp:468	exit_grant
+exit2	408029b2	00074e83	lbu t4, 0x0(a4)	408029b6	kernel_object.hpp:468	exit_grant
+exit2	408029b6	000e8463	beqz t4, 0x408029be	408029ba	kernel_object.hpp:468	exit_grant
+exit2	408029ba	4f74	lw a3, 0x5c(a4)	408029bc	kernel_object.hpp:469	exit_grant
+exit2	408029bc	532c	lw a1, 0x60(a4)	408029be	kernel_object.hpp:469	exit_grant
+exit2	408029be	dd54	sw a3, 0x3c(a0)	408029c0	rv32.hpp:538	other
+exit2	408029c0	c12c	sw a1, 0x40(a0)	408029c2	rv32.hpp:539	other
+exit2	408029c2	04099163	bnez s3, 0x40802a04	40802a04	native_call.hpp:259	other
+exit2	40802a04	01e8a423	sw t5, 0x8(a7)	40802a08	native_call.hpp:272	other
+exit2	40802a08	01f8a623	sw t6, 0xc(a7)	40802a0c	native_call.hpp:273	other
+exit2	40802a0c	47b8	lw a4, 0x48(a5)	40802a0e	rv32.hpp:214	other
+exit2	40802a0e	10200693	li a3, 0x102	40802a12	rv32.hpp:214	other
+exit2	40802a12	02d70463	beq a4, a3, 0x40802a3a	40802a16	rv32.hpp:214	other
+exit2	40802a16	11300693	li a3, 0x113	40802a1a	rv32.hpp:215	other
+exit2	40802a1a	00d71563	bne a4, a3, 0x40802a24	40802a24	rv32.hpp:215	other
+exit2	40802a24	5422	lw s0, 0x28(sp)	40802a26	rv32.hpp:215	other
+exit2	40802a26	5492	lw s1, 0x24(sp)	40802a28	rv32.hpp:215	other
+exit2	40802a28	5902	lw s2, 0x20(sp)	40802a2a	rv32.hpp:215	other
+exit2	40802a2a	49f2	lw s3, 0x1c(sp)	40802a2c	rv32.hpp:215	other
+exit2	40802a2c	4a62	lw s4, 0x18(sp)	40802a2e	rv32.hpp:215	other
+exit2	40802a2e	4ad2	lw s5, 0x14(sp)	40802a30	rv32.hpp:215	other
+exit2	40802a30	0107a823	sw a6, 0x10(a5)	40802a34	rv32.hpp:216	other
+exit2	40802a34	01c7aa23	sw t3, 0x14(a5)	40802a38	rv32.hpp:216	other
+exit2	40802a38	b9f1	j 0x40802714	40802714	rv32.hpp:216	other
+exit2	40802714	4118	lw a4, 0x0(a0)	40802716	trap.cpp:824	other
+exit2	40802716	03854683	lbu a3, 0x38(a0)	4080271a	trap.cpp:828	other
+exit2	4080271a	437c	lw a5, 0x44(a4)	4080271c	trap.cpp:829	other
+exit2	4080271c	10068063	beqz a3, 0x4080281c	40802720	trap.cpp:828	other
+exit2	40802720	6689	lui a3, 0x2	40802722	trap.cpp:829	other
+exit2	40802722	88068693	addi a3, a3, -0x780	40802726	trap.cpp:829	other
+exit2	40802726	8fd5	or a5, a5, a3	40802728	trap.cpp:829	other
+exit2	40802728	c37c	sw a5, 0x44(a4)	4080272a	trap.cpp:829	other
+exit2	4080272a	50b2	lw ra, 0x2c(sp)	4080272c	trap.cpp:888	other
+exit2	4080272c	853a	mv a0, a4	4080272e	trap.cpp:888	other
+exit2	4080272e	6145	addi sp, sp, 0x30	40802730	trap.cpp:888	other
+exit2	40802730	8082	ret	-	trap.cpp:888	other
+resume_exit	408064f0	00050113	mv sp, a0	408064f4	rv32_trap.S:186	other
+resume_exit	408064f4	04812283	lw t0, 0x48(sp)	408064f8	rv32_trap.S:189	other
+resume_exit	408064f8	00b00313	li t1, 0xb	408064fc	rv32_trap.S:190	other
+resume_exit	408064fc	0c628c63	beq t0, t1, 0x408065d4	408065d4	rv32_trap.S:191	other
+resume_exit	408065d4	04012283	lw t0, 0x40(sp)	408065d8	rv32_trap.S:265	other
+resume_exit	408065d8	34129073	csrw mepc, t0	408065dc	rv32_trap.S:266	other
+resume_exit	408065dc	04412283	lw t0, 0x44(sp)	408065e0	rv32_trap.S:267	other
+resume_exit	408065e0	30029073	csrw mstatus, t0	408065e4	rv32_trap.S:268	other
+resume_exit	408065e4	01012503	lw a0, 0x10(sp)	408065e8	rv32_trap.S:269	other
+resume_exit	408065e8	01412583	lw a1, 0x14(sp)	408065ec	rv32_trap.S:270	other
+resume_exit	408065ec	09010113	addi sp, sp, 0x90	408065f0	rv32_trap.S:271	other
+resume_exit	408065f0	34001073	csrw mscratch, zero	408065f4	rv32_trap.S:273	other
+resume_exit	408065f4	30200073	mret	-	rv32_trap.S:275	other

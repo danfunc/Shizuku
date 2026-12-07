@@ -1,5 +1,7 @@
 # RP2350 P→P IPC 命令経路監査
 
+[V3 設計に基づく安全性の再分類と ESP32-C6 の直接経路比較](rp2350-ipc-insn-audit-20261207-v3.md)
+
 `33c6a74b0992ca8f89526e158f7c93c292d8a8df`、Pico 2、SRAM 配置、IPC フックなし。core 0、同一スレッド、両端特権、貸与窓なし、基本例外フレーム（FPCA=0）。子の本体は `u_cost_child_worker` の `adds r0, #1; bx lr`。引数 41 に対して `error=0, value=42`、各往復で CALL と EXIT が各 1 direct、generic 0。実機操作なし。
 
 | 計数範囲 | API 4 深さ 0→1→0 | API 33 深さ 0→1→0 | API 4 深さ 1→2→1 | API 33 深さ 1→2→1 |
