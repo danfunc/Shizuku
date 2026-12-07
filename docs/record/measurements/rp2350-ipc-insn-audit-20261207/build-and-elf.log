@@ -1,0 +1,78 @@
+$ bazel build --config=rp2350_pico2 --config=measure_ram //firmware:shizuku
+INFO: Found 1 target...
+Target //firmware:shizuku up-to-date:
+  bazel-bin/firmware/shizuku
+INFO: Elapsed time: 5.219s, Critical Path: 4.18s
+INFO: 165 processes: 138 action cache hit, 2 internal, 163 darwin-sandbox.
+INFO: Build completed successfully, 165 total actions
+$ bazel build --config=rp2350_pico2 --config=measure_ram --copt=-g //firmware:shizuku
+INFO: Found 1 target...
+Target //firmware:shizuku up-to-date:
+  bazel-bin/firmware/shizuku
+INFO: Elapsed time: 12.402s, Critical Path: 4.70s
+INFO: 300 processes: 130 internal, 170 darwin-sandbox.
+INFO: Build completed successfully, 300 total actions
+$ arm-none-eabi-readelf -lW bazel-bin/firmware/shizuku
+
+Elf file type is EXEC (Executable file)
+Entry point 0x1000014d
+There are 11 program headers, starting at offset 52
+
+Program Headers:
+  Type           Offset   VirtAddr   PhysAddr   FileSiz MemSiz  Flg Align
+  ARM_EXIDX      0x0011f0 0x100001f0 0x100001f0 0x00008 0x00008 R   0x4
+  LOAD           0x001000 0x10000000 0x10000000 0x0020c 0x0020c R E 0x1000
+  LOAD           0x001440 0x20000440 0x10000220 0x25900 0x25900 R E 0x1000
+  LOAD           0x026e00 0x20025e00 0x10025b20 0x0d684 0x0d684 RWE 0x1000
+  LOAD           0x0351a4 0x100331a4 0x100331a4 0x00014 0x00014 R   0x1000
+  LOAD           0x000500 0x20033500 0x100331a4 0x00000 0x20f28 RW  0x1000
+  LOAD           0x000428 0x20054428 0x100331a4 0x00000 0x0021c RW  0x1000
+  LOAD           0x000644 0x20054644 0x100331a4 0x00000 0x00800 R   0x1000
+  LOAD           0x000000 0x20000000 0x20000000 0x00000 0x00440 RW  0x1000
+  LOAD           0x000000 0x20080000 0x20080000 0x00000 0x00800 RW  0x1000
+  LOAD           0x000000 0x20081000 0x20081000 0x00000 0x00800 R   0x1000
+
+ Section to Segment mapping:
+  Segment Sections...
+   00     .ARM.exidx
+   01     .flashtext .ARM.exidx .binary_info
+   02     .text
+   03     .data
+   04     .flash_end
+   05     .bss
+   06     .noinit
+   07     .heap
+   08     .ram_vector_table .uninitialized_data
+   09     .stack1_dummy
+   10     .stack_dummy
+$ arm-none-eabi-objdump -s --start-address=0x100001a0 --stop-address=0x100001c4 bazel-bin/firmware/shizuku
+
+Contents of section .flashtext:
+ 100001a0 20020010 40040020 405d0220 205b0210   ...@.. @].  [..
+ 100001b0 005e0220 84340320 a4310310 00000820  .^. .4. .1.....
+ 100001c0 00000820                             ...
+$ arm-none-eabi-nm -a bazel-bin/firmware/shizuku | rg shizuku_ipc_
+rg exit=1
+$ cmp traces from both dev ELFs
+identical depth1-33.raw
+identical depth1-4.raw
+identical nested-33.raw
+identical nested-4.raw
+identical cost-4.raw
+$ arm-none-eabi-nm -n -C bazel-bin/firmware/shizuku | select audited symbols
+20006ef4 T shizuku_armv8m_call_entry
+20006f04 T shizuku_armv8m_return_stub
+20027370 t shizuku::armv8m_svc_detail::generic(unsigned long, shizuku::basic_core_num<shizuku::archs::armv8m<8u, 4u>::sio_cpuid_reader>)
+20027930 t shizuku::armv8m_svc_detail::exit_method(unsigned long, unsigned int, shizuku::basic_core_num<shizuku::archs::armv8m<8u, 4u>::sio_cpuid_reader>)
+200284d0 t shizuku::armv8m_svc_detail::call_method(unsigned long, unsigned int, shizuku::basic_core_num<shizuku::archs::armv8m<8u, 4u>::sio_cpuid_reader>)
+20028a4c t shizuku::armv8m_svc_detail::call_descriptor(unsigned long, unsigned int, shizuku::basic_core_num<shizuku::archs::armv8m<8u, 4u>::sio_cpuid_reader>)
+20029284 T SVC_Handler
+20029582 T u_cost_child_worker
+$ cmp -l default and DWARF load images
+176932  63  64
+176933  67  62
+176935  65  62
+176936  71  64
+$ arm-none-eabi-objdump -s --start-address=0x1000002c --stop-address=0x10000030 bazel-bin/firmware/shizuku
+Contents of section .flashtext:
+ 1000002c 85920220                             ...
