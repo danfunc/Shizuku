@@ -31,9 +31,14 @@ depth1 pp reproduces 479 / 452 (tool check).
 
 The full table (including the svc handler, return stub, call entry and the two selftest workers) is in `per-function.tsv`.
 
+Decomposition of the uu − pp difference (from per-function.tsv; the sums equal the totals in §1):
+
+- API4: 325 = ensure_object_window 170 + armv8m_refresh_resume_grant 52 + call_method +47 + exit_method +56.
+- API33: 326 = ensure_object_window 170 + armv8m_refresh_resume_grant 52 + call_descriptor +48 + exit_method +56.
+
 ## 3. Logical places of the uu − pp difference (labels-uu-pp.tsv)
 
-Assertion: the label deltas sum to 325 (API4) and 326 (API33) exactly (aggregate_uu.py:259-260). Window split: inside the MPU window the uu delta is +518 (API4) / +525 (API33); outside it is −193 / −199 (aggregate_uu.py output).
+Assertion: the label deltas sum to 325 (API4) and 326 (API33) exactly (aggregate_uu.py:259-260). Window split: inside the MPU window the uu delta is +518 (API4) / +525 (API33); outside it is −193 / −199 (aggregate_uu.py output). The window is coarse: it runs from the first to the last MPU-register store in the trace. It is not the same interval as the call_native or other intervals, so this split is not used for any decision.
 
 Top 10 by |delta| (file order of labels-uu-pp.tsv). Source lines are ce41059.
 
@@ -56,12 +61,17 @@ The remaining labels (L5 mpu_sync dsb, L7 shrink_stack_limit and record_return_s
 
 Counts are executed-instruction counts from the traces (candidates-evidence.txt). Estimates are upper bounds from those counts. The disassembly was **not** re-checked in this pass.
 
+**Status.** C1–C4 are demoted to unverified: their disassembly was not checked. C1 adds a compare-and-branch, so the net saving may be zero. The C3 and C4 figures are upper limits taken from counts; they are not reduction estimates. C0 is the first candidate.
+
 | id | location (ce41059) | current count (uu4 / uu33) | conditions | estimate (insns saved per run) | risks | 2-core |
 |---|---|---|---|---|---|---|
+| C0 | native_call.hpp:459 (switch to the callee window) and native_call.hpp:303 (switch back on return). Instead of these switches, rely on the switch_caller_protection that armv8m_prepare_resume (armv8m_resume.hpp:47) always runs before the exception return | 4 ensure_object_window entries per uu nested round trip: 67, 18, 67, 18 instructions (2 switches, 2 same-object hits). Pairing with the call sites is by order (inferred, not checked) | uu nested; armv8m only, because native_call.hpp is shared with other arches | ≈ 36 (2 × 18 hit-path instructions) plus uncounted instructions at the call sites. See the open point below | Unverified conditions: (a) both paths always reach armv8m_prepare_resume before the exception return; (b) identity_object() there is the unprivileged target context; (c) no code between native_call.hpp:459 and armv8m_resume.hpp:47 depends on the new window; (d) the region is still valid at the return. None checked. | Per-core shadow; not evaluated. |
 | C1 | armv8m.hpp:931 (RBAR write in region_program), RBAR equal to the value last written in the same window | 1 instance each (insn 792 / 764); span is 4 insns, 2 at line 931 | uu only (none in up or pp) | ≤ 2 | Skipping the RBAR store needs proof that the region was not changed since by any other path. The RNR/RLAR order must be kept. | Shadows are per core, so the check is per core. Nothing crosses cores. |
 | C2 | armv8m.hpp:714-719 evaluated again at 936 (canonical_region after region_matches) | 10 at first evaluation, 4 at second (uu4); 10/4 (uu33) | uu only | ≤ 4 | Pure computation; the compiler may already fold it, so the saving needs a re-check. | No cross-core effect. |
 | C3 | identity_object (thread.hpp:290) from armv8m_resume.hpp:34 and native_call.hpp:515 | 10 + 4 calls (uu4); 10 + 4 (uu33) | uu and up | ≤ 10 (the L13 delta) | Caching across svc calls needs invalidation at every call/return push and pop. | Thread-local data; no cross-core effect. |
 | C4 | ensure_object_window entries (armv8m.hpp:968) | 4 entries (uu4 / uu33); 2 in up | uu and up | ≤ ~66 for L1 in total; the per-entry share is unknown (average ≈ 16 for 4 entries, a guess) | The seq load (acquire) must stay, so the fast path cannot be skipped blindly. Only the snapshot can be skipped when the programmed id and seq match. | `s_object_window_seq` is shared across cores, so the acquire load stays. |
+
+**Open point for C0.** The 36 figure assumes the two 18-instruction entries are the ones removed. The order-based mapping above reads the calls at native_call.hpp:459 and :303 as the switches, which are the 67-instruction entries. If that reading is right, the saving differs. This is not resolved. Check which entry each call site produces before relying on 36.
 
 Caller attribution for C4 is unreliable (see candidates_evidence.py K4 docstring), so the entry counts come from nm-based counts instead.
 
@@ -126,5 +136,5 @@ Exit codes: the Bash tool reports success only as "no error"; explicit `$?` valu
 
 ## 8. Facts and guesses
 
-- Facts: the counts (§1), the top-10 labels and their deltas (§3), the candidate counts (§4), the assert lines (§6), and the byte equality of the traces with raw/.
-- Guesses: the savings estimates in §4 (upper bounds from trace counts, not disassembly), the per-entry share for C4, and any 2-core effect (not measured).
+- Facts: the counts (§1), the uu − pp decomposition (§2), the top-10 labels and their deltas (§3), the candidate counts (§4), the assert lines (§6), and the byte equality of the traces with raw/.
+- Guesses: the savings estimates in §4 (upper bounds from trace counts, not disassembly), the C0 call-site mapping (order-based) and its 36-instruction figure, the per-entry share for C4, and any 2-core effect (not measured).
