@@ -19,9 +19,9 @@ template <class Objects>
 // not touch the hardware stack window.
 // thread / core は呼び出し側がすでに引いた現在スレッドと core_num (SVC は入口で 1 度だけ構築する)。
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
-template <bool Measure = false, class Objects>
+template <bool Measure = false, bool UseCache = false, class Objects, class Arch = ARCH>
 #else
-template <class Objects>
+template <bool UseCache = false, class Objects, class Arch = ARCH>
 #endif
 [[gnu::always_inline]] inline KERNEL::CONTEXT *armv8m_prepare_resume(
     KERNEL::THREAD &thread, ARCH::core_num core, const Objects &objects) {
@@ -52,7 +52,10 @@ template <class Objects>
       stack_limit = ARCH::shrink_stack_limit(thread.stack_rlar, ceiling);
     }
     ARCH::apply_stack_window(thread.stack_rbar, stack_limit, core);
-    ARCH::switch_caller_protection(object, core);
+    if constexpr (UseCache && requires { Arch::switch_caller_protection_cached(object, core); })
+      Arch::switch_caller_protection_cached(object, core);
+    else
+      ARCH::switch_caller_protection(object, core);
   } else {
     ARCH::apply_grant_window(context->region_base, context->region_limit, core);
     ARCH::apply_stack_window(ARCH::PRIVILEGED_STACK_RBAR, ARCH::PRIVILEGED_STACK_RLAR, core);

@@ -11,6 +11,7 @@
 #include "shizuku/armv8m_abi.hpp"
 #include "shizuku/core_num.hpp"
 #include "shizuku/svc_inline_cnt.hpp"
+#include "object_window_cache.hpp"
 
 // ARMv8-M mainline (Cortex-M33 / RP2350) の arch バックエンド。
 // 文脈退避・復帰・戻り口・スレッドモード移行の実体は armv8m_ctx.S。
@@ -701,6 +702,11 @@ public:
   // MPU は core ごとに持つので、「今 region 3/4 に張ってある窓の持ち主」も core ごとに覚える。
   static inline uint32_t s_programmed_object[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
   static inline uint32_t s_programmed_object_seq[2] = {};
+  // Two verified snapshots per core support alternating objects. Hardware state remains
+  // independently tracked by s_programmed_region and is always compared before writes.
+  using cached_object_window = armv8m_detail::cached_object_window<mpu_window_entry>;
+  static inline cached_object_window s_object_window_cache[2][2]{};
+  static inline uint32_t s_object_window_cache_next[2]{};
 
   // region 2..5 (stack / data / MMIO / 貸与窓) にいま張ってある (RBAR, RLAR) も core ごとに覚え、
   // 同じ値なら MPU へ書かない。無効な region は {0, 0} に正規化する (RLAR=0 のとき RBAR は意味を
@@ -780,17 +786,20 @@ public:
 
   static bool snapshot_object_window(uint32_t id, object_protection_window &copy,
                                      uint32_t &version) {
-    if (id >= kMaxObjectWindows) return false;
-    const uint32_t before = __atomic_load_n(&s_object_window_seq[id], __ATOMIC_SEQ_CST);
-    if (before & 1u) return false;
+    return armv8m_detail::snapshot_object_window(
+        id, kMaxObjectWindows,
+        [](uint32_t object) { return __atomic_load_n(&s_object_window_seq[object], __ATOMIC_SEQ_CST); },
+        [](uint32_t object) { return load_object_window_payload(object); }, copy, version);
+  }
+
+  [[gnu::always_inline]] static inline object_protection_window load_object_window_payload(
+      uint32_t id) {
     const auto &window = s_object_windows[id];
-    copy.owner_id = __atomic_load_n(&window.owner_id, __ATOMIC_SEQ_CST);
-    copy.data.rbar = __atomic_load_n(&window.data.rbar, __ATOMIC_SEQ_CST);
-    copy.data.rlar = __atomic_load_n(&window.data.rlar, __ATOMIC_SEQ_CST);
-    copy.mmio.rbar = __atomic_load_n(&window.mmio.rbar, __ATOMIC_SEQ_CST);
-    copy.mmio.rlar = __atomic_load_n(&window.mmio.rlar, __ATOMIC_SEQ_CST);
-    version = __atomic_load_n(&s_object_window_seq[id], __ATOMIC_SEQ_CST);
-    return before == version && !(version & 1u);
+    return {__atomic_load_n(&window.owner_id, __ATOMIC_SEQ_CST),
+            {__atomic_load_n(&window.data.rbar, __ATOMIC_SEQ_CST),
+             __atomic_load_n(&window.data.rlar, __ATOMIC_SEQ_CST)},
+            {__atomic_load_n(&window.mmio.rbar, __ATOMIC_SEQ_CST),
+             __atomic_load_n(&window.mmio.rlar, __ATOMIC_SEQ_CST)}};
   }
 
   // 窓の書込みは例外復帰の前にしか呼ばれない。例外復帰は文脈同期イベントなので ISB は要らず、
@@ -829,6 +838,10 @@ public:
   [[gnu::always_inline]] static inline void switch_caller_protection(uint32_t caller_object,
                                                                      core_num core) {
     switch_caller_protection(caller_object, core.index());
+  }
+  [[gnu::always_inline]] static inline void switch_caller_protection_cached(
+      uint32_t caller_object, core_num core) {
+    switch_caller_protection_cached(caller_object, core.index());
   }
   static void stack_limit_set(context_t &context, uintptr_t limit) {
     context.psplim = (uint32_t)limit;
@@ -985,7 +998,30 @@ private:
     region_program(core, REGION_STACK, rbar, rlar);
   }
 
-  static void ensure_object_window(uint32_t id, uint32_t core) {
+  static void ensure_object_window_cached(uint32_t id, uint32_t core) {
+    armv8m_detail::ensure_object_window<object_protection_window>(
+        id, kMaxObjectWindows, s_programmed_object[core],
+        s_programmed_object_seq[core], s_object_window_cache[core],
+        s_object_window_cache_next[core],
+        [](uint32_t object) {
+          return __atomic_load_n(&s_object_window_seq[object], __ATOMIC_ACQUIRE);
+        },
+        [](uint32_t object) {
+          return __atomic_load_n(&s_object_window_seq[object], __ATOMIC_SEQ_CST);
+        },
+        [](uint32_t object) { return load_object_window_payload(object); },
+        [](uint32_t object, const mpu_window_entry &data, const mpu_window_entry &mmio) {
+          return object_protection_window{object, data, mmio};
+        },
+        [core](const object_protection_window &window) { apply_object_window(window, core); },
+        [core] {
+          region_program(core, REGION_DATA, 0, 0);
+          region_program(core, REGION_MMIO, 0, 0);
+          s_programmed_object[core] = 0xFFFFFFFFu;
+        });
+  }
+
+  static void ensure_object_window_c0(uint32_t id, uint32_t core) {
     uint32_t &programmed = s_programmed_object[core];
     uint32_t version = id < kMaxObjectWindows
         ? __atomic_load_n(&s_object_window_seq[id], __ATOMIC_ACQUIRE) : 1u;
@@ -1003,6 +1039,12 @@ private:
     s_programmed_object_seq[core] = version;
   }
 
+  static void ensure_object_window(uint32_t id, uint32_t core) {
+    armv8m_detail::ensure_object_window_path<false>(
+        [=] { ensure_object_window_c0(id, core); },
+        [=] { ensure_object_window_cached(id, core); });
+  }
+
   template <class Frame>
   static void switch_callee_protection(context_t &context, Frame &frame, uint32_t callee_id,
                                        bool privileged, uint32_t core) {
@@ -1014,6 +1056,13 @@ private:
   [[gnu::always_inline]] static inline void switch_caller_protection(uint32_t caller_object,
                                                                      uint32_t core) {
     ensure_object_window(caller_object, core);
+  }
+
+  [[gnu::always_inline]] static inline void switch_caller_protection_cached(uint32_t caller_object,
+                                                                            uint32_t core) {
+    armv8m_detail::ensure_object_window_path<true>(
+        [=] { ensure_object_window_c0(caller_object, core); },
+        [=] { ensure_object_window_cached(caller_object, core); });
   }
 };
 

@@ -4,7 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 cc_library(
     name = "headers",
-    hdrs = ["armv8m.hpp"],
+    hdrs = ["armv8m.hpp", "object_window_cache.hpp"],
     includes = ["."],
     deps = [
         "//arch:ppb",
@@ -20,6 +20,14 @@ cc_test(
         ":headers",
         "//:internal_headers",
     ],
+)
+
+# Production cache selection and seqlock validation are shared with this host-only test.
+cc_test(
+    name = "object_window_cache_test",
+    srcs = ["object_window_cache_test.cpp"],
+    includes = ["."],
+    deps = [":headers"],
 )
 
 # 文脈退避・復帰・戻り口の asm のみ。C++ のフック (systick / svc / fault など) の実体は
