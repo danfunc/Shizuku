@@ -31,6 +31,11 @@ static svc_breakdown_probe_state_t g_probe_states[2] = {};
 
 #if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
 #define SHIZUKU_IPC_HOT SHIZUKU_SVC_RAM __attribute__((optimize("O2")))
+#if defined(SHIZUKU_RP2350_IPC_COMPARE)
+using ipc_report_sink = ipc_cdc_report;
+#else
+using ipc_report_sink = shizuku::KERNEL::BOARD;
+#endif
 // Single reusable bank: CDC report runs outside timing windows after disarm().
 extern "C" {
 __attribute__((used)) ipc_breakdown::state shizuku_ipc_state = {};
@@ -55,11 +60,11 @@ void shizuku_ipc_route_report(const char *tag, const char *window) {
   for (unsigned c = 0; c < 3; ++c)
     for (unsigned a = 0; a < 3; ++a) {
       const auto d = g_ipc_routes.counts[c][0][a], g = g_ipc_routes.counts[c][1][a];
-      shizuku::KERNEL::BOARD::diag_printf(
+      ipc_report_sink::diag_printf(
           "[IPC-ROUTE] route=%s window=%s core=%lu caller=%s api=%lu direct=%lu generic=%lu valid=%u\n",
           tag, window, (unsigned long)g_route_core, callers[c], (unsigned long)apis[a],
           (unsigned long)d, (unsigned long)g, (unsigned)(d != UINT32_MAX && g != UINT32_MAX));
-      if constexpr (requires { shizuku::KERNEL::BOARD::diag_drain(); }) shizuku::KERNEL::BOARD::diag_drain();
+      ipc_report_sink::diag_drain();
     }
 }
 static bool g_dwt_prfcnt_supported = false;
@@ -196,7 +201,7 @@ void shizuku_ipc_disarm() {
 }
 
 bool shizuku_ipc_report(const char *route_name) {
-  ipc_breakdown::report_all<shizuku::KERNEL::BOARD>(
+  ipc_breakdown::report_all<ipc_report_sink>(
       route_name, shizuku_ipc_state, shizuku_ipc_metrics,
       shizuku_ipc_empty_read, g_dwt_ctrl_before, g_dwt_ctrl_after,
       g_dwt_prfcnt_supported, g_dwt_prfcnt_active, g_dwt_sanity);

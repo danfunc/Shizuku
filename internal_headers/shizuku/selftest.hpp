@@ -34,6 +34,14 @@ void kernel_services_isr_result();
 void call_cost();
 // RP2350 (ARMv8-M): 非特権 (U-mode) 同士の IPC コスト実測 (CALL_METHOD / CALL_METHOD_DESCRIPTOR)
 void rp2350_u_cost();
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_COMPARE)
+struct ipc_cdc_report {
+  static void diag_printf(const char *format, ...) __attribute__((format(printf, 1, 2)));
+  // During selftest the reports go to the retained log. The stress loop drains CDC.
+  static void diag_drain() {}
+};
+void replay_ipc_report();
+#endif
 // RP2350 (ARMv8-M): S0 SVC 往復の内訳実測 (CTX_SAVE, dispatch, restore, residual)
 void rp2350_svc_breakdown();
 // レジスタ漏洩防止試験 (Register Leakage Prevention Test)

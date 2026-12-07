@@ -243,6 +243,9 @@ uintptr_t blink(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
           (unsigned long)cost_baseline,
           (unsigned long)BOARD::cycles_per_us());
       replay_fails();
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_COMPARE)
+      replay_ipc_report();
+#endif
       late_window = 0;
       led_window = 0;
       led_min = ~(uint64_t)0;

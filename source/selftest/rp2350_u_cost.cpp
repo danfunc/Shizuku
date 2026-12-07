@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstdio>
+#include <cstdarg>
 #include "shizuku/kernel.hpp"
 #include "shizuku/object_api.hpp"
 #include "shizuku/object_ids.hpp"
@@ -91,6 +92,16 @@ extern const char u_cost_probe_data_fault_pc[];
 #define SHIZUKU_U_COST_CODE \
   __attribute__((section(".time_critical.u_cost"), used, noinline, no_reorder))
 
+#if defined(SHIZUKU_RP2350_IPC_COMPARE) && !defined(SHIZUKU_RP2350_IPC_MTIME)
+static shizuku::ipc_breakdown::histogram ipc_dwt_samples;
+[[gnu::always_inline]] static inline uint32_t ipc_dwt_now() {
+  asm volatile("" ::: "memory");
+  const uint32_t t = *reinterpret_cast<volatile const uint32_t *>(0xe0001004u);
+  asm volatile("" ::: "memory");
+  return t;
+}
+#endif
+
 SHIZUKU_U_COST_CODE __attribute__((naked, aligned(32))) void u_cost_code_begin() {
   asm volatile(".syntax unified\n.thumb\nnop\n");
 }
@@ -151,6 +162,38 @@ void u_cost_denied_code() {
 SHIZUKU_U_COST_CODE uintptr_t u_cost_parent_worker_fp(uintptr_t cmd, uintptr_t, uintptr_t, uintptr_t);
 
 SHIZUKU_U_COST_CODE uintptr_t u_cost_parent_worker(uintptr_t cmd, uintptr_t arg1, uintptr_t arg2, uintptr_t arg3) {
+#if defined(SHIZUKU_RP2350_IPC_COMPARE) && !defined(SHIZUKU_RP2350_IPC_MTIME)
+  if (cmd >= 93 && cmd <= 95) {
+    uint32_t control;
+    asm volatile("mrs %0, control" : "=r"(control));
+    if ((control & 5u) != 0) return 0;  // DWT is privileged; this comparison uses FPCA=0.
+    auto *const data = reinterpret_cast<volatile uint32_t *>(u_cost_p_data_pool);
+    using shizuku::armv8m_abi::syscall;
+    auto sample = [&](auto call) __attribute__((always_inline)) {
+      uint32_t bad = 0;
+      for (uint32_t i = 0; i < shizuku::ipc_breakdown::capacity; ++i) {
+        const uint32_t before = ipc_dwt_now();
+        const auto result = call();
+        const uint32_t after = ipc_dwt_now();
+        shizuku::ipc_breakdown::add(ipc_dwt_samples, uint32_t(after - before));
+        bad += !result;
+      }
+      return bad;
+    };
+    uint32_t bad = 0;
+    if (cmd == 93) {
+      const uintptr_t target = data[54];
+      bad = sample([&] { const auto r = syscall(4, target, 0, 41); return r.error == 0 && r.value == 42; });
+    } else if (cmd == 94) {
+      const uintptr_t target = data[62];
+      bad = sample([&] { const auto r = syscall(33, target, 41); return r.error == 0 && r.value == 42; });
+    } else {
+      bad = sample([] { return true; });
+    }
+    data[56] = bad;
+    return shizuku::ipc_breakdown::capacity;
+  }
+#endif
   if (cmd >= 20) return u_cost_parent_worker_fp(cmd, arg1, arg2, arg3);
   using shizuku::armv8m_abi::syscall;
   auto *const data = reinterpret_cast<volatile uint32_t *>(u_cost_p_data_pool);
@@ -385,8 +428,13 @@ constexpr uintptr_t OBJECT_U_COST_P = object_id::cost_u_parent;
 constexpr uintptr_t OBJECT_U_COST_C = object_id::cost_u_child;
 constexpr uint32_t ROUNDS = 2048;
 #if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_COMPARE)
+#if defined(SHIZUKU_RP2350_IPC_MTIME)
 static ipc_breakdown::histogram ipc_compare_total;
 static ipc_breakdown::histogram ipc_compare_empty;
+#endif
+static char ipc_report_text[40 * 1024];
+static size_t ipc_report_size = 0;
+static bool ipc_report_overflow = false;
 #endif
 
 // 例外の入口別カウンタ (fault 各種と SysTick) の前後差。DWT 窓の外で読むだけで、
@@ -529,6 +577,47 @@ void record_check(const char *name, bool ok, unsigned long got, unsigned long wa
 }
 
 } // namespace
+
+#if defined(__ARM_ARCH_8M_MAIN__) && defined(SHIZUKU_RP2350_IPC_COMPARE)
+void ipc_cdc_report::diag_printf(const char *format, ...) {
+  if (ipc_report_overflow) return;
+  va_list args;
+  va_start(args, format);
+  const size_t available = sizeof(ipc_report_text) - ipc_report_size;
+  const int written = vsnprintf(ipc_report_text + ipc_report_size, available, format, args);
+  va_end(args);
+  if (written < 0 || static_cast<size_t>(written) >= available) {
+    ipc_report_overflow = true;
+    while (ipc_report_size && ipc_report_text[ipc_report_size - 1] != '\n')
+      --ipc_report_size;
+    return;
+  }
+  ipc_report_size += static_cast<size_t>(written);
+}
+
+void replay_ipc_report() {
+  static size_t cursor = 0;
+  if (ipc_report_size == 0) return;
+  if (cursor == 0) {
+    BOARD::diag_printf("[IPC-REPLAY] bytes=%lu overflow=%u\n",
+                       (unsigned long)ipc_report_size, unsigned(ipc_report_overflow));
+    drain_diag_if_supported<BOARD>();
+  }
+  for (unsigned line = 0; line < 12 && cursor < ipc_report_size; ++line) {
+    size_t end = cursor;
+    while (end < ipc_report_size && ipc_report_text[end++] != '\n') {}
+    // The board formatter has a 384-byte line buffer. Split long histograms.
+    while (cursor < end) {
+      const size_t remaining = end - cursor;
+      const int count = remaining > 300 ? 300 : static_cast<int>(remaining);
+      BOARD::diag_printf("%.*s", count, ipc_report_text + cursor);
+      drain_diag_if_supported<BOARD>();
+      cursor += count;
+    }
+  }
+  if (cursor == ipc_report_size) cursor = 0;
+}
+#endif
 
 void rp2350_u_cost() {
 #if defined(__ARM_ARCH_8M_MAIN__) || defined(SHIZUKU_RP2350)
@@ -1457,15 +1546,11 @@ void rp2350_u_cost() {
 #endif
     // These IDs are used only by the RISC-V benchmark in call_cost.cpp. On
     // ARM they give the symmetric P/U 4-way matrix distinct parent relationships.
-    constexpr uintptr_t P_LEGACY_LEAF = object_id::cost_owner;
     constexpr uintptr_t P_CALLER = object_id::cost_driver;
     constexpr uintptr_t P_P_LEAF = object_id::cost_dleaf;
     constexpr uintptr_t P_U_LEAF = object_id::cost_dnest;
     constexpr uintptr_t U_P_LEAF = object_id::cost_dinner;
 
-    const auto create_legacy_leaf = ARCH::syscall(
-        static_cast<uintptr_t>(object_api::CREATE_OBJECT), P_LEGACY_LEAF,
-        reinterpret_cast<uintptr_t>(&u_cost_child_worker), 0);
     const auto create_p_caller = ARCH::syscall(
         static_cast<uintptr_t>(object_api::CREATE_OBJECT), P_CALLER,
         reinterpret_cast<uintptr_t>(&u_cost_parent_worker), 0);
@@ -1497,57 +1582,13 @@ void rp2350_u_cost() {
     const uint32_t desc_uu = shared[2];
 
     const bool objects_ok =
-        create_legacy_leaf.error == 0 && create_p_caller.error == 0 &&
+        create_p_caller.error == 0 &&
         create_pp_child.error == 0 && create_pp_child.value == 0 &&
         create_pu_child.error == 0 && create_pu_child.value == 0 &&
         create_up_child.error == 0 && create_up_child.value == 0;
     record_check("IPC compare: symmetric targets and descriptors created", objects_ok, objects_ok, 1);
 
     if (objects_ok) {
-      auto run_root_pp = [&](auto call, uint32_t want_fpca, const char *label, const char *check_label) {
-        set_boot_fpca(want_fpca);
-        ipc_compare_empty = {};
-        ipc_compare_total = {};
-        for (uint32_t i = 0; i < ipc_breakdown::capacity; ++i) {
-          const uint32_t t0 = cycles_now<ARCH>();
-          const uint32_t t1 = cycles_now<ARCH>();
-          ipc_breakdown::add(ipc_compare_empty, static_cast<int64_t>(t1 - t0));
-        }
-        const auto read_median = ipc_breakdown::median(ipc_compare_empty);
-        for (uint32_t i = 0; i < 32; ++i)
-          (void)call();
-        uint32_t bad = 0;
-        for (uint32_t i = 0; i < ipc_breakdown::capacity; ++i) {
-          const uint32_t t0 = cycles_now<ARCH>();
-          const auto result = call();
-          const uint32_t t1 = cycles_now<ARCH>();
-          ipc_breakdown::add(ipc_compare_total, static_cast<int64_t>(t1 - t0));
-          if (result.error != 0 || result.value != 42) ++bad;
-        }
-        BOARD::diag_printf("[IPC-COMPARE] %s fpca=%lu n=%lu bad=%lu\n",
-            label, (unsigned long)want_fpca, (unsigned long)ipc_compare_total.count, (unsigned long)bad);
-        drain_diag_if_supported<BOARD>();
-        ipc_breakdown::report_histogram_simple<BOARD>("ROOT-P-P empty-read", ipc_compare_empty, false, 0);
-        ipc_breakdown::report_histogram_simple<BOARD>(label, ipc_compare_total, read_median.known, read_median.lo);
-        record_check(check_label, bad == 0 && ipc_compare_total.count == ipc_breakdown::capacity, bad, 0);
-      };
-
-      const auto root_method = [&] {
-        return ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD), P_LEGACY_LEAF, 0, 41);
-      };
-      run_root_pp(root_method, default_fpca, "ROOT-P-P default_fpca", "IPC compare ROOT P-P default_fpca returns 42");
-      run_root_pp(root_method, 0, "ROOT-P-P m4 fpca=0", "IPC compare ROOT P-P fpca=0 returns 42");
-      const auto root_desc = ARCH::syscall(static_cast<uintptr_t>(object_api::CREATE_METHOD_DESCRIPTOR),
-                                          P_LEGACY_LEAF, 0);
-      record_check("IPC compare ROOT P-P descriptor created", root_desc.error == 0, root_desc.error, 0);
-      if (root_desc.error == 0) {
-        const auto root_descriptor_call = [&] {
-          return ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD_DESCRIPTOR), root_desc.value, 41);
-        };
-        run_root_pp(root_descriptor_call, 0, "ROOT-P-P d33 fpca=0",
-                    "IPC compare ROOT P-P descriptor returns 42");
-      }
-
       struct route_spec {
         const char *tag;
         uintptr_t caller;
@@ -1631,7 +1672,7 @@ void rp2350_u_cost() {
         shizuku_ipc_disarm();
         shizuku_ipc_route_report(r.tag, "measurement");
         const uint32_t instrumented_cycles = tm1 - tm0;
-        BOARD::diag_printf("[IPC-INTRUSION] route=%s rounds=%lu disarmed=%lu armed=%lu delta=%ld ok=%u\n",
+        ipc_cdc_report::diag_printf("[IPC-INTRUSION] route=%s rounds=%lu disarmed=%lu armed=%lu delta=%ld ok=%u\n",
             r.tag, (unsigned long)ROUNDS, (unsigned long)plain_cycles, (unsigned long)instrumented_cycles,
             (long)(int64_t(instrumented_cycles) - plain_cycles), unsigned(plain_ok && instrumented_ok));
         drain_diag_if_supported<BOARD>();
@@ -1642,17 +1683,17 @@ void rp2350_u_cost() {
         ipc_compare_total = {};
         for (uint32_t i = 0; i < ROUNDS; ++i)
           ipc_breakdown::add(ipc_compare_total, shared[64 + i]);
-        BOARD::diag_printf("[IPC-PERCALL] route=%s clock=MTIME n=%lu\n", r.tag, (unsigned long)ROUNDS);
+        ipc_cdc_report::diag_printf("[IPC-PERCALL] route=%s clock=MTIME n=%lu\n", r.tag, (unsigned long)ROUNDS);
         drain_diag_if_supported<BOARD>();
-        ipc_breakdown::report_histogram_simple<BOARD>(r.tag, ipc_compare_total,
+        ipc_breakdown::report_histogram_simple<ipc_cdc_report>(r.tag, ipc_compare_total,
             mtime_empty_med.known, mtime_empty_med.lo);
-        ipc_breakdown::report_histogram_simple<BOARD>("MTIME empty", ipc_compare_empty, false, 0);
+        ipc_breakdown::report_histogram_simple<ipc_cdc_report>("MTIME empty", ipc_compare_empty, false, 0);
 #endif
         const bool meas_ok = plain_ok;
         const uint32_t outer_net = meas_cyc > base_cyc ? (meas_cyc - base_cyc) / ROUNDS : 0;
         const uint32_t outer_raw = meas_cyc / ROUNDS;
         const uint32_t base_mean = base_cyc / ROUNDS;
-        BOARD::diag_printf(
+        ipc_cdc_report::diag_printf(
             "[IPC-COMPARE] route=%s api=%u fpca=%lu priv=%u rounds=%lu base_cyc=%lu meas_cyc=%lu "
             "outer_net_mean=%lu outer_raw_mean=%lu base_mean=%lu ctrl_b=0x%08lx ctrl_a=0x%08lx ok=%u\n",
             r.tag, r.use_desc ? 33u : 4u, (unsigned long)r.fpca, r.priv_caller ? 1u : 0u,
@@ -1665,6 +1706,27 @@ void rp2350_u_cost() {
 #if defined(SHIZUKU_RP2350_IPC_BREAKDOWN)
         const bool probe_ok = shizuku_ipc_report(r.tag);
         record_check(r.probe_check, probe_ok, probe_ok, 1);
+#endif
+#if !defined(SHIZUKU_RP2350_IPC_MTIME)
+        if (r.priv_caller) {
+          const auto sample_worker = [&](uintptr_t command) {
+            set_boot_fpca(r.fpca);
+            ipc_dwt_samples = {};
+            const auto result = ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD),
+                                              r.caller, 0, command);
+            return result.error == 0 && result.value == ipc_breakdown::capacity &&
+                   shared[56] == 0 && ipc_dwt_samples.count == ipc_breakdown::capacity;
+          };
+          const bool empty_ok = sample_worker(95);
+          const auto empty = ipc_breakdown::median(ipc_dwt_samples);
+          const bool samples_ok = sample_worker(r.use_desc ? 94 : 93);
+          ipc_cdc_report::diag_printf("[IPC-PERCALL] route=%s clock=DWT n=%lu ok=%u\n",
+              r.tag, (unsigned long)ipc_dwt_samples.count, unsigned(empty_ok && samples_ok));
+          ipc_breakdown::report_histogram_simple<ipc_cdc_report>(r.tag, ipc_dwt_samples,
+              empty_ok && empty.known, empty.lo);
+          record_check("IPC privileged per-call samples complete", empty_ok && samples_ok,
+                       ipc_dwt_samples.count, ipc_breakdown::capacity);
+        }
 #endif
       }
       set_boot_fpca(default_fpca);
