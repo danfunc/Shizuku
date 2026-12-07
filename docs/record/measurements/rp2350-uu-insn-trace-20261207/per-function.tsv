@@ -1,0 +1,11 @@
+function	source	pp4	pp33	up4	up33	uu4	uu33	d1pp4	d1pp33
+shizuku::armv8m_svc_detail::call_method(unsigned long, unsigned int, shizuku::basic_core_num<shizuku::archs::armv8m<8u, 4u>::sio_cpuid_reader>)	shizuku/armv8m_svc.hpp	263	0	267	0	310	0	266	0
+shizuku::armv8m_svc_detail::exit_method(unsigned long, unsigned int, shizuku::basic_core_num<shizuku::archs::armv8m<8u, 4u>::sio_cpuid_reader>)	shizuku/armv8m_svc.hpp	199	199	252	252	255	255	162	164
+shizuku::archs::armv8m<8u, 4u>::ensure_object_window(unsigned long, unsigned long)	arch/armv8m/armv8m.hpp	0	0	36	36	170	170	0	0
+void shizuku::armv8m_refresh_resume_grant<shizuku::templates::kernel_object<shizuku::templates::kernel<shizuku::templates::cpu_manager<shizuku::archs::armv8m<8u, 4u>, shizuku::chips::rp2350::chip, shizuku::boards::rp2350_pico2, 2u>, shizuku::memory_managers::pico_sdk>, 72u, 16u, 32u, 32u> >(shizuku::archs::armv8m<8u, 4u>::context_t&, unsigned long, shizuku::templates::kernel_object<shizuku::templates::kernel<shizuku::templates::cpu_manager<shizuku::archs::armv8m<8u, 4u>, shizuku::chips::rp2350::chip, shizuku::boards::rp2350_pico2, 2u>, shizuku::memory_managers::pico_sdk>, 72u, 16u, 32u, 32u> const&)	shizuku/armv8m_resume.hpp	0	0	26	26	52	52	0	0
+shizuku_armv8m_svc_handler	shizuku/armv8m_svc.hpp	26	26	26	26	26	26	26	26
+shizuku_armv8m_return_stub	arch/armv8m/armv8m_ctx.S	17	17	17	17	17	17	17	17
+shizuku_armv8m_call_entry	arch/armv8m/armv8m_ctx.S	5	5	5	5	5	5	5	5
+u_cost_child_worker	source/selftest/rp2350_u_cost.cpp	2	2	2	2	2	2	2	2
+u_cost_parent_worker	source/selftest/rp2350_u_cost.cpp	1	1	1	1	1	1	1	1
+shizuku::armv8m_svc_detail::call_descriptor(unsigned long, unsigned int, shizuku::basic_core_num<shizuku::archs::armv8m<8u, 4u>::sio_cpuid_reader>)	shizuku/armv8m_svc.hpp	0	234	0	237	0	282	0	237

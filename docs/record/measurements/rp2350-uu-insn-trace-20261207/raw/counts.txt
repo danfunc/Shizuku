@@ -1,0 +1,16 @@
+COUNT nested pp api 4 round 0 insns 513 svc_entries 2 mpu_store_insns 0 dsb_dmb_isb 0
+COUNT nested pp api 4 round 1 insns 513 svc_entries 2 mpu_store_insns 0 dsb_dmb_isb 0
+COUNT nested pp api 33 round 0 insns 484 svc_entries 2 mpu_store_insns 0 dsb_dmb_isb 0
+COUNT nested pp api 33 round 1 insns 484 svc_entries 2 mpu_store_insns 0 dsb_dmb_isb 0
+COUNT nested up api 4 round 0 insns 632 svc_entries 2 mpu_store_insns 5 dsb_dmb_isb 2
+COUNT nested up api 4 round 1 insns 632 svc_entries 2 mpu_store_insns 5 dsb_dmb_isb 2
+COUNT nested up api 33 round 0 insns 602 svc_entries 2 mpu_store_insns 5 dsb_dmb_isb 2
+COUNT nested up api 33 round 1 insns 602 svc_entries 2 mpu_store_insns 5 dsb_dmb_isb 2
+COUNT nested uu api 4 round 0 insns 838 svc_entries 2 mpu_store_insns 12 dsb_dmb_isb 2
+COUNT nested uu api 4 round 1 insns 838 svc_entries 2 mpu_store_insns 12 dsb_dmb_isb 2
+COUNT nested uu api 33 round 0 insns 810 svc_entries 2 mpu_store_insns 12 dsb_dmb_isb 2
+COUNT nested uu api 33 round 1 insns 810 svc_entries 2 mpu_store_insns 12 dsb_dmb_isb 2
+COUNT depth1 pp api 4 round 0 insns 479 svc_entries 2 mpu_store_insns 0 dsb_dmb_isb 0
+COUNT depth1 pp api 4 round 1 insns 479 svc_entries 2 mpu_store_insns 0 dsb_dmb_isb 0
+COUNT depth1 pp api 33 round 0 insns 452 svc_entries 2 mpu_store_insns 0 dsb_dmb_isb 0
+COUNT depth1 pp api 33 round 1 insns 452 svc_entries 2 mpu_store_insns 0 dsb_dmb_isb 0

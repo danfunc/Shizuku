@@ -1,48 +1,60 @@
-"""UNEXECUTED / UNVERIFIED copy of rp2350-ipc-insn-audit-20261207/trace.py.
+"""U-mode IPC instruction trace (unicorn).
 
-Status (2026-12-07): py_compile only. Not run. No unicorn in this session
-(sandbox denies sysctl hw.cachelinesize; see the .md). The P->P path is the
-original trace.py code, unchanged. The U->U and U->P additions are NOT
-implemented: the U state (thread object window, stack window, MPU shadow
-pre-state, CONTROL.nPRIV) is not derivable from the ELF alone without the
-selftest object setup, so `setup_unprivileged_state` raises NotImplementedError.
+STATUS (2026-12-07): executed. nested pp / up / uu and depth1 pp all run to DONE
+with every assertion passing. Numbers are in the log files written to the scratch
+prefix (PREFIX.log). Table and commit not yet made (intermediate report).
 
-Evidence for what the U state must contain (product code, ce41059):
-  - nPRIV source: context.control bit0 -> CONTROL at return_resumed
-      internal_headers/shizuku/armv8m_svc.hpp:65
-  - privileged / unprivileged context: set_priv / context_unprivileged
-      arch/armv8m/armv8m.hpp:434-435, :555
-  - region indices: REGION_STACK=2, REGION_DATA=3, REGION_MMIO=4, GRANT=5
-      arch/armv8m/armv8m.hpp:566-569
-  - MPU shadow: s_programmed_region[core][region], initial 0xFFFFFFFF
-      arch/armv8m/armv8m.hpp:704-710
-  - U resume (grant + stack window + switch_caller_protection + mpu_sync)
-      internal_headers/shizuku/armv8m_resume.hpp:41-53
-  - U callee window (ensure_object_window on call)
-      internal_headers/shizuku/native_call.hpp:456-461, arch/armv8m/armv8m.hpp:987-992
-  - U caller window restore on exit
-      internal_headers/shizuku/native_call.hpp:298-306
-Not yet verified: how the selftest builds a U caller/callee pair and the
-steady-state shadow values (reference: exp/ipc-uu-inline-cnt-20261207
-source/selftest/rp2350_svc_inline_cnt.cpp, lines 1155-1156, 1248, 1281-1282).
+Header:, P->P / U->P / U->U, API 4 and 33.
 
-Run for the P->P case only, as before: trace_uu.py ELF PREFIX depth1|nested|cost
+Usage (the venv launcher must be the first token; see the .md):
+  venv/bin/python trace_uu.py ELF PREFIX depth1|nested pp|up|uu
+
+Shapes:
+  depth1  boot thread calls the child directly (trace.py depth1). pp only.
+  nested  boot thread calls parent P (CALL_METHOD, depth 0 -> 1), P calls child
+          C (depth 1 -> 2 -> 1), P returns (depth 0). This is the structure of
+          the product's own measurement (rp2350_u_cost, ce41059: CALL_METHOD(P)
+          from the root, cmd 2/3 inside P).
+
+Kinds:
+  pp  caller P privileged, callee C privileged
+  up  caller P unprivileged (OBJECT_UNPRIVILEGED), callee C privileged
+  uu  caller P unprivileged, callee C unprivileged
+
+Product code executed in the emulator: kernel boot (as trace.py), the object
+svcs (CREATE_OBJECT, CALL_METHOD, CREATE_METHOD_DESCRIPTOR), the arch helpers
+set_object_bounds and the scoped_code_window ctor, u_cost_parent_worker (cmd 1
+/ 14 / 17), u_cost_child_worker, and the svc entry/exit path.
+Direct memory writes are logged in DIRECT_WRITE lines and listed in the .md.
+
+Unicorn does not enforce the MPU, so U-mode is modelled only through
+CONTROL.nPRIV and the MPU register stores, which are recorded.
 """
 
-import sys, subprocess, struct, collections, os
+import sys, subprocess, struct, collections
 from elftools.elf.elffile import ELFFile
 from unicorn import *
 from unicorn.arm_const import *
 from capstone import *
 
-ELF = sys.argv[1]
+ELF, PREFIX, SHAPE, KIND = sys.argv[1:5]
+# Log goes to a scratch file so the launch command needs no shell redirection.
+sys.stderr = open(PREFIX + ".log", "w", buffering=1)
+assert SHAPE in ("depth1", "nested") and KIND in ("pp", "up", "uu"), (SHAPE, KIND)
+if KIND != "pp" and SHAPE != "nested":
+    sys.exit("[blocked] a U caller at depth 0 needs a SPAWNed U thread; PendSV is not emulated")
+CALLER_U = KIND in ("up", "uu")
+CALLEE_U = KIND == "uu"
+OBJECT_UNPRIVILEGED = 1 << 1
+PARENT_ID, CHILD_ID = 54, 55
+MPU_BASE = 0xE000ED90
+MPU_CTRL, MPU_RNR, MPU_RBAR, MPU_RLAR = 0xE000ED94, 0xE000ED98, 0xE000ED9C, 0xE000EDA0
+CTOR_OBJ = 0x20080F00  # scratch for scoped_code_window object (below MSP top 0x20081800)
+
 syms = {}
-for line in subprocess.check_output(
-    ["arm-none-eabi-nm", "-C", ELF], text=True
-).splitlines():
+for line in subprocess.check_output(["arm-none-eabi-nm", "-C", ELF], text=True).splitlines():
     if len(line.split(maxsplit=2)) != 3:
         continue
-
     a, t, n = line.split(maxsplit=2)
     syms[n] = int(a, 16)
 
@@ -103,6 +115,10 @@ cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB | CS_MODE_MCLASS)
 trace = []
 events = []
 stores = []
+svc_ctrl = []  # CONTROL at each svc entry inside the window
+leaf_ctrl = []  # CONTROL at each child-worker instruction inside the window
+mem_writes = []  # every direct (python-side) memory write, for the report
+msp_reads = []  # (nPRIV, MSP as read) at each svc entry: probe for the RAZ question
 record = False
 stop_at = {STOP}
 last = collections.deque(maxlen=16)
@@ -110,9 +126,16 @@ total = 0
 next_pc = None
 stop_at_svc = False
 init_overrides = {}
+LEAF = None
+kernel = None
 for name in ["malloc", "puts", "printf", "__wrap_printf", "__wrap_puts"]:
     if name in syms:
         init_overrides[syms[name]] = 0x20056000 if name == "malloc" else 0
+
+
+def dwrite(what, addr, data):
+    mem_writes.append((what, addr, len(data)))
+    u.mem_write(addr, data)
 
 
 def depth():
@@ -128,6 +151,8 @@ def from_exception():
     stack = r(PSP)
     frame = u32(u.mem_read(stack, 32))
     events.append(("return", stack, frame, depth()))
+    # CONTROL.nPRIV is not written here: the product's return_resumed writes it
+    # (msr control, next_control = context->control & 1) before this exception return.
     w(XPSR, frame[-1])
     w(CTRL, r(CTRL) | 2)
     w(PSP, stack + 32 + (4 if frame[-1] & 512 else 0))
@@ -137,11 +162,32 @@ def from_exception():
 
 
 def to_exception(pc):
-    assert r(CTRL) & 7 == 2, hex(r(CTRL))
-    assert r(MSP) == msp, (hex(r(MSP)), hex(msp))
+    # Measured: in Thread mode with CONTROL.nPRIV=1, unicorn reads PSP and MSP as 0
+    # (RAZ), and writes to CONTROL.nPRIV are ignored (CONTROL stays 0x3). The hardware
+    # exception entry switches to handler mode first, and handler mode is privileged.
+    # So: keep the thread xPSR for the frame, set IPSR=11 (entry), then read PSP/MSP.
+    caller_ctrl = r(CTRL)
+    thread_xpsr = r(XPSR)
+    w(XPSR, (1 << 24) | 11)
+    print("HANDLER_VIEW caller_ctrl=%#x psp=%#x msp=%#x" % (
+        caller_ctrl, r(PSP), r(MSP)), file=sys.stderr)
+    return to_exception_body(pc, caller_ctrl, thread_xpsr)
+
+
+def to_exception_body(pc, caller_ctrl, thread_xpsr):
+    # SPSEL must be 1 (thread on PSP); nPRIV is whatever the caller runs with.
+    assert caller_ctrl & 2, hex(caller_ctrl)
+    # Probe: is MSP readable from Thread mode with nPRIV=1? Record it, then check
+    # MSP only in privileged Thread mode; from_exception checks it in handler mode.
+    msp_reads.append((caller_ctrl & 1, r(MSP)))
+    assert r(MSP) == msp, (hex(r(MSP)), hex(msp))  # handler view: readable for U callers too
+    print("SVC_ENTRY pc=%#x psp=%#x ctrl=%#x msp=%#x r0=%#x" % (
+        pc, r(PSP), r(CTRL), r(MSP), r(R[0])), file=sys.stderr)
+    if record:
+        svc_ctrl.append(caller_ctrl)
     stack = r(PSP)
     aligned = stack & ~7
-    frame = [r(i) for i in R[:6]] + [pc + 2, r(XPSR) | (512 if aligned != stack else 0)]
+    frame = [r(i) for i in R[:6]] + [pc + 2, thread_xpsr | (512 if aligned != stack else 0)]
     events.append(("svc", aligned - 32, frame, depth()))
     u.mem_write(aligned - 32, p32(*frame))
     w(PSP, aligned - 32)
@@ -159,6 +205,8 @@ def hook(uc, pc, size, data):
         return
     if record:
         assert pc not in init_overrides
+        if pc == LEAF:
+            leaf_ctrl.append(r(CTRL))
     if not record and pc in init_overrides:
         w(R[0], init_overrides[pc])
         w(PC, r(LR))
@@ -239,19 +287,36 @@ def invoke(addr, *args, stop=STOP):
     stop_at.discard(stop) if stop != STOP else None
 
 
-def setup_unprivileged_state(caller_kind, callee_kind):
-    """UNIMPLEMENTED. U->U / U->P need the U caller and callee objects, their
-    stack windows, the object windows, and the steady-state MPU shadow.
-    None of these is derivable from the ELF in this session (see module docstring).
-    Do not fill these by guessing: leave it raising until the selftest setup is read."""
-    raise NotImplementedError(
-        f"U->{'U' if callee_kind == 'u' else 'P'} state not implemented: "
-        f"caller={caller_kind} callee={callee_kind}"
-    )
+def real_psp():
+    # PSP as the hardware holds it: unicorn RAZ/WIs PSP in thread mode with nPRIV=1,
+    # so read it in handler view (IPSR=11), then restore the thread xPSR.
+    x = r(XPSR)
+    w(XPSR, (1 << 24) | 11)
+    v = r(PSP)
+    w(XPSR, x)
+    return v
+
+
+def mpu_writes(stores_):
+    # Decode the MPU register stores in order: (name, region-at-time, value).
+    out = []
+    region = None
+    for _, addr, _, value in stores_:
+        if addr == MPU_RNR:
+            region = value
+            out.append(("RNR", region, value))
+        elif addr == MPU_RBAR:
+            out.append(("RBAR", region, value))
+        elif addr == MPU_RLAR:
+            out.append(("RLAR", region, value))
+        elif addr == MPU_CTRL:
+            out.append(("CTRL", None, value))
+        elif MPU_BASE <= addr < MPU_BASE + 0x40:
+            out.append(("OTHER", region, addr, value))
+    return out
 
 
 if __name__ == "__main__":
-    assert len(sys.argv) == 4, "usage: trace_uu.py ELF PREFIX depth1|nested|cost"
     print("init", file=sys.stderr)
     u.mem_write(0xE000ED08, p32(syms.get("ram_vector_table", 0x20000000)))
 
@@ -289,139 +354,198 @@ if __name__ == "__main__":
     invoke(sym("::lend_boot_stack()"), 0x2007E000, kobj)
     base, sz, ledger, cap = u32(u.mem_read(0x2007E000, 16))
     print("stack", hex(base), sz, hex(ledger), cap, file=sys.stderr)
-    u.mem_write(r(SP), p32(ledger, cap))
+    dwrite("boot stack ledger (stack slot at SP)", r(SP), p32(ledger, cap))
     invoke(sym("::bootstrap("), kernel, STOP | 1, base, sz)
     msp = r(MSP)
 
     print("booted", hex(r(CTRL)), hex(r(SP)), hex(r(PSP)), file=sys.stderr)
-    mode = sys.argv[3]
     worker = syms["u_cost_parent_worker"]
-    leaf = (
-        syms["u_cost_child_worker"]
-        if mode != "cost"
-        else sym(
-            "armv8m_abi::wrapper<&shizuku::selftest::(anonymous namespace)::cost_leaf>"
-        )
-    )
-    caller = sym("::op_call(") if mode == "cost" else worker
-    svc = next(
+    leaf = syms["u_cost_child_worker"]
+    LEAF = leaf
+    svc_site = next(
         i.address
-        for i in cs.disasm(u.mem_read(caller, 0x1C0), caller)
+        for i in cs.disasm(u.mem_read(worker, 0x1C0), worker)
         if i.mnemonic == "svc"
     )
+    p_pool = syms["u_cost_p_data_pool"]
+    c_pool = syms["u_cost_c_data_pool"]
 
     def svc_call(*args, stop=None):
-        # Equivalent stack slot convention to armv8m_abi::syscall before the audited window.
+        # Same convention as trace.py: the svc is issued from the worker's own svc site.
+        # PSP is accessed in handler view (see real_psp); a thread-mode U caller cannot.
+        x = r(XPSR)
+        w(XPSR, (1 << 24) | 11)
         old = r(PSP)
         w(PSP, (old & ~31) - 64)
+        w(XPSR, x)
+        print("SVC_CALL", args, "psp=%#x ctrl=%#x" % (old, r(CTRL)), file=sys.stderr)
         regs(list(args) + [0] * (5 - len(args)) + [0])
-        done = svc + 2 if stop is None else stop
+        done = svc_site + 2 if stop is None else stop
         stop_at.add(done)
-        go(svc)
+        go(svc_site)
         stop_at.remove(done)
         if stop is None:
+            x = r(XPSR)
+            w(XPSR, (1 << 24) | 11)
             w(PSP, old)
+            w(XPSR, x)
         return r(R[0]), r(R[1])
 
-    parent, child = 54, 55
-    if mode == "nested":
-        assert svc_call(1, parent, worker | 1, 0) == (0, parent)
-        svc_call(4, parent, 0, 0, stop=worker)
-        assert last[-1] == worker
-    if mode == "cost":
-        child = 36
-    assert svc_call(1, child, leaf | 1, 0) == (0, child)
-    if mode != "cost":
+    if SHAPE == "depth1":
+        child = 55
+        assert svc_call(1, child, leaf | 1, 0) == (0, child)
         err, desc = svc_call(32, child, 0, 0)
         assert (err, desc) == (0, 0)
-    if mode != "cost":
-        u.mem_write(syms["u_cost_p_data_pool"], p32(child, leaf | 1, desc, 1))
+        dwrite("p_pool[0..3] = child, leaf|1, desc, rounds", p_pool, p32(child, leaf | 1, desc, 1))
+        caller = worker
+    else:
+        parent, child = PARENT_ID, CHILD_ID
+        if CALLER_U:
+            # Steps 1 and 1b of ce41059 rp2350_u_cost: object bounds for P and C
+            # (5th argument of set_object_bounds is the stack slot at SP).
+            dwrite("set_object_bounds 5th arg (stack slot at SP)", r(SP), p32(0))
+            invoke(
+                sym("armv8m<8u, 4u>::set_object_bounds("),
+                parent, p_pool, p_pool + 256, 0,
+            )
+            invoke(
+                sym("armv8m<8u, 4u>::set_object_bounds("),
+                child, c_pool, c_pool + 256, 0,
+            )
+            # Code window RO+X (region 1) via the product's scoped_code_window ctor.
+            invoke(
+                sym(
+                    "scoped_code_window<shizuku::archs::armv8m<8u, 4u>, "
+                    "shizuku::selftest::rp2350_u_cost()::{lambda()#1} const>::scoped_code_window("
+                ),
+                CTOR_OBJ,
+                syms["u_cost_code_begin"],
+                syms["u_cost_code_end"],
+            )
+        # Shared data pool as ce41059 steps 3: zero, then [child, leaf|1, desc, rounds].
+        dwrite("p_pool zero-fill (256 B)", p_pool, bytes(256))
+        dwrite("p_pool[0..1] = child, leaf|1 (before cmd 1)", p_pool, p32(child, leaf | 1))
+        assert svc_call(1, parent, worker | 1, OBJECT_UNPRIVILEGED if CALLER_U else 0) == (0, parent)
+        # Enter P at its worker entry (P runs at depth 1, its own privilege).
+        # Child creation uses the same harness svc for every kind (flags only differ).
+        # The product's cmd 1 path (CALL_METHOD(P,1) returning to root) is not used:
+        # after that root call returned, the root read as CONTROL=0x3 (see the log).
+        svc_call(4, parent, 0, 0, stop=worker)
+        assert last[-1] == worker
+        assert svc_call(1, child, leaf | 1, OBJECT_UNPRIVILEGED if CALLEE_U else 0) == (0, child)
+        err, desc = svc_call(32, child, 0, 0)
+        assert (err, desc) == (0, 0)
+        dwrite("p_pool[0..3] = child, leaf|1, desc, rounds", p_pool, p32(child, leaf | 1, desc, 1))
+        caller = worker
+
     entry_state = u.context_save()
-    for api in (4,) if mode == "cost" else (4, 33):
-        trace.clear()
-        events.clear()
-        stores.clear()
-        u.context_restore(entry_state)
-        w(LR, STOP | 1)
-        regs([41 if mode == "cost" else (14 if api == 4 else 17), 0, 0, 0])
-        stop_at_svc = True
-        go(caller)
-        stop_at_svc = False
-        svc = last[-1]
-        assert u.mem_read(svc, 2) == b"\x00\xdf"
-        assert r(R[0]) == api and r(PSP) % 32 == 0
-        assert tuple(r(x) for x in R[1:4]) == (
-            (child, 0, 41) if api == 4 else (desc, 41, 0)
-        )
-        stop_at.add(svc + 2)
-        record = True
-        go(svc)
-        record = False
-        stop_at.remove(svc + 2)
-        result = r(R[0]), r(R[1])
-        print(
-            "TRACE",
-            mode,
-            api,
-            len(trace),
-            result,
-            [(n, hex(sp), list(map(hex, v)), d) for n, sp, v, d in events],
-            file=sys.stderr,
-        )
-        assert result == (0, 42)
-        initial_depth = int(mode == "nested")
-        assert [e[3] for e in events] == [
-            initial_depth,
-            initial_depth + 1,
-            initial_depth + 1,
-            initial_depth,
-        ]
-        assert r(CTRL) == 2
-        assert [e[0] for e in events] == ["svc", "return", "svc", "return"]
-        assert (
-            events[0][2][0] == api
-            and events[2][2][0] == 2
-            and events[2][2][4] == 0xA55A
-        )
-        assert events[0][1] == events[1][1] == events[3][1]
-        assert events[3][2][6] == svc + 2
-        assert [pc for pc, _, _ in trace].count(syms["SVC_Handler"]) == 2
-        assert leaf in [pc for pc, _, _ in trace] and trace[0][0] == svc
-        if syms["SVC_Handler"] >= 0x20000000:
-            assert not any(addr >= 0x40000000 for _, addr, _, _ in stores)
-            assert not any(
-                next(cs.disasm(code, pc)).mnemonic in ("dsb", "dmb", "isb")
-                for pc, _, code in trace
+    print(
+        "ENTRY", SHAPE, KIND, "caller_ctrl=%#x" % r(CTRL), "caller_nPRIV=%d" % (r(CTRL) & 1),
+        "expected_nPRIV=%d" % int(CALLER_U), file=sys.stderr,
+    )
+    if SHAPE == "nested":
+        assert (r(CTRL) & 1) == int(CALLER_U), hex(r(CTRL))
+    for api in (4, 33):
+        for rnd in (0, 1):
+            trace.clear()
+            events.clear()
+            stores.clear()
+            svc_ctrl.clear()
+            leaf_ctrl.clear()
+            u.context_restore(entry_state)
+            w(LR, STOP | 1)
+            regs([14 if api == 4 else 17, 0, 0, 0])
+            stop_at_svc = True
+            go(caller)
+            stop_at_svc = False
+            svc = last[-1]
+            assert u.mem_read(svc, 2) == b"\x00\xdf"
+            assert r(R[0]) == api and real_psp() % 32 == 0
+            assert tuple(r(x) for x in R[1:4]) == (
+                (child, 0, 41) if api == 4 else (desc, 41, 0)
             )
-            assert all(0x20000440 <= pc < 0x20033484 for pc, _, _ in trace)
-        else:
-            assert mode == "cost"
-            assert [addr for _, addr, _, _ in stores if addr >= 0x40000000] == [
-                0xE000ED98,
-                0xE000ED9C,
-                0xE000EDA0,
-            ] * 2
-        for role in (
-            "call_method" if api == 4 else "call_descriptor",
-            "exit_method",
-            "generic",
-        ):
-            matches = [
-                v
-                for n, v in syms.items()
-                if ("armv8m_svc_detail::" + role + "(") in n and "[clone" not in n
+            # The caller's svc is issued at the caller's own privilege.
+            assert (r(CTRL) & 1) == int(CALLER_U), hex(r(CTRL))
+            stop_at.add(svc + 2)
+            record = True
+            go(svc)
+            record = False
+            stop_at.remove(svc + 2)
+            result = r(R[0]), r(R[1])
+            initial_depth = int(SHAPE == "nested")
+            print(
+                "TRACE", SHAPE, KIND, api, "round", rnd, len(trace), result,
+                [(n, hex(sp), list(map(hex, v)), d) for n, sp, v, d in events],
+                file=sys.stderr,
+            )
+            # Round trip: the call returns the product's reply with no error.
+            assert result == (0, 42), result
+            assert [e[3] for e in events] == [
+                initial_depth,
+                initial_depth + 1,
+                initial_depth + 1,
+                initial_depth,
             ]
-            assert len(matches) == 1, (role, matches)
-            assert [pc for pc, _, _ in trace].count(matches[0]) == (
-                0 if role == "generic" else 1
-            )
-        with open(f"{sys.argv[2]}-{api}.raw", "w") as out:
-            for addr, size, code in trace:
-                i = next(cs.disasm(code, addr))
-                print(
-                    f"{addr:08x}\t{code.hex()}\t{i.mnemonic} {i.op_str}".rstrip(),
-                    file=out,
+            assert [e[0] for e in events] == ["svc", "return", "svc", "return"]
+            # The caller resumes with its own nPRIV.
+            assert (r(CTRL) & 3) == (2 | int(CALLER_U)), hex(r(CTRL))
+            assert events[0][2][0] == api and events[2][2][0] == 2 and events[2][2][4] == 0xA55A
+            assert events[0][1] == events[1][1] == events[3][1]
+            assert events[3][2][6] == svc + 2
+            # Privilege of each side: the child runs at the callee's privilege, and
+            # the svc entries show the caller (first) and the child (second) privilege.
+            assert len(svc_ctrl) == 2, svc_ctrl
+            assert (svc_ctrl[0] & 1) == int(CALLER_U), hex(svc_ctrl[0])
+            assert (svc_ctrl[1] & 1) == int(CALLEE_U), hex(svc_ctrl[1])
+            assert leaf_ctrl and all((c & 1) == int(CALLEE_U) for c in leaf_ctrl), leaf_ctrl
+            assert [pc for pc, _, _ in trace].count(syms["SVC_Handler"]) == 2
+            assert leaf in [pc for pc, _, _ in trace] and trace[0][0] == svc
+            if syms["SVC_Handler"] >= 0x20000000:
+                assert not any(addr >= 0x40000000 and not (MPU_BASE <= addr < MPU_BASE + 0x40)
+                               for _, addr, _, _ in stores)
+                assert all(0x20000440 <= pc < 0x20033484 for pc, _, _ in trace)
+            for role in (
+                "call_method" if api == 4 else "call_descriptor",
+                "exit_method",
+                "generic",
+            ):
+                matches = [
+                    v
+                    for n, v in syms.items()
+                    if ("armv8m_svc_detail::" + role + "(") in n and "[clone" not in n
+                ]
+                assert len(matches) == 1, (role, matches)
+                assert [pc for pc, _, _ in trace].count(matches[0]) == (
+                    0 if role == "generic" else 1
                 )
-        with open(f"{sys.argv[2]}-{api}.stores", "w") as out:
-            for seq, addr, size, value in stores:
-                print(f"{seq}\t{addr:08x}\t{size}\t{value:0{size * 2}x}", file=out)
+            dsb = sum(
+                1
+                for pc, _, code in trace
+                if next(cs.disasm(code, pc)).mnemonic in ("dsb", "dmb", "isb")
+            )
+            mpu = mpu_writes(stores)
+            mpu_count = sum(1 for _, addr, _, _ in stores if MPU_BASE <= addr < MPU_BASE + 0x40)
+            print(
+                "COUNT", SHAPE, KIND, "api", api, "round", rnd,
+                "insns", len(trace), "svc_entries", len(svc_ctrl),
+                "mpu_store_insns", mpu_count, "dsb_dmb_isb", dsb,
+                file=sys.stderr,
+            )
+            for item in mpu:
+                print("MPU", SHAPE, KIND, api, "round", rnd, item, file=sys.stderr)
+            if SHAPE == "depth1" and KIND == "pp":
+                assert len(trace) == (479 if api == 4 else 452), len(trace)
+            if rnd == 1:
+                with open(f"{PREFIX}-{api}.raw", "w") as out:
+                    for addr, size, code in trace:
+                        i = next(cs.disasm(code, addr))
+                        print(
+                            f"{addr:08x}\t{code.hex()}\t{i.mnemonic} {i.op_str}".rstrip(),
+                            file=out,
+                        )
+                with open(f"{PREFIX}-{api}.stores", "w") as out:
+                    for seq, addr, size, value in stores:
+                        print(f"{seq}\t{addr:08x}\t{size}\t{value:0{size * 2}x}", file=out)
+    for what, addr, n in mem_writes:
+        print("DIRECT_WRITE", what, hex(addr), n, file=sys.stderr)
+    print("DONE", SHAPE, KIND, file=sys.stderr)

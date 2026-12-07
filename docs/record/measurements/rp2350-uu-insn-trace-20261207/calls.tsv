@@ -1,0 +1,8 @@
+function	pp4	pp33	up4	up33	uu4	uu33	d1pp4	d1pp33
+ensure_object_window	0	0	2	2	4	4	0	0
+snapshot_object_window	0	0	0	0	0	0	0	0
+region_program	0	0	0	0	0	0	0	0
+return_region	0	0	1	1	2	2	0	0
+prepare_resume	0	0	0	0	0	0	0	0
+shrink_stack_limit	0	0	0	0	0	0	0	0
+mpu_sync	0	0	0	0	0	0	0	0

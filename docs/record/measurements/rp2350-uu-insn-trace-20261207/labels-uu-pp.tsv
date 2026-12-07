@@ -1,0 +1,17 @@
+label	delta4	delta33	delta4_in_window	delta33_in_window	delta4_outside	delta33_outside
+L1 ensure_object_window: fast-path/version test	66	66	37	37	29	29
+L2 snapshot_object_window: seqlock copy	46	46	23	23	23	23
+L3 region_program: MPU writes and shadow update	44	44	37	37	7	7
+L4 canonical_region + region_matches (shadow compare)	38	38	67	67	-29	-29
+L9 resume: grant/stack window + in-place ceiling check	36	36	46	46	-10	-10
+L10 return_region: seqlock read of 3 fields	36	36	36	36	0	0
+L12 row_load: atomic load	31	31	37	37	-6	-6
+L11 return_region_is_closed	-15	-15	0	0	-15	-15
+L6 switch_caller_protection call	12	12	9	9	3	3
+L13 identity_object	10	10	10	10	0	0
+L7 shrink_stack_limit	9	8	9	8	0	0
+L5 mpu_sync: dsb when dirty	8	8	7	7	1	1
+L8 set_region_window	3	3	4	4	-1	-1
+L7 record_return_sp	2	2	2	2	0	0
+other	-2	0	163	171	-165	-171
+L14 return/pop path: caller privilege and close test	1	1	31	31	-30	-30

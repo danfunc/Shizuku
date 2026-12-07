@@ -1,0 +1,22 @@
+K1 redundant RBAR stores (region RBAR equal to the value last written in this window)
+  uu4: store insn 792 RBAR[region 2]=0x20056003 equal to last written; span 790..793 = 4 insns, of which at armv8m.hpp:931 = 2
+  uu33: store insn 764 RBAR[region 2]=0x20056003 equal to last written; span 762..765 = 4 insns, of which at armv8m.hpp:931 = 2
+K2 canonical_region evaluations in region_program (armv8m.hpp:714-715)
+  pp4: first evaluation (via region_matches) = 0, second (via region_program@936) = 0
+  pp33: first evaluation (via region_matches) = 0, second (via region_program@936) = 0
+  up4: first evaluation (via region_matches) = 2, second (via region_program@936) = 1
+  up33: first evaluation (via region_matches) = 2, second (via region_program@936) = 1
+  uu4: first evaluation (via region_matches) = 10, second (via region_program@936) = 4
+  uu33: first evaluation (via region_matches) = 10, second (via region_program@936) = 4
+K3 identity_object executions by call site
+  pp4: shizuku/native_call.hpp:515 x4
+  pp33: shizuku/native_call.hpp:577 x4; shizuku/templates/thread.hpp:268 x1
+  up4: shizuku/armv8m_resume.hpp:34 x5; shizuku/native_call.hpp:515 x4
+  up33: shizuku/armv8m_resume.hpp:34 x5; shizuku/native_call.hpp:577 x4; shizuku/templates/thread.hpp:268 x1
+  uu4: shizuku/armv8m_resume.hpp:34 x10; shizuku/native_call.hpp:515 x4
+  uu33: shizuku/armv8m_resume.hpp:34 x10; shizuku/native_call.hpp:577 x4; shizuku/templates/thread.hpp:268 x1
+K4 ensure_object_window executions by call site
+  up4: arch/armv8m/armv8m.hpp:971 x2
+  up33: arch/armv8m/armv8m.hpp:971 x2
+  uu4: arch/armv8m/armv8m.hpp:971 x4
+  uu33: arch/armv8m/armv8m.hpp:971 x4

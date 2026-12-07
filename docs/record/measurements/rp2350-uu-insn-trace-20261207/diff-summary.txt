@@ -1,0 +1,7 @@
+api4 : uu=838 pp=513 delta=325
+       inside MPU window: uu=518 pp=0 delta=518
+       outside MPU window delta=-193
+api33: uu=810 pp=484 delta=326
+       inside MPU window: uu=525 pp=0 delta=525
+       outside MPU window delta=-199
+MPU window = [first, last] instruction index of an MPU-register store: uu4=(276, 793) uu33=(241, 765) up4=(264, 587) up33=(235, 557)

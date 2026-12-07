@@ -1,0 +1,9 @@
+trace	index	mnemonic	outer_function	innermost_location
+up4	269	dsb	shizuku::armv8m_svc_detail::call_method(unsigned long, unsigned int, shizuku::basic_core_num<shizuku::archs::armv8m<8u, 4u>::sio_cpuid_reader>)	arch/armv8m/armv8m.hpp:946
+up4	620	dsb	shizuku::armv8m_svc_detail::exit_method(unsigned long, unsigned int, shizuku::basic_core_num<shizuku::archs::armv8m<8u, 4u>::sio_cpuid_reader>)	arch/armv8m/armv8m.hpp:946
+up33	240	dsb	shizuku::armv8m_svc_detail::call_descriptor(unsigned long, unsigned int, shizuku::basic_core_num<shizuku::archs::armv8m<8u, 4u>::sio_cpuid_reader>)	arch/armv8m/armv8m.hpp:946
+up33	590	dsb	shizuku::armv8m_svc_detail::exit_method(unsigned long, unsigned int, shizuku::basic_core_num<shizuku::archs::armv8m<8u, 4u>::sio_cpuid_reader>)	arch/armv8m/armv8m.hpp:946
+uu4	423	dsb	shizuku::armv8m_svc_detail::call_method(unsigned long, unsigned int, shizuku::basic_core_num<shizuku::archs::armv8m<8u, 4u>::sio_cpuid_reader>)	arch/armv8m/armv8m.hpp:946
+uu4	826	dsb	shizuku::armv8m_svc_detail::exit_method(unsigned long, unsigned int, shizuku::basic_core_num<shizuku::archs::armv8m<8u, 4u>::sio_cpuid_reader>)	arch/armv8m/armv8m.hpp:946
+uu33	396	dsb	shizuku::armv8m_svc_detail::call_descriptor(unsigned long, unsigned int, shizuku::basic_core_num<shizuku::archs::armv8m<8u, 4u>::sio_cpuid_reader>)	arch/armv8m/armv8m.hpp:946
+uu33	798	dsb	shizuku::armv8m_svc_detail::exit_method(unsigned long, unsigned int, shizuku::basic_core_num<shizuku::archs::armv8m<8u, 4u>::sio_cpuid_reader>)	arch/armv8m/armv8m.hpp:946
