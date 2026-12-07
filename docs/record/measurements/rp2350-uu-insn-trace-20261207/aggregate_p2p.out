@@ -1,0 +1,3 @@
+api4: insns=479 stores_total=97 stores_ppb=0 mpu_stores(0xE000ED90..AF)=0 dsb/dmb/isb=0 svc=2
+api33: insns=452 stores_total=90 stores_ppb=0 mpu_stores(0xE000ED90..AF)=0 dsb/dmb/isb=0 svc=2
+OK: bytes match ELF for all rows; totals api4=479 api33=452

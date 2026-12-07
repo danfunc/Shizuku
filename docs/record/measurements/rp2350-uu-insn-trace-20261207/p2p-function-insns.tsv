@@ -1,0 +1,9 @@
+function	source	api4	api33
+shizuku::armv8m_svc_detail::exit_method(unsigned long, unsigned int, shizuku::basic_core_num<shizuku::archs::armv8m<8u, 4u>::sio_cpuid_reader>)	internal_headers/shizuku/armv8m_svc.hpp	162	164
+shizuku::armv8m_svc_detail::call_method(unsigned long, unsigned int, shizuku::basic_core_num<shizuku::archs::armv8m<8u, 4u>::sio_cpuid_reader>)	internal_headers/shizuku/armv8m_svc.hpp	266	0
+shizuku::armv8m_svc_detail::call_descriptor(unsigned long, unsigned int, shizuku::basic_core_num<shizuku::archs::armv8m<8u, 4u>::sio_cpuid_reader>)	internal_headers/shizuku/armv8m_svc.hpp	0	237
+shizuku_armv8m_svc_handler	internal_headers/shizuku/armv8m_svc.hpp	26	26
+shizuku_armv8m_return_stub	arch/armv8m/armv8m_ctx.S	17	17
+shizuku_armv8m_call_entry	arch/armv8m/armv8m_ctx.S	5	5
+u_cost_child_worker	source/selftest/rp2350_u_cost.cpp	2	2
+u_cost_parent_worker	source/selftest/rp2350_u_cost.cpp	1	1

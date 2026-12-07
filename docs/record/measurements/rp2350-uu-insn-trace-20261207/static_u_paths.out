@@ -1,0 +1,5 @@
+shizuku::armv8m_svc_detail::call_method(unsigned long, unsig 0x20028ea8..0x20029410 static= 483 P4= 266 P33=   0 not_in_P= 217
+shizuku::armv8m_svc_detail::call_descriptor(unsigned long, u 0x20029410..0x20029964 static= 489 P4=   0 P33= 237 not_in_P= 252
+shizuku::armv8m_svc_detail::exit_method(unsigned long, unsig 0x20029964..0x2002a570 static=1097 P4= 162 P33= 164 not_in_P= 928
+shizuku::archs::armv8m<8u, 4u>::ensure_object_window(unsigne 0x20000ea4..0x20001080 static= 169 P4=   0 P33=   0 not_in_P= 169
+void shizuku::armv8m_refresh_resume_grant<shizuku::templates 0x20000d04..0x20000d6c static=  37 P4=   0 P33=   0 not_in_P=  37
