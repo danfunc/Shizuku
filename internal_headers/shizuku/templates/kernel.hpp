@@ -216,21 +216,18 @@ public:
   // kobj は primitive ABI を使うため除外する。kobj から native IPC を発行する口は現時点ではない。
   // false のときは svc_dispatch へ回す (primitive・objectland の raw 配送)。
   // (定義はここ: RV32 の例外入口が 1 API = 1 関数の中へ展開する。)
-  bool svc_native_route() const { return svc_native_route_of(current_thread()); }
-  // 同じ判定を、呼び出し側がすでに引いた現在スレッドに対して行う (current_thread() を引き直さない)。
-  bool svc_native_route_of(const THREAD &thread) const {
-    if (thread.call_stack.depth != 0) {
-      const auto &top = thread.ledger_top();
-      if (top.kind == (uint8_t)object_kind::KERNEL_OBJECT &&
-          top.object == m_object_svc_handler_object)
-        return false;
-      return top.handler_entry == 0 || top.handler_object == m_object_svc_handler_object;
-    }
-    if (thread.base_kind == (uint32_t)object_kind::KERNEL_OBJECT &&
-        thread.base_object == m_object_svc_handler_object)
+  bool is_native_activation(uint32_t kind, uint32_t object,
+                            uint32_t handler_object,
+                            uintptr_t handler_entry) const {
+    if (kind == (uint32_t)object_kind::KERNEL_OBJECT &&
+        object == m_object_svc_handler_object)
       return false;
-    return thread.base_handler_entry == 0 ||
-           thread.base_handler_object == m_object_svc_handler_object;
+    return handler_entry == 0 || handler_object == m_object_svc_handler_object;
+  }
+  bool svc_native_route() const { return svc_native_route_of(current_thread()); }
+  // Read the cached static route of the running activation (set at creation/transition).
+  bool svc_native_route_of(const THREAD &thread) const {
+    return thread.native_route;
   }
   // オブジェクトランドの svc ハンドラ (root KernelObject) が名乗る ID。
   uint32_t svc_handler_object() const { return m_object_svc_handler_object; }
@@ -398,8 +395,14 @@ public:
   }
   void set_thread_object(uint32_t thread, uint32_t obj,
                          object_kind kind = object_kind::PLAIN) {
-    m_threads[thread].thread.base_object = obj;
-    m_threads[thread].thread.base_kind = (uint32_t)kind;
+    THREAD &t = m_threads[thread].thread;
+    t.base_object = obj;
+    t.base_kind = (uint32_t)kind;
+    if (t.call_stack.depth == 0) {
+      t.native_route = is_native_activation((uint32_t)kind, obj,
+                                            t.base_handler_object,
+                                            t.base_handler_entry);
+    }
   }
   // その枠が今何代目か。★スレッド番号を控える側は、これも一緒に控えて
   //   使う直前に突き合わせること (番号だけでは使い回しに気づけない)。

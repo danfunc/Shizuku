@@ -167,7 +167,7 @@ template <typename CONTEXT> struct thread {
     uint16_t depth;
     uint8_t kind;
     uint8_t via;
-    uint16_t reserved;
+    uint16_t prev_native_route;
   };
   static_assert(sizeof(uintptr_t) != 4 || sizeof(stack_call_record) == 32,
                 "stack call record must fill the 32-byte slot");
@@ -334,6 +334,7 @@ template <typename CONTEXT> struct thread {
   //   相手が既に別人、という形で効く)。番号 + 世代なら食い違いが検出できる。
   uint32_t generation = 0;
   bool is_debug_protected = false; // GDB stub/agent bypass
+  bool native_route = false; // static route of current activation: true = native ABI, false = objectland/kobj
   // ★sleep の起床時刻やスケジューリングの優先度はここに無い。それは方針なので
   //   カーネルオブジェクトが自分の表で持つ (D1)。
 

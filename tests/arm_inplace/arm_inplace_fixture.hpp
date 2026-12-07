@@ -611,6 +611,7 @@ void run_inplace_stack_push_pop(const char *tag) {
 
   typename mock_kernel<Adapter>::THREAD thread;
   thread.base_object = 1;
+  thread.native_route = true;
 
   frame.pc = 0x10004000u;
 
@@ -621,6 +622,8 @@ void run_inplace_stack_push_pop(const char *tag) {
   auto &rec = thread.ledger_top_mut();
   assert(&rec == &slot.record);
   assert(rec.ret_pc == 0x10004000u);
+  assert(rec.prev_native_route == 1);
+  thread.native_route = false;
   assert(Adapter::record_return_sp(reinterpret_cast<uintptr_t>(&rec)) ==
          reinterpret_cast<uintptr_t>(&frame) + sizeof(typename mock_kernel<Adapter>::FRAME));
   assert(thread.call_stack.base_privileged == 0);
@@ -646,6 +649,7 @@ void run_inplace_stack_push_pop(const char *tag) {
   assert(restored_frame != nullptr);
   assert(restored_frame->pc == 0x10004000u);
   assert((ctx.control & 1u) == 1); // Unprivileged restored
+  assert(thread.native_route); // Static route restored from record
 
   printf("  [%s] PASS: stack_push_pop\n", tag);
 }

@@ -173,6 +173,19 @@ template <> void KERNEL::set_object_handler(uintptr_t entry_pc,
                                             uint32_t object_id) {
   m_object_svc_handler = entry_pc;
   m_object_svc_handler_object = object_id;
+  if (m_threads != nullptr) {
+    for (uint32_t i = 0; i < m_thread_count; ++i) {
+      THREAD &t = m_threads[i].thread;
+      if (t.call_stack.depth == 0) {
+        t.native_route = is_native_activation(
+            t.base_kind, t.base_object, t.base_handler_object, t.base_handler_entry);
+      } else {
+        const auto &top = t.ledger_top();
+        t.native_route = is_native_activation(
+            top.kind, top.object, top.handler_object, top.handler_entry);
+      }
+    }
+  }
 }
 
 template <> SHIZUKU_SVC_RAM uintptr_t KERNEL::current_object(uint32_t thread_id) const {
@@ -371,6 +384,11 @@ SHIZUKU_HOT SHIZUKU_SVC_RAM bool KERNEL::call_frame_pop(KERNEL::THREAD &thread, 
   const bool caller_is_dispatch = caller_via == LEDGER_DISPATCH;
   thread.call_stack.top = previous;
   thread.call_stack.depth--;
+  if (restore) {
+    thread.native_route = is_native_activation(
+        thread.current_kind(), thread.current_object(),
+        thread.current_handler_object(), thread.current_handler_entry());
+  }
 
   // 戻り窓は保存値を使わず、直前 activation と caller object の現在行から解決する。
   const uint32_t caller_obj = thread.call_stack.call_count == 0
@@ -444,6 +462,8 @@ SHIZUKU_HOT SHIZUKU_SVC_RAM kernel_error KERNEL::enter_call(KERNEL::THREAD &thre
     // 明示特殊化の本体は template ではなく、捨てた枝も型検査される (RP2040 の台帳項目には generation が無い)。
     // 記録の書出しは dependent な native:: の template に包む。
     native::write_call_record(thread, entry, request, via, unwind_floor);
+    thread.native_route = (request.parent_handler_entry == 0 ||
+                           request.parent_handler_object == m_object_svc_handler_object);
     return kernel_error::OK;
   }
   entry.object = request.callee_object;
@@ -461,6 +481,8 @@ SHIZUKU_HOT SHIZUKU_SVC_RAM kernel_error KERNEL::enter_call(KERNEL::THREAD &thre
   thread.call_stack.current_call_object = request.callee_object;
   thread.call_stack.current_call_generation = request.callee_generation;
   thread.call_stack.call_count++;
+  thread.native_route = (request.parent_handler_entry == 0 ||
+                         request.parent_handler_object == m_object_svc_handler_object);
   return kernel_error::OK;
 }
 
@@ -859,6 +881,7 @@ template <> SHIZUKU_HOT SHIZUKU_SVC_RAM void KERNEL::svc_forward(KERNEL::CONTEXT
   entry.handler_object = m_object_svc_handler_object;
   entry.handler_entry = m_object_svc_handler;
   entry.unwind_floor = (uint16_t)unwind_floor;
+  thread.native_route = !to_root;
 
   uintptr_t args[5];
   for (unsigned index = 0; index < 4; ++index)

@@ -1,0 +1,31 @@
+#ifndef SHIZUKU_CONFIG_HPP
+#define SHIZUKU_CONFIG_HPP
+
+#include "arch/riscv/rv32.hpp"
+#include "chips/esp32_c6/chip.hpp"
+#include "boards/esp32_c6/esp32_c6.hpp"
+#include "shizuku/concepts/arch.hpp"
+#include "shizuku/concepts/board.hpp"
+#include "shizuku/memory_managers/freestanding.hpp"
+#include "shizuku/templates/cpu_manager.hpp"
+#include "shizuku/templates/kernel.hpp"
+#include "shizuku/templates/kernel_object.hpp"
+
+namespace shizuku {
+using ARCH = shizuku::archs::rv32<16, 4, shizuku::chips::esp32_c6::plic_vector_mode>;
+using CHIP = shizuku::chips::esp32_c6::chip;
+namespace stream {
+template <typename REC>
+using handle = basic_handle<REC, ::shizuku::ARCH>;
+}
+using BOARD = shizuku::boards::esp32_c6;
+using CPU_MANAGER = shizuku::templates::cpu_manager<ARCH, CHIP, BOARD, 1>;
+using MEMORY_MANAGER = shizuku::memory_managers::freestanding;
+using KERNEL = shizuku::templates::kernel<CPU_MANAGER, MEMORY_MANAGER>;
+using KERNEL_OBJECT = shizuku::templates::kernel_object<KERNEL, 72, 16, 32, 32>;
+inline constexpr bool xip_cost_probe_enabled = false;
+inline constexpr bool route_cost_probe_enabled = false;
+inline constexpr unsigned layout_pad_bytes = 0;
+}  // namespace shizuku
+
+#endif  // SHIZUKU_CONFIG_HPP

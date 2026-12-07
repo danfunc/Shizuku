@@ -112,6 +112,7 @@ template <> void KERNEL::set_thread_ledger(
   thread.base_kind = kind;
   thread.base_handler_object = handler_object;
   thread.base_handler_entry = handler_entry;
+  thread.native_route = is_native_activation(kind, object, handler_object, handler_entry);
 }
 
 // ---- スレッドの生成 (スレッドモードから呼ぶ C++ API。syscall ではない) ------
@@ -238,6 +239,7 @@ template <> void KERNEL::release(uint32_t thread) {
   m_threads[thread].thread.ledger = nullptr;
   m_threads[thread].thread.ledger_capacity = 0;
   m_threads[thread].thread.call_stack = {};
+  m_threads[thread].thread.native_route = false;
   ARCH::store_release32(&m_threads[thread].thread.state,
                         (uint32_t)THREAD::state_t::UNINITIALIZED);
 }

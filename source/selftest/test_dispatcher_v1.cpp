@@ -163,6 +163,9 @@ struct dispatcher_test_access {
     object.flags = flags;
     object.parent_handler_object = parent_handler_object;
     object.parent_handler_entry = parent_handler_entry;
+    object.native_route =
+        (parent_handler_entry == 0 ||
+         parent_handler_object == kernel_instance.svc_handler_object());
     object.methods[method] = entry;
   }
   static void set_creator(uint32_t id, uint32_t creator) {
@@ -177,6 +180,8 @@ struct dispatcher_test_access {
   static void set_parent_handler(uint32_t id, uint32_t parent, uintptr_t entry) {
     kernel_object_instance.m_objects[id].parent_handler_object = parent;
     kernel_object_instance.m_objects[id].parent_handler_entry = entry;
+    kernel_object_instance.m_objects[id].native_route =
+        (entry == 0 || parent == kernel_instance.svc_handler_object());
   }
   static void undeclare(uint32_t id, uintptr_t method) {
     kernel_object_instance.m_objects[id].methods[method] = nullptr;
@@ -339,12 +344,15 @@ static void fake_call_entry(KERNEL::THREAD &t, uint32_t index, uint32_t object, 
   r.via = via;
   r.unwind_floor = floor;
   r.depth = (uint16_t)(index + 1);
+  r.prev_native_route = t.native_route ? 1u : 0u;
   r.prev = index == 0 ? 0 : t.call_stack.top;
   r.prev_call = index == 0 ? 0 : t.call_stack.call_top_rec;
   t.call_stack.top = reinterpret_cast<uintptr_t>(&r);
   t.call_stack.depth = index + 1;
   t.call_stack.call_count++;
   t.call_stack.call_top_rec = reinterpret_cast<uintptr_t>(&r);
+  t.native_route = (handler_entry == 0 ||
+                    handler_object == kernel_instance.svc_handler_object());
 }
 //   index 段から戻るときの caller の再開点を据える (ctx->sp は caller の ecall 時点の trap フレーム)。
 static void fake_return_record(KERNEL::CONTEXT &c, KERNEL::THREAD &t, uint32_t index, uintptr_t pc,
