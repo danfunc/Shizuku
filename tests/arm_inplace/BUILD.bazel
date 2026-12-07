@@ -140,3 +140,14 @@ cc_test(
         "//arch/armv8m:headers",
     ],
 )
+
+cc_test(
+    name = "svc_inline_cnt_test",
+    srcs = [
+        "svc_inline_cnt_test.cpp",
+    ],
+    copts = ["-std=c++20"],
+    deps = [
+        "//:internal_headers",
+    ],
+)

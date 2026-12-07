@@ -3,6 +3,7 @@
 #include "shizuku/armv8m_resume.hpp"
 #include "shizuku/service_profile.hpp"
 #include "shizuku/svc_direct.hpp"
+#include "shizuku/svc_inline_cnt.hpp"
 #include "shizuku/cost_probe.hpp"
 extern "C" void shizuku_svc_breakdown_probe(uint32_t, uint32_t, uint32_t);
 
@@ -51,6 +52,7 @@ template <class Thread>
 }
 
 // Windows, privilege and PSP are re-applied only when the body changed the frame.
+template <svc_direct_kind Kind = svc_direct_kind::GET_CURRENT>
 [[gnu::always_inline]] inline void return_resumed(KERNEL::CONTEXT *context, KERNEL::THREAD &thread,
                                                   ARCH::core_num core, uint32_t exc_return, uint32_t api) {
   probe(3, exc_return, api);
@@ -65,6 +67,14 @@ template <class Thread>
   // CONTROL.nPRIV only matters to Thread mode (the handler stays privileged).
   asm volatile("msr psp, %0\nmsr psplim, %1\nmsr control, %2"
       :: "r"(context->sp), "r"(context->psplim), "r"(next_control) : "memory");
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+  if constexpr (Kind == svc_direct_kind::CALL_METHOD ||
+                Kind == svc_direct_kind::CALL_DESCRIPTOR) {
+    shizuku::svc_inline_cnt::record_call_exit();
+  } else if constexpr (Kind == svc_direct_kind::EXIT_METHOD) {
+    shizuku::svc_inline_cnt::record_exit_exit();
+  }
+#endif
   probe(6, exc_return, api);
 }
 
@@ -129,6 +139,14 @@ template <class Thread>
 // service gate) take the general path; the bodies change nothing before declining.
 template <svc_direct_kind Kind>
 [[gnu::always_inline]] inline void direct(uint32_t exc_return, uintptr_t psp, ARCH::core_num core) {
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+  if constexpr (Kind == svc_direct_kind::CALL_METHOD ||
+                Kind == svc_direct_kind::CALL_DESCRIPTOR) {
+    shizuku::svc_inline_cnt::record_call_enter();
+  } else if constexpr (Kind == svc_direct_kind::EXIT_METHOD) {
+    shizuku::svc_inline_cnt::record_exit_enter();
+  }
+#endif
   constexpr bool is_call = Kind == svc_direct_kind::CALL_METHOD ||
                            Kind == svc_direct_kind::CALL_DESCRIPTOR;
   constexpr bool scrubs = Kind == svc_direct_kind::EXIT_METHOD ||
@@ -218,7 +236,7 @@ template <svc_direct_kind Kind>
             probe_return(exc_return, api);
             return;
           }
-          return_resumed(context, thread, core, exc_return, api);
+          return_resumed<Kind>(context, thread, core, exc_return, api);
           return;
         } else {
           if ((uintptr_t)context->sp == psp && frame->pc == pc &&
@@ -226,7 +244,7 @@ template <svc_direct_kind Kind>
             probe_return(exc_return, api);
             return;
           }
-          return_resumed(context, thread, core, exc_return, api);
+          return_resumed<Kind>(context, thread, core, exc_return, api);
           return;
         }
       }
@@ -284,6 +302,9 @@ static_assert(shizuku::svc_direct_of((uintptr_t)shizuku::object_api::SET_BUDGET)
 // incoming return address. __builtin_return_address reads that original address
 // even when the prologue has saved LR; no naked asm-to-C call boundary is used.
 extern "C" SHIZUKU_SVC_RAM void shizuku_armv8m_svc_handler() {
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+  shizuku::svc_inline_cnt::record_svc_entry();
+#endif
   using namespace shizuku;
   using namespace shizuku::armv8m_svc_detail;
   const ARCH::core_num core;

@@ -36,6 +36,9 @@ void call_cost();
 void rp2350_u_cost();
 // RP2350 (ARMv8-M): S0 SVC 往復の内訳実測 (CTX_SAVE, dispatch, restore, residual)
 void rp2350_svc_breakdown();
+// RP2350 (ARMv8-M): P→P IPC inline CYCCNT カウンタ計測 (API 4 / API 33)
+void rp2350_svc_inline_cnt();
+void rp2350_svc_inline_cnt_replay();
 // レジスタ漏洩防止試験 (Register Leakage Prevention Test)
 void register_leak_test();
 

@@ -78,7 +78,14 @@ public:
   static constexpr bool HAS_CYCLE_COUNTER = true;
   static constexpr bool IS_ARMV8M = true;
   static constexpr bool CALL_IN_PLACE = true;
+#ifndef SHIZUKU_RP2350_SVC_BREAKDOWN
+#define SHIZUKU_RP2350_SVC_BREAKDOWN 0
+#endif
+#ifndef SHIZUKU_RP2350_SVC_INLINE_CNT
+#define SHIZUKU_RP2350_SVC_INLINE_CNT 0
+#endif
   static constexpr bool SVC_BREAKDOWN_ENABLED = SHIZUKU_RP2350_SVC_BREAKDOWN != 0;
+  static constexpr bool SVC_INLINE_CNT_ENABLED = SHIZUKU_RP2350_SVC_INLINE_CNT != 0;
 
   // SIO CPUID レジスタ (0xD0000000) からコア番号を取得するリーダーポリシー
   struct sio_cpuid_reader {
@@ -659,6 +666,13 @@ public:
     if (object_id < kMaxObjectWindows)
       s_entry_slots[object_id].call_entry = &shizuku_armv8m_call_entry;
   }
+#if SHIZUKU_RP2350_SVC_INLINE_CNT
+  static bool register_inline_cnt_stub(uint32_t object_id, void (*call_entry)()) {
+    if (object_id >= kMaxObjectWindows || call_entry == nullptr) return false;
+    s_entry_slots[object_id & (kStubSlots - 1u)].call_entry = call_entry;
+    return true;
+  }
+#endif
   // MPU は core ごとに持つので、「今 region 3/4 に張ってある窓の持ち主」も core ごとに覚える。
   static inline uint32_t s_programmed_object[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
   static inline uint32_t s_programmed_object_seq[2] = {};

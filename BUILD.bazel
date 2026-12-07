@@ -333,6 +333,7 @@ cc_library(
         "source/selftest/unprivileged.cpp",
         "source/selftest/rp2350_u_cost.cpp",
         "source/selftest/rp2350_svc_breakdown.cpp",
+        "source/selftest/rp2350_svc_inline_cnt.cpp",
         "source/selftest/register_leak_test.cpp",
     ] + select({
         # mailbox_switch は DWT CYCCNT (cycle_counter_read) を使う。RP2040 (armv6m) には無いので入れない。

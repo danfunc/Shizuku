@@ -202,6 +202,9 @@ void shizuku::app_entry() {
   shizuku::selftest::mailbox_switch();
 #endif
   shizuku::selftest::rp2350_svc_breakdown();
+#if SHIZUKU_RP2350_SVC_INLINE_CNT
+  shizuku::selftest::rp2350_svc_inline_cnt();
+#endif
   shizuku::selftest::register_leak_test();
 
 
