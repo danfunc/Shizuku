@@ -10,6 +10,7 @@
 #include "shizuku/freestanding_mem.hpp"
 #include "shizuku/armv8m_abi.hpp"
 #include "shizuku/core_num.hpp"
+#include "shizuku/svc_inline_cnt.hpp"
 
 // ARMv8-M mainline (Cortex-M33 / RP2350) の arch バックエンド。
 // 文脈退避・復帰・戻り口・スレッドモード移行の実体は armv8m_ctx.S。
@@ -933,6 +934,9 @@ private:
     } else {
       ppb::mpu->rlar = 0;
     }
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+    svc_inline_cnt::count_mpu_writes(core, rlar != 0 ? 3u : 2u);
+#endif
     const auto want = canonical_region(rbar, rlar);
     shadow.rbar = want.rbar;
     shadow.rlar = want.rlar;
@@ -944,6 +948,9 @@ private:
     if (!s_mpu_dirty[core]) return;
     s_mpu_dirty[core] = false;
     asm volatile("dsb" ::: "memory");
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+    svc_inline_cnt::count_dsb(core);
+#endif
   }
 
   [[gnu::always_inline]] static inline bool apply_grant_window(uintptr_t base, uintptr_t end,
