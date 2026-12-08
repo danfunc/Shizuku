@@ -5,3 +5,16 @@ exports_files(["gen_object_ids.py"])
 exports_files(["object_ids.hpp.in"])
 
 exports_files(["make_rp_linker.py"])
+
+exports_files(["compare_rp2350_ipc.py"])
+
+py_library(
+    name = "compare_rp2350_ipc_lib",
+    srcs = ["compare_rp2350_ipc.py"],
+)
+
+py_test(
+    name = "compare_rp2350_ipc_test",
+    srcs = ["compare_rp2350_ipc_test.py"],
+    deps = [":compare_rp2350_ipc_lib"],
+)

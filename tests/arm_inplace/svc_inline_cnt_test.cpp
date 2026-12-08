@@ -1,14 +1,28 @@
 #include "shizuku/svc_inline_cnt.hpp"
+#include "shizuku/svc_direct.hpp"
 #include <cassert>
 #include <cstdint>
 
 using namespace shizuku::svc_inline_cnt;
 
+#ifndef SHIZUKU_RP2350_SVC_INLINE_LOOP
+#define SHIZUKU_RP2350_SVC_INLINE_LOOP 0
+#endif
+
 int main() {
   static_assert(SHIZUKU_RP2350_SVC_INLINE_CNT == 0,
                 "default build must disable inline counter");
+  static_assert(SHIZUKU_RP2350_SVC_INLINE_LOOP == 0,
+                "default build must disable inline loop");
   static_assert(kTotalStaticStorageBytes <= 4096u,
                 "static storage must stay within 4 KiB");
+  static_assert(shizuku::svc_direct_of((uintptr_t)shizuku::object_api::EXIT_METHOD) ==
+                    shizuku::svc_direct_kind::EXIT_METHOD &&
+                shizuku::svc_direct_of((uintptr_t)shizuku::object_api::CALL_METHOD) ==
+                    shizuku::svc_direct_kind::CALL_METHOD &&
+                shizuku::svc_direct_of((uintptr_t)shizuku::object_api::CALL_METHOD_DESCRIPTOR) ==
+                    shizuku::svc_direct_kind::CALL_DESCRIPTOR,
+                "API 2/4/33 must use direct SVC dispatch");
 
   // 1. Monotonic interval extraction including 32-bit CYCCNT wraparound.
   {
@@ -305,6 +319,19 @@ int main() {
     const auto zero_cnt = summarize_mpu_bench_inplace(dummy, 0u, 4u, 4u);
     assert(zero_cnt.min == 0u && zero_cnt.median == 0u &&
            zero_cnt.net_min == 0u && zero_cnt.net_median == 0u);
+  }
+
+  // 9. Loop-only mode (svc_inline_loop) uses compute_loop_net with 0 MPU writes/DSB.
+  {
+    const auto loop_only = compute_loop_net(946000u, 10240u, 1024u);
+    assert(loop_only.valid);
+    assert(loop_only.net_cycles == 935760u);
+    assert(loop_only.per_call_whole == 913u);
+    assert(loop_only.per_call_rem == 848u);
+    assert(loop_only.per_call_int == 913u);
+    assert(loop_only.per_call_frac == 8u);
+    assert(loop_only.net_writes == 0u && loop_only.writes_int == 0u && loop_only.writes_frac == 0u);
+    assert(loop_only.net_dsb == 0u && loop_only.dsb_int == 0u && loop_only.dsb_frac == 0u);
   }
 
   return 0;

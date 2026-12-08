@@ -7,17 +7,24 @@
 #include "shizuku/svc_inline_cnt.hpp"
 #include "shizuku/hot.hpp"
 #include "shizuku/kernel.hpp"
+#include "shizuku/kernel_object.hpp"
 #include "shizuku/method_entry.hpp"
 #include "shizuku/object_api.hpp"
 #include "shizuku/object_ids.hpp"
 #include "shizuku/selftest.hpp"
+#include "shizuku/svc_direct.hpp"
 #include "shizuku/u_cost_sram_window.hpp"
 
 #include <cstddef>
 #include <cstdint>
 
-#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+#ifndef SHIZUKU_RP2350_SVC_INLINE_LOOP
+#define SHIZUKU_RP2350_SVC_INLINE_LOOP 0
+#endif
 
+#if (SHIZUKU_RP2350_SVC_INLINE_CNT || SHIZUKU_RP2350_SVC_INLINE_LOOP) && defined(__ARM_ARCH_8M_MAIN__)
+
+#if SHIZUKU_RP2350_SVC_INLINE_CNT
 extern "C" {
 __attribute__((used)) volatile shizuku_svc_inline_cnt_record_t shizuku_rp2350_svc_inline_cnt_record = {
     .magic = shizuku::svc_inline_cnt::kMagic,
@@ -29,6 +36,7 @@ __attribute__((used)) volatile shizuku_svc_inline_cnt_record_t shizuku_rp2350_sv
 
 shizuku::svc_inline_cnt::workspace_t g_svc_inline_cnt_workspace = {};
 } // extern "C"
+#endif
 
 extern uint8_t u_cost_p_data_pool[256];
 extern uint8_t u_cost_c_data_pool[256];
@@ -45,6 +53,7 @@ constexpr uintptr_t OBJECT_INLINE_CHILD = object_id::cost_child;
 constexpr uintptr_t OBJECT_INLINE_U_PARENT = object_id::cost_u_parent;
 constexpr uintptr_t OBJECT_INLINE_U_CHILD = object_id::cost_u_child;
 constexpr uintptr_t METHOD_MAIN = 0;
+constexpr uintptr_t kApi2 = static_cast<uintptr_t>(object_api::EXIT_METHOD);
 constexpr uintptr_t kApi4 = static_cast<uintptr_t>(object_api::CALL_METHOD);
 constexpr uintptr_t kApi33 = static_cast<uintptr_t>(object_api::CALL_METHOD_DESCRIPTOR);
 constexpr uintptr_t kApiCreateDesc = static_cast<uintptr_t>(object_api::CREATE_METHOD_DESCRIPTOR);
@@ -57,7 +66,9 @@ constexpr size_t kWindowCount = kExitResumeWindow + 1u;
 enum mode_index : size_t { kPP, kUP, kUU, kModeCount };
 constexpr size_t kApisPerMode = 2;
 constexpr size_t kConditionCount = kModeCount * kApisPerMode;
+#if SHIZUKU_RP2350_SVC_INLINE_CNT
 static_assert(sizeof(record_t::conditions) / sizeof(api_record_t) == kConditionCount);
+#endif
 
 // Commands and u_cost_p_data_pool slots for inline_cnt_loop_parent_worker.
 constexpr uintptr_t kCmdCreateDescriptor = 1u;
@@ -204,6 +215,17 @@ SHIZUKU_INLINE_CNT_U_CODE uintptr_t inline_cnt_loop_parent_worker(
   return rounds;
 }
 
+#if !SHIZUKU_RP2350_SVC_INLINE_CNT
+SHIZUKU_INLINE_CNT_U_CODE __attribute__((naked)) uintptr_t inline_cnt_u_priv_probe(
+    uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
+  asm volatile(
+      ".syntax unified\n"
+      ".thumb\n"
+      "mrs r0, control\n"
+      "bx  lr\n");
+}
+#endif
+
 SHIZUKU_INLINE_CNT_U_CODE __attribute__((naked)) void inline_cnt_stub_pool_holder() {
   asm volatile(
       ".syntax unified\n.thumb\n"
@@ -219,6 +241,24 @@ SHIZUKU_INLINE_CNT_U_CODE __attribute__((naked)) void inline_cnt_stub_pool_holde
 SHIZUKU_INLINE_CNT_U_CODE __attribute__((naked)) void inline_cnt_u_code_end_pad() {
   asm volatile(".ltorg\n.balign 32\n.global inline_cnt_u_code_end\ninline_cnt_u_code_end:\n");
 }
+
+void record_check(const char *name, bool ok, unsigned long got, unsigned long want) {
+  if (ok) {
+    ++passed;
+  } else {
+    ++failed;
+    record_fail(name, got, want);
+  }
+  BOARD::diag_printf("[INLINE-CNT] %s %s (got=%lu want=%lu)\n",
+                     ok ? "PASS" : "FAIL", name, got, want);
+  if constexpr (requires { BOARD::diag_drain(); }) BOARD::diag_drain();
+}
+
+} // namespace
+
+#if SHIZUKU_RP2350_SVC_INLINE_CNT
+
+namespace {
 
 extern "C" __attribute__((naked, used)) void shizuku_svc_inline_cnt_call_entry() {
   asm volatile(
@@ -1502,18 +1542,6 @@ void emit_line(uint32_t line) {
   }
 }
 
-void record_check(const char *name, bool ok, unsigned long got, unsigned long want) {
-  if (ok) {
-    ++passed;
-  } else {
-    ++failed;
-    record_fail(name, got, want);
-  }
-  BOARD::diag_printf("[INLINE-CNT] %s %s (got=%lu want=%lu)\n",
-                     ok ? "PASS" : "FAIL", name, got, want);
-  if constexpr (requires { BOARD::diag_drain(); }) BOARD::diag_drain();
-}
-
 } // namespace
 
 void rp2350_svc_inline_cnt() {
@@ -1592,9 +1620,426 @@ void rp2350_svc_inline_cnt_replay() {
   }
 }
 
+#else // SHIZUKU_RP2350_SVC_INLINE_LOOP (hook-free loop-only measurement)
+
+namespace {
+
+struct loop_condition_record_t {
+  uint32_t call_cycles;
+  uint32_t empty_cycles;
+  uint16_t executed_calls;
+  uint8_t valid_samples;
+  uint8_t flags; // bit0: ok, bit1: privilege_ok, bit2: net_valid
+  uint8_t route_precheck_ok;
+  uint8_t callee_priv_ok;
+  uint8_t reserved[2];
+};
+
+struct loop_only_record_t {
+  uint32_t magic;
+  uint32_t version;
+  uint32_t rounds;
+  uint32_t storage_bytes;
+  loop_condition_record_t conditions[kConditionCount];
+};
+
+inline constexpr uint32_t kLoopMagic = 0x53494E4Cu; // "SINL"
+inline constexpr uint32_t kLoopVersion = 1u;
+static_assert(sizeof(loop_only_record_t) <= kMaxStorageBytes,
+              "svc_inline_loop static storage must fit within 4 KiB");
+
+__attribute__((used)) volatile loop_only_record_t g_svc_inline_loop_record = {
+    .magic = kLoopMagic,
+    .version = kLoopVersion,
+    .rounds = kRounds,
+    .storage_bytes = static_cast<uint32_t>(sizeof(loop_only_record_t)),
+    .conditions = {},
+};
+
+[[gnu::always_inline]] inline uint32_t loop_read_cyccnt() {
+  return *reinterpret_cast<volatile uint32_t *>(kDwtCyccntAddress);
+}
+
+SHIZUKU_HOT uintptr_t inline_cnt_p_priv_probe(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
+  uint32_t control = 0;
+  asm volatile("mrs %0, control" : "=r"(control));
+  return control;
+}
+
+uintptr_t inline_cnt_loop_setup(uintptr_t packed, uintptr_t, uintptr_t, uintptr_t) {
+  const uintptr_t child_id = packed >> 2;
+  const bool u_callee = (packed & 1u) != 0u;
+  const bool priv_probe = (packed & 2u) != 0u;
+  const uintptr_t entry = priv_probe
+      ? (u_callee ? reinterpret_cast<uintptr_t>(&inline_cnt_u_priv_probe)
+                  : method_entry<ARCH, &inline_cnt_p_priv_probe>())
+      : (u_callee ? reinterpret_cast<uintptr_t>(&inline_cnt_u_child_worker)
+                  : method_entry<ARCH, &inline_cnt_leaf>());
+  const uintptr_t flags = OBJECT_REPLACE | (u_callee ? OBJECT_UNPRIVILEGED : 0u);
+  return ARCH::syscall(static_cast<uintptr_t>(object_api::CREATE_OBJECT),
+                       child_id, entry, flags).error;
+}
+
+bool verify_direct_route_preconditions(uintptr_t parent_id, uintptr_t child_id,
+                                       uint32_t desc_index, bool u_caller, bool u_callee,
+                                       const void *parent_stub, const void *child_stub) {
+  if (svc_direct_of(kApi4) != svc_direct_kind::CALL_METHOD ||
+      svc_direct_of(kApi33) != svc_direct_kind::CALL_DESCRIPTOR ||
+      svc_direct_of(kApi2) != svc_direct_kind::EXIT_METHOD) {
+    return false;
+  }
+  const uint32_t kobj_id = static_cast<uint32_t>(KERNEL_OBJECT::KERNEL_OBJECT_ID);
+  if (kernel_instance.svc_handler_object() != kobj_id ||
+      !kernel_instance.svc_native_route()) {
+    return false;
+  }
+  if (kernel_object_instance.object_parent_handler(static_cast<uint32_t>(parent_id)) != kobj_id ||
+      kernel_object_instance.object_parent_handler(static_cast<uint32_t>(child_id)) != kobj_id) {
+    return false;
+  }
+  const uintptr_t h_entry = kernel_instance.object_handler_entry();
+  if (!kernel_instance.is_native_activation(static_cast<uint32_t>(object_kind::PLAIN),
+                                            static_cast<uint32_t>(parent_id), kobj_id, h_entry) ||
+      !kernel_instance.is_native_activation(static_cast<uint32_t>(object_kind::PLAIN),
+                                            static_cast<uint32_t>(child_id), kobj_id, h_entry)) {
+    return false;
+  }
+  if (kernel_object_instance.object_protection(parent_id) !=
+          (u_caller ? shizuku::PROTECTION_UNPRIVILEGED
+                    : shizuku::PROTECTION_PRIVILEGED) ||
+      kernel_object_instance.object_protection(child_id) !=
+          (u_callee ? shizuku::PROTECTION_UNPRIVILEGED
+                    : shizuku::PROTECTION_PRIVILEGED)) {
+    return false;
+  }
+  const uintptr_t expect_parent_stub =
+      (reinterpret_cast<uintptr_t>(parent_stub) + ARCH::stub_image_call_entry_offset()) | 1u;
+  const uintptr_t expect_child_stub =
+      (reinterpret_cast<uintptr_t>(child_stub) + ARCH::stub_image_call_entry_offset()) | 1u;
+  if (ARCH::object_call_entry(static_cast<uint32_t>(parent_id)) != expect_parent_stub ||
+      ARCH::object_call_entry(static_cast<uint32_t>(child_id)) != expect_child_stub) {
+    return false;
+  }
+  const auto &desc =
+      kernel_object_instance.descriptor_entry(static_cast<uint32_t>(parent_id), desc_index);
+  return desc.callee == child_id && desc.native_route != 0 &&
+         desc.parent_handler_object == kobj_id &&
+         desc.privileged == (u_callee ? 0u : 1u);
+}
+
+void measure_loop_hookfree(uintptr_t parent_id, bool u_caller, bool route_ok,
+                           bool callee_priv_ok, uintptr_t empty_cmd, uintptr_t call_cmd,
+                           volatile uint32_t *data, volatile loop_condition_record_t &out) {
+  const auto call_parent = [&](uintptr_t cmd) {
+    return ARCH::syscall(kApi4, parent_id, METHOD_MAIN, cmd);
+  };
+  data[kSlotRounds] = kRounds;
+  // Warm up instruction/branch state and MPU shadow before taking the kLoopSamples minima.
+  (void)call_parent(empty_cmd);
+  (void)call_parent(call_cmd);
+
+  uint32_t min_empty_cyc = UINT32_MAX;
+  uint32_t min_call_cyc = UINT32_MAX;
+  uint32_t win_executed_calls = 0u;
+  uint32_t pair_valid = 0u;
+  bool all_ok = true;
+  bool all_priv_ok = callee_priv_ok;
+
+  for (uint32_t rep = 0; rep < kLoopSamples; ++rep) {
+    data[kSlotLoopVal] = 0u;
+    data[kSlotLoopErr] = UINT32_MAX;
+    data[kSlotLoopRounds] = 0u;
+    data[kSlotLoopCtrlBefore] = kControlUnset;
+    data[kSlotLoopCtrlAfter] = kControlUnset;
+    const uint32_t e0 = loop_read_cyccnt();
+    const auto e_outer = call_parent(empty_cmd);
+    const uint32_t e1 = loop_read_cyccnt();
+    const uint32_t e_val = data[kSlotLoopVal];
+    const uint32_t e_err = data[kSlotLoopErr];
+    const uint32_t e_rounds = data[kSlotLoopRounds];
+    const uint32_t e_ctrl_b = data[kSlotLoopCtrlBefore];
+    const uint32_t e_ctrl_a = data[kSlotLoopCtrlAfter];
+    const bool e_priv = e_ctrl_b != kControlUnset && e_ctrl_a != kControlUnset &&
+                        (e_ctrl_b & 1u) == u_caller &&
+                        (e_ctrl_a & 1u) == u_caller;
+    const bool e_ok = delta_valid(e0, e1) && e_outer.error == kOk && e_outer.value == kRounds &&
+                      e_val == kRounds && e_err == kOk && e_rounds == kRounds && e_priv;
+
+    data[kSlotLoopVal] = 0u;
+    data[kSlotLoopErr] = UINT32_MAX;
+    data[kSlotLoopRounds] = 0u;
+    data[kSlotLoopCtrlBefore] = kControlUnset;
+    data[kSlotLoopCtrlAfter] = kControlUnset;
+    const uint32_t c0 = loop_read_cyccnt();
+    const auto c_outer = call_parent(call_cmd);
+    const uint32_t c1 = loop_read_cyccnt();
+    const uint32_t c_val = data[kSlotLoopVal];
+    const uint32_t c_err = data[kSlotLoopErr];
+    const uint32_t c_rounds = data[kSlotLoopRounds];
+    const uint32_t c_ctrl_b = data[kSlotLoopCtrlBefore];
+    const uint32_t c_ctrl_a = data[kSlotLoopCtrlAfter];
+    const bool c_priv = c_ctrl_b != kControlUnset && c_ctrl_a != kControlUnset &&
+                        (c_ctrl_b & 1u) == u_caller &&
+                        (c_ctrl_a & 1u) == u_caller;
+    const bool c_ok = delta_valid(c0, c1) && c_outer.error == kOk && c_outer.value == kRounds &&
+                      c_val == kRounds && c_err == kOk && c_rounds == kRounds && c_priv;
+
+    if (!e_priv || !c_priv) all_priv_ok = false;
+    if (e_ok && c_ok) {
+      ++pair_valid;
+      const uint32_t e_cyc = e1 - e0;
+      const uint32_t c_cyc = c1 - c0;
+      if (e_cyc < min_empty_cyc) min_empty_cyc = e_cyc;
+      if (c_cyc < min_call_cyc) {
+        min_call_cyc = c_cyc;
+        win_executed_calls = c_val;
+      }
+    } else {
+      all_ok = false;
+      if (win_executed_calls == 0u) win_executed_calls = c_val;
+    }
+  }
+
+  const bool samples_ok = all_ok && pair_valid == kLoopSamples;
+  const loop_net_stat_t net = samples_ok
+      ? compute_loop_net(min_call_cyc, min_empty_cyc, kRounds)
+      : loop_net_stat_t{};
+
+  out.call_cycles = samples_ok ? min_call_cyc : 0u;
+  out.empty_cycles = samples_ok ? min_empty_cyc : 0u;
+  out.executed_calls = saturating_u16(win_executed_calls);
+  out.valid_samples = static_cast<uint8_t>(pair_valid);
+  uint8_t flags = 0u;
+  if (samples_ok) flags |= kLoopFlagOk;
+  if (all_priv_ok) flags |= kLoopFlagPrivilegeOk;
+  if (net.valid) flags |= kLoopFlagNetValid;
+  out.flags = flags;
+  out.route_precheck_ok = route_ok ? 1u : 0u;
+  out.callee_priv_ok = callee_priv_ok ? 1u : 0u;
+}
+
+bool run_mode_worker_loop(mode_index mode, const void *parent_stub, const void *child_stub,
+                          volatile uint32_t *data) {
+  const bool u_caller = mode != kPP;
+  const bool u_callee = mode == kUU;
+  const uintptr_t parent_id = u_caller ? OBJECT_INLINE_U_PARENT : OBJECT_INLINE_PARENT;
+  const uintptr_t child_id = u_caller ? OBJECT_INLINE_U_CHILD : OBJECT_INLINE_CHILD;
+  data[kSlotChild] = child_id;
+  data[kSlotDesc] = 0u;
+  data[kSlotRounds] = kRounds;
+
+  const auto create_parent = [&](uintptr_t entry, uintptr_t flags) {
+    return ARCH::syscall(static_cast<uintptr_t>(object_api::CREATE_OBJECT),
+                         parent_id, entry, flags | OBJECT_REPLACE);
+  };
+  const auto call_parent = [&](uintptr_t command) {
+    return ARCH::syscall(kApi4, parent_id, METHOD_MAIN, command);
+  };
+
+  // Phase 1 (outside timed loop): verify callee privilege for both API 4 and API 33.
+  if (create_parent(method_entry<ARCH, &inline_cnt_loop_setup>(), 0).error != kOk) return false;
+  const auto probe_child = call_parent((child_id << 2) | (u_callee ? 1u : 0u) | 2u);
+  if (probe_child.error != kOk || probe_child.value != kOk) return false;
+  if (create_parent(reinterpret_cast<uintptr_t>(&inline_cnt_loop_parent_worker),
+                    u_caller ? OBJECT_UNPRIVILEGED : 0u).error != kOk) return false;
+
+  const bool parent_stub_ok = ARCH::register_object_stubs(parent_id, parent_stub);
+  const bool child_stub_ok = ARCH::register_object_stubs(child_id, child_stub);
+  if (!parent_stub_ok || !child_stub_ok) {
+    ARCH::uninstall_object_stubs(parent_id);
+    ARCH::uninstall_object_stubs(child_id);
+    return false;
+  }
+
+  const auto probe_desc = call_parent(kCmdCreateDescriptor);
+  bool callee_priv_4_ok = false;
+  bool callee_priv_33_ok = false;
+  if (probe_desc.error == kOk && probe_desc.value == kOk &&
+      verify_direct_route_preconditions(parent_id, child_id, data[kSlotDesc],
+                                        u_caller, u_callee, parent_stub, child_stub)) {
+    data[kSlotSingle4Val] = kControlUnset;
+    data[kSlotSingle4Err] = UINT32_MAX;
+    const auto s4 = call_parent(kCmdSingleApi4);
+    callee_priv_4_ok = s4.error == kOk && s4.value == 1u &&
+                       data[kSlotSingle4Err] == kOk &&
+                       data[kSlotSingle4Val] != kControlUnset &&
+                       (data[kSlotSingle4Val] & 1u) == (u_callee ? 1u : 0u);
+
+    data[kSlotSingle33Val] = kControlUnset;
+    data[kSlotSingle33Err] = UINT32_MAX;
+    const auto s33 = call_parent(kCmdSingleApi33);
+    callee_priv_33_ok = s33.error == kOk && s33.value == 1u &&
+                        data[kSlotSingle33Err] == kOk &&
+                        data[kSlotSingle33Val] != kControlUnset &&
+                        (data[kSlotSingle33Val] & 1u) == (u_callee ? 1u : 0u);
+  }
+
+  // Phase 2: replace child with the clean 2-instruction timed worker and re-verify route.
+  bool setup_ok = false;
+  if (create_parent(method_entry<ARCH, &inline_cnt_loop_setup>(), 0).error == kOk) {
+    const auto child = call_parent((child_id << 2) | (u_callee ? 1u : 0u));
+    if (child.error == kOk && child.value == kOk &&
+        create_parent(reinterpret_cast<uintptr_t>(&inline_cnt_loop_parent_worker),
+                      u_caller ? OBJECT_UNPRIVILEGED : 0u).error == kOk) {
+      const auto desc = call_parent(kCmdCreateDescriptor);
+      setup_ok = desc.error == kOk && desc.value == kOk;
+      if (setup_ok) {
+        const bool route_ok = verify_direct_route_preconditions(
+            parent_id, child_id, data[kSlotDesc], u_caller, u_callee, parent_stub, child_stub);
+        const bool priv_ok[kApisPerMode] = {callee_priv_4_ok, callee_priv_33_ok};
+        for (size_t api_index = 0; api_index < kApisPerMode; ++api_index) {
+          const bool descriptor = api_index == 1;
+          const uintptr_t empty_cmd = descriptor ? kCmdEmptyApi33 : kCmdEmptyApi4;
+          const uintptr_t call_cmd = descriptor ? kCmdCallApi33 : kCmdCallApi4;
+          auto &out = g_svc_inline_loop_record.conditions[mode * kApisPerMode + api_index];
+          measure_loop_hookfree(parent_id, u_caller, route_ok, priv_ok[api_index],
+                                empty_cmd, call_cmd, data, out);
+        }
+      }
+    }
+  }
+
+  ARCH::uninstall_object_stubs(parent_id);
+  ARCH::uninstall_object_stubs(child_id);
+  return setup_ok;
+}
+
+void run_loop_only_modes(bool &pp_loop_ok, bool &up_ok, bool &uu_ok) {
+  const u_cost_sram::range code{
+      u_cost_sram::code_address(reinterpret_cast<uintptr_t>(&inline_cnt_u_code_begin)),
+      reinterpret_cast<uintptr_t>(inline_cnt_u_code_end)};
+  const u_cost_sram::range pool{reinterpret_cast<uintptr_t>(inline_cnt_stub_pool_begin),
+                               reinterpret_cast<uintptr_t>(inline_cnt_stub_pool_end)};
+  const size_t image_bytes = ARCH::stub_image_bytes();
+  const size_t granule = u_cost_sram::granule;
+  const size_t stride = (image_bytes + granule - 1u) & ~(granule - 1u);
+  if (!u_cost_sram::covers(code, pool) || !u_cost_sram::aligned(pool) ||
+      image_bytes == 0u || stride > (pool.end - pool.begin) / 2u) return;
+  auto *const parent_stub = reinterpret_cast<void *>(pool.begin);
+  auto *const child_stub = reinterpret_cast<void *>(pool.begin + stride);
+
+  const uintptr_t entries[] = {
+      reinterpret_cast<uintptr_t>(&inline_cnt_loop_parent_worker),
+      reinterpret_cast<uintptr_t>(&inline_cnt_u_child_worker),
+      reinterpret_cast<uintptr_t>(&inline_cnt_u_priv_probe),
+      reinterpret_cast<uintptr_t>(&inline_cnt_loop_empty_api4),
+      reinterpret_cast<uintptr_t>(&inline_cnt_loop_call_api4),
+      reinterpret_cast<uintptr_t>(&inline_cnt_loop_empty_api33),
+      reinterpret_cast<uintptr_t>(&inline_cnt_loop_call_api33),
+      reinterpret_cast<uintptr_t>(parent_stub),
+      reinterpret_cast<uintptr_t>(child_stub),
+  };
+  const uintptr_t p_data = reinterpret_cast<uintptr_t>(u_cost_p_data_pool);
+  const uintptr_t c_data = reinterpret_cast<uintptr_t>(u_cost_c_data_pool);
+  const uintptr_t record = reinterpret_cast<uintptr_t>(&g_svc_inline_loop_record);
+  const u_cost_sram::range protected_ranges[] = {
+      {p_data, p_data + sizeof(u_cost_p_data_pool)},
+      {c_data, c_data + sizeof(u_cost_c_data_pool)},
+      {record, record + sizeof(loop_only_record_t)},
+  };
+  if (u_cost_sram::check_code_window(code, {CHIP::kSramBase, CHIP::kSramEnd},
+                                   entries, protected_ranges) != u_cost_sram::verdict::ok ||
+      !ARCH::set_object_bounds(OBJECT_INLINE_U_PARENT, p_data, p_data + sizeof(u_cost_p_data_pool), 0, 0) ||
+      !ARCH::set_object_bounds(OBJECT_INLINE_U_CHILD, c_data, c_data + sizeof(u_cost_c_data_pool), 0, 0) ||
+      !ARCH::copy_stub_image(parent_stub, image_bytes) ||
+      !ARCH::copy_stub_image(child_stub, image_bytes)) return;
+
+  auto *const data = reinterpret_cast<volatile uint32_t *>(u_cost_p_data_pool);
+  for (size_t i = 0; i < sizeof(u_cost_p_data_pool) / sizeof(uint32_t); ++i) {
+    data[i] = 0u;
+  }
+
+  pp_loop_ok = run_mode_worker_loop(kPP, parent_stub, child_stub, data);
+
+  const auto sync_mpu = [] { asm volatile("dsb\nisb" ::: "memory"); };
+  u_cost_sram::scoped_code_window<ARCH, decltype(sync_mpu)> code_scope(code, sync_mpu);
+  up_ok = run_mode_worker_loop(kUP, parent_stub, child_stub, data);
+  uu_ok = run_mode_worker_loop(kUU, parent_stub, child_stub, data);
+}
+
+void emit_loop_line(size_t condition) {
+  const size_t mode = condition / kApisPerMode;
+  const size_t api_index = condition % kApisPerMode;
+  const char *const mode_name[] = {"P->P", "U->P", "U->U"};
+  const char *const name = mode_name[mode];
+  const unsigned long api = api_index == 0 ? kApi4 : kApi33;
+  const auto &record = g_svc_inline_loop_record;
+  const auto &rec = record.conditions[condition];
+  const auto net = svc_inline_cnt::compute_loop_net(rec.call_cycles, rec.empty_cycles, record.rounds);
+  const unsigned long loop_priv =
+      ((rec.flags & kLoopFlagPrivilegeOk) != 0u && rec.callee_priv_ok != 0u) ? 1ul : 0ul;
+  const unsigned long loop_ok =
+      ((rec.flags & kLoopFlagOk) != 0u && net.valid && rec.route_precheck_ok != 0u) ? 1ul : 0ul;
+  BOARD::diag_printf(
+      "[INLINE-CNT] mode=%s api=%lu loop N=%lu total=%lu empty=%lu net=%lu "
+      "per_rt=%lu.%lu (%lu+%lu/%lu) cyc executed=%lu/%lu route_precheck=%lu "
+      "callee_priv=%lu priv=%lu ok=%lu mem=%luB (hookfree=1)\n",
+      name, api, (unsigned long)record.rounds,
+      (unsigned long)rec.call_cycles, (unsigned long)rec.empty_cycles,
+      (unsigned long)net.net_cycles,
+      (unsigned long)net.per_call_int, (unsigned long)net.per_call_frac,
+      (unsigned long)net.per_call_whole, (unsigned long)net.per_call_rem,
+      (unsigned long)record.rounds,
+      (unsigned long)rec.executed_calls, (unsigned long)record.rounds,
+      (unsigned long)rec.route_precheck_ok, (unsigned long)rec.callee_priv_ok,
+      loop_priv, loop_ok, (unsigned long)record.storage_bytes);
+}
+
+} // namespace
+
+void rp2350_svc_inline_cnt() {
+  if (BOARD::core_num() != 0) return;
+  if (!ARCH::cycle_counter_enable()) {
+    record_check("rp2350_svc_inline_loop: DWT cycle counter enabled", false, 0, 1);
+    return;
+  }
+
+  bool pp_loop_ok = false, up_ok = false, uu_ok = false;
+  run_loop_only_modes(pp_loop_ok, up_ok, uu_ok);
+  record_check("rp2350_svc_inline_loop: P->P setup", pp_loop_ok, pp_loop_ok, 1u);
+  record_check("rp2350_svc_inline_loop: U->P setup", up_ok, up_ok, 1u);
+  record_check("rp2350_svc_inline_loop: U->U setup", uu_ok, uu_ok, 1u);
+
+  const char *const loop_names[] = {
+      "rp2350_svc_inline_loop: P->P API 4 loop",
+      "rp2350_svc_inline_loop: P->P API 33 loop",
+      "rp2350_svc_inline_loop: U->P API 4 loop",
+      "rp2350_svc_inline_loop: U->P API 33 loop",
+      "rp2350_svc_inline_loop: U->U API 4 loop",
+      "rp2350_svc_inline_loop: U->U API 33 loop",
+  };
+  const auto &record = g_svc_inline_loop_record;
+  for (size_t i = 0; i < kConditionCount; ++i) {
+    const auto &rec = record.conditions[i];
+    const bool loop_ok = (rec.flags & kLoopFlagOk) != 0u &&
+                         (rec.flags & kLoopFlagPrivilegeOk) != 0u &&
+                         (rec.flags & kLoopFlagNetValid) != 0u &&
+                         rec.route_precheck_ok != 0u &&
+                         rec.callee_priv_ok != 0u &&
+                         rec.valid_samples == kLoopSamples &&
+                         rec.executed_calls == kRounds;
+    record_check(loop_names[i], loop_ok, rec.executed_calls, kRounds);
+  }
+
+  for (size_t i = 0; i < kConditionCount; ++i) {
+    emit_loop_line(i);
+    if constexpr (requires { BOARD::diag_drain(); }) BOARD::diag_drain();
+  }
+}
+
+void rp2350_svc_inline_cnt_replay() {
+  static uint32_t cursor = 0;
+  for (uint32_t n = 0; n < 2u; ++n) {
+    emit_loop_line(cursor);
+    cursor = (cursor + 1u) % kConditionCount;
+  }
+}
+
+#endif // SHIZUKU_RP2350_SVC_INLINE_CNT
+
 } // namespace shizuku::selftest
 
-#else // !(SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__))
+#else // !((SHIZUKU_RP2350_SVC_INLINE_CNT || SHIZUKU_RP2350_SVC_INLINE_LOOP) && defined(__ARM_ARCH_8M_MAIN__))
 
 namespace shizuku::selftest {
 void rp2350_svc_inline_cnt() {}
