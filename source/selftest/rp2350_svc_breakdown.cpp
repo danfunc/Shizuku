@@ -363,6 +363,9 @@ void run_rp2350_svc_breakdown() {
 
 void rp2350_svc_breakdown() {
   run_rp2350_svc_breakdown<>();
+#if defined(SHIZUKU_RP2350_SVC_INLINE_LOOP) && SHIZUKU_RP2350_SVC_INLINE_LOOP && !SHIZUKU_RP2350_SVC_INLINE_CNT
+  rp2350_svc_inline_cnt();
+#endif
 }
 
 } // namespace shizuku::selftest
