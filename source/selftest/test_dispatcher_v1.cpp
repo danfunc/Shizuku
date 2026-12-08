@@ -108,17 +108,17 @@ struct dispatcher_test_access {
       KERNEL_OBJECT::invalidate_descriptor(desc);
       return;
     }
-    kernel_object_instance.publish_descriptor(desc, target, target_entry, owner_generation);
+    assert(kernel_object_instance.publish_descriptor(desc, target, target_entry, owner_generation));
     // 試験は呼び先の version を任意の値に据えて STALE を作るので、写した版を書き換える。
     desc.target_generation = target_generation;
   }
   static void invalidate_descriptor(uint32_t owner, uint32_t index) {
     KERNEL_OBJECT::invalidate_descriptor(kernel_object_instance.m_descriptors[owner][index]);
   }
-  static void set_seq(uint32_t owner, uint32_t index, uint8_t seq) {
+  static void set_seq(uint32_t owner, uint32_t index, uint32_t seq) {
     kernel_object_instance.m_descriptors[owner][index].seq = seq;
   }
-  static uint8_t get_seq(uint32_t owner, uint32_t index) {
+  static uint32_t get_seq(uint32_t owner, uint32_t index) {
     return kernel_object_instance.m_descriptors[owner][index].seq;
   }
   static void init_descriptors() {

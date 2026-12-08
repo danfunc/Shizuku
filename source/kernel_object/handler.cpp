@@ -447,9 +447,9 @@ uintptr_t KERNEL_OBJECT::create_object(uintptr_t id, uintptr_t entry,
 #endif
     // 世代が尽きたら作成/差し替え/export を拒否 (fail-closed)。再利用させない
     const uint32_t current_generation =
-        ARCH::load_acquire32(&m_objects[id].generation);
+        __atomic_load_n(&m_objects[id].generation, __ATOMIC_ACQUIRE);
     const uint32_t current_instance_generation =
-        ARCH::load_acquire32(&m_objects[id].instance_generation);
+        __atomic_load_n(&m_objects[id].instance_generation, __ATOMIC_ACQUIRE);
     if (replace && current_generation == UINT32_MAX) {
       error = object_error::BAD_OBJECT;
       note_create_failure(id, creator, error);
@@ -477,12 +477,11 @@ uintptr_t KERNEL_OBJECT::create_object(uintptr_t id, uintptr_t entry,
           (uint32_t)(flags & ~(OBJECT_REPLACE | INTERNAL_FLAG_HANDLER |
                                INTERNAL_FLAG_KERNEL_ROLE)));
       if (current_generation == 0 || replace) {
-        ARCH::store_release32(&m_objects[id].generation,
-                             current_generation + 1u);
+        __atomic_store_n(&m_objects[id].generation, current_generation + 1u, __ATOMIC_RELEASE);
       }
       if (current_instance_generation == 0 || replace) {
-        ARCH::store_release32(&m_objects[id].instance_generation,
-                             current_instance_generation + 1u);
+        __atomic_store_n(&m_objects[id].instance_generation,
+                         current_instance_generation + 1u, __ATOMIC_RELEASE);
       }
       if (replace) {
         // 差し替えた持ち主の記述子は全部無効 (target = nullptr)。呼び先を差し替えた場合は
@@ -621,7 +620,7 @@ uintptr_t KERNEL_OBJECT::grant_region(uintptr_t target, uintptr_t base,
     error = object_error::BAD_OBJECT;
     return 0;
   }
-  const uint32_t generation = ARCH::load_acquire32(&m_objects[target].generation);
+  const uint32_t generation = row_version(m_objects[target]);
   if (generation == UINT32_MAX) {
     error = object_error::BAD_OBJECT;
     return 0;
@@ -632,7 +631,7 @@ uintptr_t KERNEL_OBJECT::grant_region(uintptr_t target, uintptr_t base,
   }
   row_store(m_objects[target].region_base, (uint32_t)base);
   row_store(m_objects[target].region_limit, (uint32_t)limit);
-  ARCH::store_release32(&m_objects[target].generation, generation + 1u);
+  __atomic_store_n(&m_objects[target].generation, generation + 1u, __ATOMIC_RELEASE);
   row_write_end(m_objects[target]);
   return 1;
 }
@@ -654,7 +653,7 @@ uintptr_t KERNEL_OBJECT::export_method(uintptr_t method, uintptr_t entry,
     return 0;
   }
   // 世代が尽きたら作成/差し替え/export を拒否 (fail-closed)。再利用させない
-  const uint32_t generation = ARCH::load_acquire32(&m_objects[self].generation);
+  const uint32_t generation = row_version(m_objects[self]);
   if (generation == UINT32_MAX) {
     error = object_error::BAD_OBJECT;
     return 0;
@@ -664,7 +663,7 @@ uintptr_t KERNEL_OBJECT::export_method(uintptr_t method, uintptr_t entry,
     return 0;
   }
   row_store(m_objects[self].methods[method], (method_t)entry);
-  ARCH::store_release32(&m_objects[self].generation, generation + 1u);
+  __atomic_store_n(&m_objects[self].generation, generation + 1u, __ATOMIC_RELEASE);
   row_write_end(m_objects[self]);
   return self;
 }
@@ -696,8 +695,7 @@ uintptr_t KERNEL_OBJECT::create_method_descriptor(uintptr_t target_id,
     error = object_error::UNDECLARED_METHOD;
     return 0;
   }
-  const uint32_t target_generation =
-      ARCH::load_acquire32(&m_objects[target_id].generation);
+  const uint32_t target_generation = row_version(m_objects[target_id]);
   if (target_generation == 0) {
     error = object_error::BAD_DESCRIPTOR;
     return 0;
@@ -725,15 +723,11 @@ uintptr_t KERNEL_OBJECT::create_method_descriptor(uintptr_t target_id,
   int free_slot = -1;
   for (int i = 0; i < (int)METHOD_DESCRIPTOR_CAPACITY; ++i) {
     auto &candidate = m_descriptors[caller_id][i];
-    const uint8_t candidate_callee = __atomic_load_n(&candidate.callee, __ATOMIC_ACQUIRE);
-    bool valid = candidate_callee != DESCRIPTOR_NONE;
-    if (valid && (candidate.target_generation == 0 ||
-                  candidate.target_generation != row_version(m_objects[candidate_callee]))) {
-      // Stale indices are never recycled within this owner generation: API 33
-      // carries only the index, so reuse would turn an old handle into a new call.
-      continue;
-    }
-    if (!valid) {
+    const uint32_t seq = sequence_snapshot::load(candidate.seq);
+    // Stale indices are never recycled within this owner generation: API 33
+    // carries only the index, so reuse would turn an old handle into a new call.
+    if (!(seq & 1u) && seq < UINT32_MAX - 1u &&
+        sequence_snapshot::load(candidate.callee) == DESCRIPTOR_NONE) {
       free_slot = i;
       break;
     }
@@ -742,10 +736,14 @@ uintptr_t KERNEL_OBJECT::create_method_descriptor(uintptr_t target_id,
     error = object_error::NO_DESCRIPTOR; // 21
     return 0;
   }
-  // 呼び先の前計算を写して公開する (callee は最後に release で書く)。ここまでに target_id が created で
+  // 呼び先の前計算を写して公開する。ここまでに target_id が created で
   // methods[method_index] が非 null と確かめてある。
-  publish_descriptor(m_descriptors[caller_id][free_slot], target_id,
-                     (uintptr_t)m_objects[target_id].methods[method_index], caller_generation);
+  if (!publish_descriptor(m_descriptors[caller_id][free_slot], target_id,
+                          (uintptr_t)m_objects[target_id].methods[method_index],
+                          caller_generation)) {
+    error = object_error::NO_DESCRIPTOR;
+    return 0;
+  }
   return (uintptr_t)free_slot;
 }
 

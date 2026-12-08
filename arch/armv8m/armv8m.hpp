@@ -775,7 +775,9 @@ public:
     __atomic_store_n(&window.data.rlar, data.rlar, __ATOMIC_SEQ_CST);
     __atomic_store_n(&window.mmio.rbar, mmio.rbar, __ATOMIC_SEQ_CST);
     __atomic_store_n(&window.mmio.rlar, mmio.rlar, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&seq, version + 2u, __ATOMIC_RELEASE);
+    // Keep both sequence transitions and snapshot payload accesses in one
+    // sequentially consistent order.
+    __atomic_store_n(&seq, version + 2u, __ATOMIC_SEQ_CST);
     return true;
   }
 

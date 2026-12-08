@@ -793,8 +793,8 @@ template <> SHIZUKU_HOT SHIZUKU_SVC_RAM bool KERNEL::svc_set_budget(KERNEL::CONT
   return true;
 }
 
-// CALL_METHOD_DESCRIPTOR (33): 記述子の引き・世代・権限の検査は表の錠の中、台帳段は通常の CALL と
-//   同じ形 (via = LEDGER_DESCRIPTOR_CALL)。本体は native_call.hpp (例外入口が 1 関数に展開する
+// CALL_METHOD_DESCRIPTOR (33): 記述子の世代照合と台帳段 (via = LEDGER_DESCRIPTOR_CALL)。
+//   直接経路の本体は native_call.hpp (例外入口が 1 関数に展開する
 //   ものと同じ)。ヘッダ枠方式でない ARCH (ARM) は do_call 経由 (引数は a2 の 1 個だけ)。
 //   Region grants can change after descriptor creation. The live trusted window is used,
 //   while keeping authorization out of the O(1) call path.
@@ -805,11 +805,11 @@ template <> SHIZUKU_HOT SHIZUKU_SVC_RAM bool KERNEL::svc_call_descriptor(KERNEL:
     //   a0..a4 だけなので a3 以降は載せない)。
     THREAD &thread = current_thread_for(*this, core);
     FRAME *frame = context->sp;
-    object_error lookup = object_error::OK;
-    const auto *desc = kernel_object_instance.find_method_descriptor(
+    KERNEL_OBJECT::descriptor_snapshot desc;
+    const auto lookup = kernel_object_instance.resolve_method_descriptor(
         thread.identity_object(), (uint32_t)ARCH::arg(*frame, 1), thread.identity_generation(),
-        lookup);
-    if (desc == nullptr) {
+        desc);
+    if (lookup != object_error::OK) {
       ARCH::set_result(*frame, (uintptr_t)lookup, 0);
       return true;
     }
@@ -818,7 +818,7 @@ template <> SHIZUKU_HOT SHIZUKU_SVC_RAM bool KERNEL::svc_call_descriptor(KERNEL:
       return true;
     }
     call_request request =
-        kernel_object_instance.callee_request(desc->callee, desc->target_entry);
+        kernel_object_instance.callee_request(desc.view.id, desc.target_entry);
     request.args[0] = ARCH::arg(*frame, 2);
     const kernel_error entered = do_call(thread, context, &frame, request, core);
     if (entered != kernel_error::OK)

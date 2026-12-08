@@ -4,6 +4,7 @@
 #include "shizuku/hot.hpp"
 #include "shizuku/kernel_abi.hpp"
 #include "shizuku/object_api.hpp"
+#include "shizuku/sequence_snapshot.hpp"
 #include "shizuku/stream.hpp"
 
 namespace shizuku {
@@ -220,14 +221,14 @@ public:
     }
   }
   // 世代の acquire 読み。単一コアでは書き手は同じコアの割込みだけで、ハードの並べ替えは見えない
-  // (native_call の seq と同じ) ので、ハードの fence (RV32 では fence r,rw) を出さず、コンパイラの順序だけ保つ。
+  // ハードの fence (RV32 では fence r,rw) を出さず、コンパイラの順序だけ保つ。
   static uint32_t generation_load_acquire(volatile uint32_t *address) {
     if constexpr (KERNEL::CORE_COUNT == 1) {
       const uint32_t value = __atomic_load_n(address, __ATOMIC_RELAXED);
       __atomic_signal_fence(__ATOMIC_ACQUIRE);
       return value;
     } else {
-      return ARCH::load_acquire32(address);
+      return __atomic_load_n(address, __ATOMIC_ACQUIRE);
     }
   }
   template <class T> static void row_store(T &value, T next) {
@@ -239,25 +240,16 @@ public:
   // so that a wrapped sequence can never validate an obsolete reader snapshot.
   static bool row_write_begin(object_t &row) {
     if constexpr (KERNEL::CORE_COUNT == 1) return true;
-    const uint32_t seq = __atomic_load_n(&row.seq, __ATOMIC_SEQ_CST);
-    if ((seq & 1u) != 0) return false;
-    if (seq >= UINT32_MAX - 1u) {
-      __atomic_store_n(&row.seq, UINT32_MAX, __ATOMIC_SEQ_CST);
-      return false;
-    }
-    __atomic_store_n(&row.seq, seq + 1u, __ATOMIC_SEQ_CST);
-    return true;
+    return sequence_snapshot::write_begin(row.seq);
   }
   static void row_write_end(object_t &row) {
-    if constexpr (KERNEL::CORE_COUNT != 1) {
-      const uint32_t seq = __atomic_load_n(&row.seq, __ATOMIC_SEQ_CST);
-      __atomic_store_n(&row.seq, seq + 1u, __ATOMIC_SEQ_CST);
-    }
+    if constexpr (KERNEL::CORE_COUNT != 1)
+      sequence_snapshot::write_end(row.seq);
   }
   bool snapshot_row(uintptr_t id, object_t &copy) const {
     if (id >= OBJECT_COUNT_T) return false;
     const object_t &row = m_objects[id];
-    const uint32_t before = row_load(row.seq);
+    const uint32_t before = sequence_snapshot::read_begin(row.seq);
     if (before & 1u) return false;
     copy.created = row_load(row.created);
     copy.flags = row_load(row.flags);
@@ -271,14 +263,13 @@ public:
       copy.methods[i] = row_load(row.methods[i]);
     copy.region_base = row_load(row.region_base);
     copy.region_limit = row_load(row.region_limit);
-    copy.generation = ARCH::load_acquire32(const_cast<volatile uint32_t *>(&row.generation));
-    copy.instance_generation = ARCH::load_acquire32(const_cast<volatile uint32_t *>(&row.instance_generation));
-    const uint32_t after = row_load(row.seq);
-    copy.seq = after;
-    return before == after && !(after & 1u);
+    copy.generation = sequence_snapshot::load(row.generation);
+    copy.instance_generation = sequence_snapshot::load(row.instance_generation);
+    copy.seq = before;
+    return sequence_snapshot::read_end(row.seq, before);
   }
   // 呼び先 1 件ぶんの入場に要る値 (台帳段と入口フレームへの書き出しが読む)。CALL_METHOD は行から
-  //   (view_of_row)、方法記述子の直接 call は項目の前計算から (view_of_descriptor) 作る。形が同じなので
+  //   (view_of_row)、方法記述子の直接 call は検証した snapshot から作る。形が同じなので
   //   入場の処理は 1 本で済む。
   struct callee_view {
     uint32_t id;
@@ -303,8 +294,8 @@ public:
     uint32_t region_limit;
     bool native_route;
   };
-  // 方法記述子 (caller が callee を呼ぶ入口)。caller の表の 1 項目で、32 バイト (2 の冪なので index は
-  //   シフトで引く)。呼出しに要る値は作成 (publish_descriptor) が呼び先の行から前計算して写す:
+  // 方法記述子 (caller が callee を呼ぶ入口)。呼出しに要る値は作成 (publish_descriptor) が
+  //   呼び先の行から前計算して写す:
   //   入口 pc・親ハンドラの入口・種別・親ハンドラ・特権・窓・instance 世代、そして照合用の持ち主と
   //   呼び先の世代 (version)。trap 内の直接 call は「index → 世代照合 → 写しで入る」だけで、行を引かない
   //   (照合の version の 1 語だけ呼び先の行を読む)。
@@ -317,7 +308,7 @@ public:
   //     SET_OBJECT_AFFINITY は flags のアフィニティ欄だけを書き、写す値 (特権の旗を含む) に触れないので
   //     version を上げない (test_dispatcher_v1.cpp の試験で縛る)。
   //     持ち主の差し替えは持ち主の項目を全部無効にする。
-  //   ★callee == DESCRIPTOR_NONE が「無効」(旧 target == nullptr)。公開は callee を最後に release で書く。
+  //   ★callee == DESCRIPTOR_NONE が「無効」。最後に偶数 seq を release で公開する。
   //   ★持ち主 (owner_object) は持たない: 表が持ち主ごとなので、項目の位置が持ち主を決める。
   //   ★created / 入口 0 の検査は呼出し側に残さない: 作成 (create_method_descriptor) が
   //     「呼び先が created、かつ methods[index] != nullptr」を確かめてから項目を公開する。
@@ -331,70 +322,70 @@ public:
     uint32_t region_limit;
     uint8_t callee;
     uint8_t parent_handler_object;
-    uint8_t kind : 4;
-    uint8_t privileged : 1;
-    uint8_t native_route : 1;
-    uint8_t reserved_bits : 2;
-    uint8_t seq;
+    uint8_t attributes;
+    uint32_t seq;
   };
   static constexpr uint8_t DESCRIPTOR_NONE = 0xFF;
   static_assert(OBJECT_COUNT_T < DESCRIPTOR_NONE,
                 "a descriptor's callee id must fit in a byte below the NONE marker");
-  static_assert(sizeof(uintptr_t) != 4 || sizeof(method_descriptor_entry) == 32,
-                "a descriptor entry must be 32 bytes on 32-bit targets (index by shift)");
+  static_assert(sizeof(uintptr_t) != 4 || sizeof(method_descriptor_entry) == 36,
+                "a descriptor entry must be 36 bytes on 32-bit targets");
+  static constexpr uint8_t DESCRIPTOR_KIND_MASK = 0x0F;
+  static constexpr uint8_t DESCRIPTOR_PRIVILEGED = 0x10;
+  static constexpr uint8_t DESCRIPTOR_NATIVE_ROUTE = 0x20;
+  struct descriptor_snapshot {
+    callee_view view;
+    uintptr_t target_entry;
+    uint32_t owner_generation;
+    uint32_t target_generation;
+  };
   // 行から id を求める (行は m_objects の要素。2 の冪の大きさなのでシフトで済む)。
   template <class Row> uint32_t row_id(const Row &row) const {
     return (uint32_t)(&row - m_objects);
   }
-  // 記述子項目を引く。trap 内の直接 call がシフトで届く。
-  SHIZUKU_HOT const method_descriptor_entry &descriptor_entry(uint32_t owner, uint32_t index) const {
-    return m_descriptors[owner][index];
-  }
   // 行の version (generation) を読む。
   template <class Row> uint32_t row_version(const Row &row) const {
-    return ARCH::load_acquire32(const_cast<volatile uint32_t *>(&row.generation));
+    return __atomic_load_n(&row.generation, __ATOMIC_ACQUIRE);
   }
-  // 記述子の引きと検査 (index・持ち主の世代・呼び先の version)。通れば項目を返し、通らなければ
-  // nullptr と error。コピーしないので trap 内の直接 call はこれを読む。
+  // 記述子の引きと検査 (index・持ち主の世代・呼び先の version)。
   // 順序: index / 持ち主の範囲 (BAD) → seq 奇数 (STALE) → 無効 (BAD) → 持ち主の世代 (STALE) → 呼び先の version (STALE)。
   // 呼び先の行を読むのは version の 1 語だけ (種別・窓などは項目の写しを使う)。
-  SHIZUKU_HOT const method_descriptor_entry *find_method_descriptor(
+  [[gnu::always_inline]] inline object_error resolve_method_descriptor(
       uint32_t caller_id, uint32_t index, uint32_t caller_generation,
-      object_error &error) const {
-    if (index >= METHOD_DESCRIPTOR_CAPACITY || caller_id >= OBJECT_COUNT_T) {
-      error = object_error::BAD_DESCRIPTOR;
-      return nullptr;
-    }
-    const auto &desc = m_descriptors[caller_id][index];
-    const uint8_t seq = __atomic_load_n(&desc.seq, __ATOMIC_ACQUIRE);
-    if ((seq & 1u) != 0) {
-      error = object_error::STALE_DESCRIPTOR;
-      return nullptr;
-    }
-    const uint8_t callee = desc.callee;
-    if (callee == DESCRIPTOR_NONE) {
-      error = object_error::BAD_DESCRIPTOR;
-      return nullptr;
-    }
-    if (desc.owner_generation != caller_generation) {
-      error = object_error::STALE_DESCRIPTOR;
-      return nullptr;
-    }
-    const uint32_t version = row_version(m_objects[callee]);
-    if (version == 0 || desc.target_generation != version) {
-      error = object_error::STALE_DESCRIPTOR;
-      return nullptr;
-    }
-    error = object_error::OK;
-    return &desc;
+      descriptor_snapshot &out) const {
+    if (index >= METHOD_DESCRIPTOR_CAPACITY || caller_id >= OBJECT_COUNT_T)
+      return object_error::BAD_DESCRIPTOR;
+    if (!snapshot_descriptor(caller_id, index, out))
+      return object_error::STALE_DESCRIPTOR;
+    const uint32_t callee = out.view.id;
+    if (callee >= OBJECT_COUNT_T)
+      return object_error::BAD_DESCRIPTOR;
+    if (out.owner_generation != caller_generation)
+      return object_error::STALE_DESCRIPTOR;
+    const uint32_t version = object_version(callee);
+    if (version == 0 || out.target_generation != version)
+      return object_error::STALE_DESCRIPTOR;
+    return object_error::OK;
   }
-  // 項目から入場の形を作る (前計算の写し。引きの検査は find_method_descriptor が済ませている)。
-  SHIZUKU_HOT callee_view view_of_descriptor(const method_descriptor_entry &desc) const {
-    return callee_view{(uint32_t)desc.callee,       (object_kind)desc.kind,
-                       desc.parent_handler_object,  desc.parent_handler_entry,
-                       desc.instance_generation,    desc.privileged != 0,
-                       desc.region_base,            desc.region_limit,
-                       desc.native_route != 0};
+  [[gnu::always_inline]] inline bool snapshot_descriptor(
+      uint32_t owner, uint32_t index, descriptor_snapshot &out) const {
+    const auto &desc = m_descriptors[owner][index];
+    using namespace sequence_snapshot;
+    const uint32_t before = read_begin(desc.seq);
+    if (before & 1u) return false;
+    const uint8_t attributes = load(desc.attributes);
+    out.view = callee_view{load(desc.callee),
+                           object_kind(attributes & DESCRIPTOR_KIND_MASK),
+                           load(desc.parent_handler_object),
+                           load(desc.parent_handler_entry),
+                           load(desc.instance_generation),
+                           (attributes & DESCRIPTOR_PRIVILEGED) != 0,
+                           load(desc.region_base), load(desc.region_limit),
+                           (attributes & DESCRIPTOR_NATIVE_ROUTE) != 0};
+    out.target_entry = load(desc.target_entry);
+    out.owner_generation = load(desc.owner_generation);
+    out.target_generation = load(desc.target_generation);
+    return read_end(desc.seq, before);
   }
   // 呼び先の行から入場の形を作る (CALL_METHOD と、作成時の写しの元)。
   template <class Row> callee_view view_of_row(uint32_t id, const Row &row) const {
@@ -413,44 +404,34 @@ public:
   // 項目に呼び先の前計算を書き、最後に偶数 seq を release で公開する (作成と試験の据付けが共有する)。
   // 書く側は seq を奇数にしてから中身を書き、書き終えたら偶数に進めて store-release で公開。
   // 呼び先は created・入口 0 でないことを呼出し側が確かめてあること。
-  void publish_descriptor(method_descriptor_entry &desc, uintptr_t callee_id,
+  bool publish_descriptor(method_descriptor_entry &desc, uintptr_t callee_id,
                           uintptr_t target_entry, uint32_t owner_generation) {
     const object_t &row = m_objects[callee_id];
-    const uint8_t cur_seq = desc.seq;
-    __atomic_store_n(&desc.seq, (uint8_t)(cur_seq + 1u), __ATOMIC_RELEASE);
-    desc.target_entry = target_entry;
-    desc.parent_handler_entry = row.parent_handler_entry;
-    desc.owner_generation = owner_generation;
-    desc.target_generation = row_version(row);
-    desc.instance_generation = instance_generation_of(row);
-    desc.region_base = row.region_base;
-    desc.region_limit = row.region_limit;
-    desc.kind = (uint8_t)row.kind;
-    desc.parent_handler_object = (uint8_t)row.parent_handler_object;
-    desc.privileged = (row.flags & OBJECT_UNPRIVILEGED) == 0 ? 1 : 0;
-    desc.native_route = row.native_route ? 1 : 0;
-    desc.callee = (uint8_t)callee_id;
-    __atomic_store_n(&desc.seq, (uint8_t)(cur_seq + 2u), __ATOMIC_RELEASE);
+    using namespace sequence_snapshot;
+    if (!write_begin(desc.seq)) return false;
+    store(desc.target_entry, target_entry);
+    store(desc.parent_handler_entry, row.parent_handler_entry);
+    store(desc.owner_generation, owner_generation);
+    store(desc.target_generation, row_version(row));
+    store(desc.instance_generation, instance_generation_of(row));
+    store(desc.region_base, row.region_base);
+    store(desc.region_limit, row.region_limit);
+    const uint8_t attributes = static_cast<uint8_t>(row.kind) |
+        ((row.flags & OBJECT_UNPRIVILEGED) == 0 ? DESCRIPTOR_PRIVILEGED : 0) |
+        (row.native_route ? DESCRIPTOR_NATIVE_ROUTE : 0);
+    store(desc.attributes, attributes);
+    store(desc.parent_handler_object, static_cast<uint8_t>(row.parent_handler_object));
+    store(desc.callee, static_cast<uint8_t>(callee_id));
+    write_end(desc.seq);
+    return true;
   }
   // 項目を無効にする (持ち主の差し替え・初期化)。
   // 削除は無効化 (callee=DESCRIPTOR_NONE 等) してから seq を進める。
   static void invalidate_descriptor(method_descriptor_entry &desc) {
-    const uint8_t cur_seq = desc.seq;
-    __atomic_store_n(&desc.seq, (uint8_t)(cur_seq + 1u), __ATOMIC_RELEASE);
-    desc.callee = DESCRIPTOR_NONE;
-    __atomic_store_n(&desc.seq, (uint8_t)(cur_seq + 2u), __ATOMIC_RELEASE);
-  }
-  SHIZUKU_HOT bool validate_method_descriptor(uint32_t caller_id,
-                                              uint32_t index,
-                                              uint32_t caller_generation,
-                                              method_descriptor_entry &out_desc,
-                                              object_error &error) const {
-    const auto *desc =
-        find_method_descriptor(caller_id, index, caller_generation, error);
-    if (desc == nullptr)
-      return false;
-    out_desc = *desc;
-    return true;
+    using namespace sequence_snapshot;
+    if (!write_begin(desc.seq)) return;
+    store(desc.callee, DESCRIPTOR_NONE);
+    write_end(desc.seq);
   }
   // そのオブジェクトを走らせるときの保護指定 (PROTECTION_*)。直接 call (記述子経路) も
   // 通常の CALL と同じく、呼び先オブジェクトの設定を呼び出し時に引く。
@@ -475,10 +456,10 @@ public:
   [[gnu::always_inline]] inline bool return_region_is_closed(uintptr_t id) const {
     if (id >= OBJECT_COUNT_T) return true;
     const auto &row = m_objects[id];
-    const uint32_t before = row_load(row.seq);
+    const uint32_t before = sequence_snapshot::read_begin(row.seq);
     // A stable zero limit disables Region 5 regardless of base or created.
-    return !(before & 1u) && row_load(row.region_limit) == 0 &&
-           row_load(row.seq) == before;
+    return !(before & 1u) && sequence_snapshot::load(row.region_limit) == 0 &&
+           sequence_snapshot::read_end(row.seq, before);
   }
 
   [[gnu::always_inline]] inline region_window return_region(uintptr_t id) const {
@@ -492,12 +473,12 @@ public:
       if (id >= OBJECT_COUNT_T) return {0, 0};
       const object_t &row = m_objects[id];
       for (unsigned attempt = 0; attempt < 3; ++attempt) {
-        const uint32_t before = row_load(row.seq);
+        const uint32_t before = sequence_snapshot::read_begin(row.seq);
         if (before & 1u) continue;
-        const bool created = row_load(row.created);
-        const uint32_t base = row_load(row.region_base);
-        const uint32_t limit = row_load(row.region_limit);
-        if (row_load(row.seq) != before) continue;
+        const bool created = sequence_snapshot::load(row.created);
+        const uint32_t base = sequence_snapshot::load(row.region_base);
+        const uint32_t limit = sequence_snapshot::load(row.region_limit);
+        if (!sequence_snapshot::read_end(row.seq, before)) continue;
         return created ? region_window{base, limit} : region_window{0, 0};
       }
       return {0, 0};
@@ -644,7 +625,7 @@ public:
         return {false, {}};
       }
       const object_t &trow = m_objects[id];
-      const uint32_t tseq = row_load(trow.seq);
+      const uint32_t tseq = sequence_snapshot::read_begin(trow.seq);
       if (tseq & 1u) {
         error = object_error::BAD_OBJECT;
         return {false, {}};
@@ -660,7 +641,7 @@ public:
       view_row.parent_handler_entry = row_load(trow.parent_handler_entry);
       view_row.region_base = row_load(trow.region_base);
       view_row.region_limit = row_load(trow.region_limit);
-      view_row.instance_generation = instance_generation_of(trow);
+      view_row.instance_generation = sequence_snapshot::load(trow.instance_generation);
       view_row.native_route = row_load(trow.native_route);
       if (!tcreated) {
         error = object_error::BAD_OBJECT;
@@ -671,14 +652,15 @@ public:
         return {false, {}};
       }
       const object_t &crow = m_objects[caller_id];
-      const uint32_t cseq = row_load(crow.seq);
+      const uint32_t cseq = sequence_snapshot::read_begin(crow.seq);
       if (cseq & 1u) {
         error = object_error::BAD_OBJECT;
         return {false, {}};
       }
       const bool ccreated = row_load(crow.created);
       const uint32_t ccreator = row_load(crow.creator_object);
-      if (row_load(crow.seq) != cseq || row_load(trow.seq) != tseq) {
+      if (!sequence_snapshot::read_end(crow.seq, cseq) ||
+          !sequence_snapshot::read_end(trow.seq, tseq)) {
         error = object_error::BAD_OBJECT;
         return {false, {}};
       }

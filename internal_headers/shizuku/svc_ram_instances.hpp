@@ -18,7 +18,6 @@ SHIZUKU_SVC_EXTERN template SHIZUKU_SVC_INSTANCE(window) void shizuku::ARCH::ens
 SHIZUKU_SVC_EXTERN template SHIZUKU_SVC_INSTANCE(object_window) void shizuku::ARCH::apply_object_window(const shizuku::ARCH::object_protection_window &, uint32_t);
 SHIZUKU_SVC_EXTERN template SHIZUKU_SVC_INSTANCE(return_room) bool shizuku::ARCH::call_entry_has_return_room(const shizuku::ARCH::context_t &, uint32_t);
 SHIZUKU_SVC_EXTERN template SHIZUKU_SVC_INSTANCE(floor) uint32_t shizuku::KERNEL::current_unwind_floor() const;
-SHIZUKU_SVC_EXTERN template SHIZUKU_SVC_INSTANCE(find_desc) const shizuku::KERNEL_OBJECT::method_descriptor_entry *shizuku::KERNEL_OBJECT::find_method_descriptor(uint32_t, uint32_t, uint32_t, shizuku::object_error &) const;
 SHIZUKU_SVC_EXTERN template SHIZUKU_SVC_INSTANCE(request) shizuku::object_error shizuku::KERNEL_OBJECT::method_call_request(uintptr_t, uintptr_t, uintptr_t, shizuku::call_request &) const;
 SHIZUKU_SVC_EXTERN template SHIZUKU_SVC_INSTANCE(can_call) bool shizuku::KERNEL_OBJECT::can_call_method(uintptr_t, uintptr_t) const;
 #undef SHIZUKU_SVC_INSTANCE

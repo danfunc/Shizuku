@@ -229,7 +229,7 @@ struct mock_kobj {
   };
 
   struct method_descriptor_entry {
-    uint8_t seq = 0;
+    uint32_t seq = 0;
     uint8_t callee = DESCRIPTOR_NONE;
     uint32_t target_entry = 0;
     uint32_t owner_generation = 0;
@@ -295,17 +295,24 @@ struct mock_kobj {
             row.privileged, row.region_base, row.region_limit, row.instance_generation};
   }
 
-  const method_descriptor_entry &descriptor_entry(uint32_t owner, uint32_t index) const {
-    return m_descriptors[owner][index];
-  }
-
   uint32_t object_version(uint32_t callee) const {
     return callee < OBJECT_COUNT ? m_object_versions[callee] : 0;
   }
 
-  callee_view view_of_descriptor(const method_descriptor_entry &desc) const {
-    return {desc.callee, desc.parent_handler_object, desc.parent_handler_entry, desc.kind,
-            desc.privileged, desc.region_base, desc.region_limit, desc.target_generation};
+  struct descriptor_snapshot {
+    callee_view view;
+    uintptr_t target_entry;
+    uint32_t owner_generation;
+    uint32_t target_generation;
+  };
+
+  bool snapshot_descriptor(uint32_t owner, uint32_t index, descriptor_snapshot &out) const {
+    const auto &desc = m_descriptors[owner][index];
+    if (desc.seq & 1u) return false;
+    out = {{desc.callee, desc.parent_handler_object, desc.parent_handler_entry, desc.kind,
+            desc.privileged, desc.region_base, desc.region_limit, desc.target_generation},
+           desc.target_entry, desc.owner_generation, desc.target_generation};
+    return true;
   }
 };
 

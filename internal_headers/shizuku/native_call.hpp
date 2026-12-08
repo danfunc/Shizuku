@@ -596,8 +596,7 @@ requires (!arch_has_core_num<typename K::ARCH>)
 
 // CALL_METHOD_DESCRIPTOR (33): a1 = 記述子の index, a2..a7 = 呼び先の引数 6 個 (a0..a5 へ渡る)。
 //   trap 内で表の錠 (table_lock) は取らず、版番号 seq による読み取り検証を行う。
-//   項目は呼び先の前計算 (入口・種別・親・窓・特権・instance 世代) を持つので、行を引かず、表は [持ち主][index]
-//   の 32 バイト項目をシフトで引く。
+//   表は [持ち主][index] で引き、呼び先の前計算 (入口・種別・親・窓・特権・instance 世代) で入場する。
 //   trap 内で再試行ループを回さない、錠を取らない、LR/SC を使わない。
 template <class K, class KObj>
 [[gnu::always_inline]] inline void call_descriptor_in_place(K &kernel,
@@ -617,62 +616,31 @@ template <class K, class KObj>
       return;
     }
 
-    const auto &desc = kobj.descriptor_entry(caller_id, index);
-
-    // 1. seq を load-acquire (単一コアなら acquire fence 不要、RELAXED + コンパイラバリア)
-    uint8_t seq1;
-    if constexpr (K::CORE_COUNT == 1) {
-      seq1 = __atomic_load_n(&desc.seq, __ATOMIC_RELAXED);
-      asm volatile("" ::: "memory");
-    } else {
-      seq1 = __atomic_load_n(&desc.seq, __ATOMIC_ACQUIRE);
-    }
-
-    // 奇数なら書込み中なので即 STALE
-    if ((seq1 & 1u) != 0) {
+    typename KObj::descriptor_snapshot desc;
+    if (!kobj.snapshot_descriptor(caller_id, index, desc)) {
       A::set_result(frame, (uintptr_t)object_error::STALE_DESCRIPTOR, 0);
       return;
     }
 
-    // 2. seq 区間の中で、判定と入場に要る欄だけを読む (項目全体を写さない。seq 自体は写さない)。
-    //    1 回目と 2 回目の seq が同じなら、ここで読んだ値は書込み中のものと混ざっていない。
-    const auto view = kobj.view_of_descriptor(desc);
-    const uintptr_t entry_pc = desc.target_entry;
-    const uint32_t owner_generation = desc.owner_generation;
-    const uint32_t target_generation = desc.target_generation;
-
-    // 3. seq を再読し、変わっていれば即 STALE
-    uint8_t seq2;
-    if constexpr (K::CORE_COUNT == 1) {
-      asm volatile("" ::: "memory");
-      seq2 = __atomic_load_n(&desc.seq, __ATOMIC_RELAXED);
-    } else {
-      seq2 = __atomic_load_n(&desc.seq, __ATOMIC_ACQUIRE);
-    }
-    if (seq1 != seq2) {
-      A::set_result(frame, (uintptr_t)object_error::STALE_DESCRIPTOR, 0);
-      return;
-    }
-
-    // 4. 読んだ値に対する照合 (順序: BAD_DESCRIPTOR -> STALE_DESCRIPTOR)
-    const uint32_t callee = view.id;
+    // 読んだ値に対する照合 (順序: BAD_DESCRIPTOR -> STALE_DESCRIPTOR)
+    const uint32_t callee = desc.view.id;
     if (callee == KObj::DESCRIPTOR_NONE || callee >= KObj::OBJECT_COUNT) {
       A::set_result(frame, (uintptr_t)object_error::BAD_DESCRIPTOR, 0);
       return;
     }
-    if (owner_generation != caller_generation) {
+    if (desc.owner_generation != caller_generation) {
       A::set_result(frame, (uintptr_t)object_error::STALE_DESCRIPTOR, 0);
       return;
     }
     const uint32_t version = kobj.object_version(callee);
-    if (version == 0 || target_generation != version) {
+    if (version == 0 || desc.target_generation != version) {
       A::set_result(frame, (uintptr_t)object_error::STALE_DESCRIPTOR, 0);
       return;
     }
 
-    // 5. 読んだ値から入場の形を作る (呼び先の行を引かない)。
+    // 読んだ値から入場する。
     const kernel_error entered = enter_in_place<K, KObj>(
-        kernel, thread, context, view, entry_pc, K::LEDGER_DESCRIPTOR_CALL, core);
+        kernel, thread, context, desc.view, desc.target_entry, K::LEDGER_DESCRIPTOR_CALL, core);
 
     if (entered != kernel_error::OK) {
       A::set_result(frame, (uintptr_t)(entered == kernel_error::NO_STACK

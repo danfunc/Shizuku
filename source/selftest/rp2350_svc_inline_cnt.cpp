@@ -1720,11 +1720,11 @@ bool verify_direct_route_preconditions(uintptr_t parent_id, uintptr_t child_id,
       ARCH::object_call_entry(static_cast<uint32_t>(child_id)) != expect_child_stub) {
     return false;
   }
-  const auto &desc =
-      kernel_object_instance.descriptor_entry(static_cast<uint32_t>(parent_id), desc_index);
-  return desc.callee == child_id && desc.native_route != 0 &&
-         desc.parent_handler_object == kobj_id &&
-         desc.privileged == (u_callee ? 0u : 1u);
+  KERNEL_OBJECT::descriptor_snapshot desc;
+  return kernel_object_instance.snapshot_descriptor(static_cast<uint32_t>(parent_id),
+                                                    desc_index, desc) &&
+         desc.view.id == child_id && desc.view.native_route &&
+         desc.view.parent_handler_object == kobj_id && desc.view.privileged == !u_callee;
 }
 
 void measure_loop_hookfree(uintptr_t parent_id, bool u_caller, bool route_ok,

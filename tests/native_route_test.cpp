@@ -40,14 +40,16 @@ struct dispatcher_test_access {
   }
 
   static bool descriptor_native_route(uint32_t owner, uint32_t index) {
-    return kernel_object_instance.descriptor_entry(owner, index).native_route != 0;
+    KERNEL_OBJECT::descriptor_snapshot desc;
+    return kernel_object_instance.snapshot_descriptor(owner, index, desc) &&
+           desc.view.native_route;
   }
 
   static void declare_descriptor(uint32_t owner, uint32_t index, uint32_t target,
                                  uintptr_t entry) {
     auto &desc = kernel_object_instance.m_descriptors[owner][index];
-    kernel_object_instance.publish_descriptor(
-        desc, target, entry, kernel_object_instance.object_generation(owner));
+    assert(kernel_object_instance.publish_descriptor(
+        desc, target, entry, kernel_object_instance.object_generation(owner)));
   }
 };
 }  // namespace selftest

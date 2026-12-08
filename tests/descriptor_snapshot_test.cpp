@@ -1,0 +1,117 @@
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+#include <thread>
+
+#include "shizuku/templates/kernel_object.hpp"
+
+#ifdef NDEBUG
+#error "descriptor_snapshot_test requires assertions"
+#endif
+
+namespace {
+struct test_kernel {
+  struct ARCH {};
+  struct call_ledger_entry {};
+  static constexpr unsigned CORE_COUNT = 2;
+};
+using objects = shizuku::templates::kernel_object<test_kernel, 4, 2, 2, 1>;
+constexpr uint32_t publications = 200'000;
+
+uint32_t target_for(uint32_t publication) { return 2 + (publication & 1u); }
+uintptr_t entry_for(uint32_t publication) { return 0x1000 + publication * 4; }
+}
+
+namespace shizuku::selftest {
+struct dispatcher_test_access {
+  static void initialize(objects &table) {
+    for (uint32_t id : {2u, 3u}) {
+      auto &row = table.m_objects[id];
+      row.kind = id == 2 ? object_kind::PLAIN : object_kind::HANDLER;
+      row.parent_handler_object = id + 1;
+      row.parent_handler_entry = 0x100 + id * 4;
+      row.generation = 20 + id;
+      row.instance_generation = 30 + id;
+      row.region_base = 0x2000 * id;
+      row.region_limit = row.region_base + 0x1000;
+      row.flags = id == 2 ? 0u : static_cast<uint32_t>(OBJECT_UNPRIVILEGED);
+      row.native_route = id == 3;
+    }
+  }
+
+  static auto &slot(objects &table) { return table.m_descriptors[1][0]; }
+
+  static bool publish(objects &table, uint32_t publication) {
+    return table.publish_descriptor(slot(table), target_for(publication),
+                                    entry_for(publication), publication);
+  }
+};
+}
+
+static void check(const objects::descriptor_snapshot &desc) {
+  const uint32_t publication = desc.owner_generation;
+  assert(publication >= 1 && publication <= publications);
+  const uint32_t id = target_for(publication);
+  const bool invalidated = desc.view.id == objects::DESCRIPTOR_NONE;
+  assert(invalidated ? (publication % 8 == 7 || publication == publications)
+                     : desc.view.id == id);
+  assert(desc.target_entry == entry_for(publication));
+  assert(desc.target_generation == 20 + id && desc.view.instance_generation == 30 + id);
+  assert(desc.view.kind == (id == 2 ? shizuku::object_kind::PLAIN : shizuku::object_kind::HANDLER));
+  assert(desc.view.parent_handler_object == id + 1 &&
+         desc.view.parent_handler_entry == 0x100 + id * 4);
+  assert(desc.view.region_base == 0x2000 * id && desc.view.region_limit == 0x2000 * id + 0x1000);
+  assert(desc.view.privileged == (id == 2) && desc.view.native_route == (id == 3));
+}
+
+int main() {
+  using access = shizuku::selftest::dispatcher_test_access;
+  objects table{};
+  access::initialize(table);
+  assert(access::publish(table, 1));
+  std::atomic<bool> reader_ready{false};
+  std::atomic<bool> reader_observed_writer{false};
+  std::atomic<bool> writer_done{false};
+
+  std::thread writer([&] {
+    while (!reader_ready.load(std::memory_order_acquire)) std::this_thread::yield();
+    assert(access::publish(table, 2));
+    while (!reader_observed_writer.load(std::memory_order_acquire)) std::this_thread::yield();
+    for (uint32_t publication = 3; publication <= publications; ++publication) {
+      if (publication % 8 == 0) objects::invalidate_descriptor(access::slot(table));
+      assert(access::publish(table, publication));
+    }
+    writer_done.store(true, std::memory_order_release);
+  });
+  std::thread reader([&] {
+    reader_ready.store(true, std::memory_order_release);
+    do {
+      objects::descriptor_snapshot desc;
+      if (table.snapshot_descriptor(1, 0, desc)) {
+        check(desc);
+        if (desc.owner_generation == 2) {
+          assert(desc.view.id == target_for(2));
+          reader_observed_writer.store(true, std::memory_order_release);
+        }
+      }
+    } while (!writer_done.load(std::memory_order_acquire));
+  });
+  reader.join();
+  writer.join();
+
+  objects::descriptor_snapshot desc;
+  assert(table.snapshot_descriptor(1, 0, desc));
+  check(desc);
+  assert(desc.owner_generation == publications && desc.view.id == target_for(publications));
+  objects::invalidate_descriptor(access::slot(table));
+  assert(table.snapshot_descriptor(1, 0, desc) && desc.view.id == objects::DESCRIPTOR_NONE);
+  check(desc);
+
+  auto &slot = access::slot(table);
+  slot.seq = UINT32_MAX - 3u;
+  assert(access::publish(table, 1) && slot.seq == UINT32_MAX - 1u);
+  assert(table.snapshot_descriptor(1, 0, desc) && desc.owner_generation == 1);
+  objects::invalidate_descriptor(slot);
+  assert(slot.seq == UINT32_MAX && !table.snapshot_descriptor(1, 0, desc));
+  assert(!access::publish(table, 2) && slot.seq == UINT32_MAX);
+}
