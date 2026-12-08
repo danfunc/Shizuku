@@ -201,7 +201,7 @@ template <svc_direct_kind Kind>
       native::call_descriptor_in_place(kernel, thread, *context, kernel_object_instance, core);
       result = native::status::DONE;
     } else if constexpr (Kind == svc_direct_kind::EXIT_METHOD) {
-      result = native::exit_in_place<KERNEL, KERNEL_OBJECT, false>(
+      result = native::exit_in_place<KERNEL, KERNEL_OBJECT, false, lean>(
           kernel, kernel_object_instance, thread, *context, core);
     } else if constexpr (Kind == svc_direct_kind::FORWARD_CHILD_EXIT) {
       result = native::exit_in_place<KERNEL, KERNEL_OBJECT, true>(

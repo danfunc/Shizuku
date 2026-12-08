@@ -38,8 +38,16 @@ constexpr uint32_t kObjUHandler = 7u;
 
 struct window_test_kobj : mock_kobj {
   bool m_privileged[OBJECT_COUNT]{};
+  mutable unsigned grant_reads = 0;
   bool privileged_of(uintptr_t id) const {
     return id < OBJECT_COUNT ? m_privileged[id] : false;
+  }
+  shizuku::native::return_region_window return_region(uintptr_t id) const {
+    ++grant_reads;
+    return mock_kobj::return_region(id);
+  }
+  bool return_region_is_closed(uintptr_t id) const {
+    return id >= OBJECT_COUNT || m_region_limit[id] == 0;
   }
 };
 
@@ -343,17 +351,20 @@ struct transition_result {
   unsigned return_caller_calls = 0;
 };
 
-template <typename ArchVariant>
+template <typename ArchVariant, bool Trim = false>
 transition_result<ArchVariant> run_single_transition(
     uint32_t caller_obj, bool caller_priv,
     uint32_t callee_obj, bool callee_priv,
     bool preempt_while_in_callee,
-    bool use_return_stub) {
+    bool use_return_stub, bool revoke_grant = false, bool pending_scrub = false) {
   window_test_kobj kobj;
   configure_objects(kobj);
+  BaseArch::s_trim_object_window = Trim;
   mock_kernel<ArchVariant> kernel;
   stack_arena arena;
   const auto core = make_test_core<ArchVariant>(0);
+  constexpr BaseArch::region_shadow disabled{0x20018006u, 0x20018fe0u};
+  BaseArch::s_fake_mpu_hw[core.index()][BaseArch::REGION_UNUSED] = disabled;
 
   typename mock_kernel<ArchVariant>::THREAD thread;
   typename mock_kernel<ArchVariant>::CONTEXT ctx{};
@@ -405,16 +416,62 @@ transition_result<ArchVariant> run_single_transition(
 
   BaseArch::s_switch_callee_calls = 0;
   BaseArch::s_switch_caller_calls = 0;
-  const auto st = shizuku::native::exit_in_place<mock_kernel<ArchVariant>, window_test_kobj, false>(
-      kernel, kobj, thread, ctx, core);
+  BaseArch::s_resume_scrub[core.index()] = pending_scrub;
+  kobj.grant_reads = 0;
+  const auto st = shizuku::native::exit_in_place<
+      mock_kernel<ArchVariant>, window_test_kobj, false, Trim>(kernel, kobj, thread, ctx, core);
   assert(st == shizuku::native::status::DONE);
 
+  if (revoke_grant || pending_scrub || Trim) {
+    const bool skip = (Trim && !caller_priv && !pending_scrub) ||
+                      (caller_priv && callee_priv && kobj.return_region_is_closed(caller_obj));
+    assert(kobj.grant_reads == (skip ? 0u : 1u));
+    assert(ctx.region_base == (skip ? 0u : kobj.m_region_base[caller_obj]));
+    assert(ctx.region_limit == (skip ? 0u : kobj.m_region_limit[caller_obj]));
+  }
+  if (revoke_grant) {
+    // Model publication by the other core after the pop and before the final grant read.
+    kobj.m_region_base[caller_obj] = 0;
+    kobj.m_region_limit[caller_obj] = 0;
+  }
   res.return_callee_calls = BaseArch::s_switch_callee_calls;
   res.return_caller_calls = BaseArch::s_switch_caller_calls;
 
+  const unsigned reads_before_resume = kobj.grant_reads;
   drive_prepare_resume(thread, core, kobj, arena);
+  assert(kobj.grant_reads == reads_before_resume + (caller_priv ? 0u : 1u));
   res.after_return = capture_snapshot(thread, ctx, core.index());
+  assert(res.after_return.hw[BaseArch::REGION_UNUSED] == disabled);
   return res;
+}
+
+void test_direct_exit_grant_refresh() {
+  for (const bool revoke : {false, true}) {
+    for (const bool pending_scrub : {false, true}) {
+      const auto c0 = run_single_transition<NewArch>(
+          kObjU1, false, kObjU2, false, false, true, revoke, pending_scrub);
+      const auto trim = run_single_transition<NewArch, true>(
+          kObjU1, false, kObjU2, false, false, true, revoke, pending_scrub);
+      assert_snapshot_match(c0.after_entry, trim.after_entry, true, kObjU2);
+      assert_snapshot_match(c0.after_return, trim.after_return, true, kObjU1);
+      assert(trim.after_return.region_base == (revoke ? 0u : 0x10100000u));
+      assert(trim.after_return.region_limit == (revoke ? 0u : 0x10100200u));
+      assert((trim.after_return.hw[BaseArch::GRANT_REGION_INDEX].rlar != 0) == !revoke);
+      if (revoke) {
+        const auto old_grant = BaseArch::grant_window_entry(0x10100000u, 0x10100200u);
+        // U2 ran with its own grant. Closing it writes RLAR and retains its physical RBAR.
+        assert(trim.after_return.hw[BaseArch::GRANT_REGION_INDEX].rbar ==
+               trim.after_entry.hw[BaseArch::GRANT_REGION_INDEX].rbar);
+        assert(trim.after_return.hw[BaseArch::GRANT_REGION_INDEX].rbar != old_grant.rbar);
+      }
+    }
+  }
+  for (const auto caller : {kObjP1, kObjP2}) {
+    const auto callee = caller == kObjP1 ? kObjP2 : kObjP1;
+    const auto c0 = run_single_transition<NewArch>(caller, true, callee, true, false, false);
+    const auto trim = run_single_transition<NewArch, true>(caller, true, callee, true, false, false);
+    assert_snapshot_match(c0.after_return, trim.after_return, false, caller);
+  }
 }
 
 void test_four_privilege_transitions() {
@@ -674,10 +731,11 @@ mpu_snapshot run_multilevel_p1_to_u3_unwind_to_p1() {
   return capture_snapshot(thread, ctx, core.index());
 }
 
-template <typename ArchVariant>
+template <typename ArchVariant, bool Trim = false>
 mpu_snapshot run_exit_method_multilevel_dispatch_unwind() {
   window_test_kobj kobj;
   configure_objects(kobj);
+  BaseArch::s_trim_object_window = Trim;
   mock_kernel<ArchVariant> kernel;
   stack_arena arena;
   const auto core = make_test_core<ArchVariant>(0);
@@ -710,11 +768,13 @@ mpu_snapshot run_exit_method_multilevel_dispatch_unwind() {
   f_disp->r12 = 0;
 
   BaseArch::s_switch_caller_calls = 0;
-  const auto st = shizuku::native::exit_in_place<mock_kernel<ArchVariant>, window_test_kobj, false>(
-      kernel, kobj, thread, ctx, core);
+  kobj.grant_reads = 0;
+  const auto st = shizuku::native::exit_in_place<
+      mock_kernel<ArchVariant>, window_test_kobj, false, Trim>(kernel, kobj, thread, ctx, core);
   assert(st == shizuku::native::status::DONE);
   assert(thread.call_stack.depth == 0);
   assert(BaseArch::s_resume_scrub[core.index()]);
+  assert(kobj.grant_reads == 1 && ctx.region_limit == kobj.m_region_limit[kObjU1]);
   if constexpr (shizuku::arch_object_window_at_resume<ArchVariant>()) {
     assert(BaseArch::s_switch_caller_calls == 0);
   } else {
@@ -1075,6 +1135,10 @@ void test_unprivileged_resume_metadata_preserved() {
 int main() {
   printf("Starting armv8m_object_window_resume_test...\n");
   test_four_privilege_transitions();
+  test_direct_exit_grant_refresh();
+  const auto c0_unwind = run_exit_method_multilevel_dispatch_unwind<NewArch>();
+  const auto trim_unwind = run_exit_method_multilevel_dispatch_unwind<NewArch, true>();
+  assert_snapshot_match(c0_unwind, trim_unwind, true, kObjU1);
   test_descriptor_calls();
   test_multilevel_unwinds();
   test_error_paths();

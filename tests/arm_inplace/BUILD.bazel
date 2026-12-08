@@ -121,6 +121,7 @@ cc_test(
     defines = ["SHIZUKU_RP2350_SVC_BREAKDOWN=0"],
     deps = [
         "//:internal_headers",
+        "//arch/armv8m:object_window",
     ],
 )
 

@@ -11,6 +11,7 @@
 #include "shizuku/armv8m_abi.hpp"
 #include "shizuku/core_num.hpp"
 #include "shizuku/svc_inline_cnt.hpp"
+#include "object_window.hpp"
 
 // ARMv8-M mainline (Cortex-M33 / RP2350) の arch バックエンド。
 // 文脈退避・復帰・戻り口・スレッドモード移行の実体は armv8m_ctx.S。
@@ -781,16 +782,9 @@ public:
   static bool snapshot_object_window(uint32_t id, object_protection_window &copy,
                                      uint32_t &version) {
     if (id >= kMaxObjectWindows) return false;
-    const uint32_t before = __atomic_load_n(&s_object_window_seq[id], __ATOMIC_SEQ_CST);
-    if (before & 1u) return false;
-    const auto &window = s_object_windows[id];
-    copy.owner_id = __atomic_load_n(&window.owner_id, __ATOMIC_SEQ_CST);
-    copy.data.rbar = __atomic_load_n(&window.data.rbar, __ATOMIC_SEQ_CST);
-    copy.data.rlar = __atomic_load_n(&window.data.rlar, __ATOMIC_SEQ_CST);
-    copy.mmio.rbar = __atomic_load_n(&window.mmio.rbar, __ATOMIC_SEQ_CST);
-    copy.mmio.rlar = __atomic_load_n(&window.mmio.rlar, __ATOMIC_SEQ_CST);
-    version = __atomic_load_n(&s_object_window_seq[id], __ATOMIC_SEQ_CST);
-    return before == version && !(version & 1u);
+    return armv8m_detail::snapshot_window<true>(
+        s_object_windows[id], s_object_window_seq[id], copy, version,
+        [](const uint32_t &word) { return __atomic_load_n(&word, __ATOMIC_SEQ_CST); });
   }
 
   // 窓の書込みは例外復帰の前にしか呼ばれない。例外復帰は文脈同期イベントなので ISB は要らず、
@@ -986,21 +980,12 @@ private:
   }
 
   static void ensure_object_window(uint32_t id, uint32_t core) {
-    uint32_t &programmed = s_programmed_object[core];
-    uint32_t version = id < kMaxObjectWindows
-        ? __atomic_load_n(&s_object_window_seq[id], __ATOMIC_ACQUIRE) : 1u;
-    if (programmed == id && !(version & 1u) && s_programmed_object_seq[core] == version)
-      return;
-    object_protection_window copy{};
-    if (!snapshot_object_window(id, copy, version)) {
-      region_program(core, REGION_DATA, 0, 0);
-      region_program(core, REGION_MMIO, 0, 0);
-      programmed = 0xFFFFFFFFu;
-      return;
-    }
-    apply_object_window(copy, core);
-    programmed = id;
-    s_programmed_object_seq[core] = version;
+    armv8m_detail::ensure_window(
+        id, s_programmed_object[core], s_programmed_object_seq[core],
+        s_object_windows, s_object_window_seq,
+        [](const uint32_t &word) { return __atomic_load_n(&word, __ATOMIC_ACQUIRE); },
+        [](const uint32_t &word) { return __atomic_load_n(&word, __ATOMIC_SEQ_CST); },
+        [core](const object_protection_window &window) { apply_object_window(window, core); });
   }
 
   template <class Frame>

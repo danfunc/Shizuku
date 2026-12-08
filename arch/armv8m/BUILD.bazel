@@ -9,7 +9,13 @@ cc_library(
     deps = [
         "//arch:ppb",
         "//:arch_headers",
+        ":object_window",
     ],
+)
+
+cc_library(
+    name = "object_window",
+    hdrs = ["object_window.hpp"],
 )
 
 # MPU レジスタに触らず、窓の前計算値と戻り先の権威 (台帳) だけを host で縛る。
@@ -20,6 +26,13 @@ cc_test(
         ":headers",
         "//:internal_headers",
     ],
+)
+
+cc_test(
+    name = "object_window_direct_trim_test",
+    srcs = ["object_window_direct_trim_test.cpp"],
+    copts = ["-std=c++20"],
+    deps = [":object_window"],
 )
 
 # 文脈退避・復帰・戻り口の asm のみ。C++ のフック (systick / svc / fault など) の実体は

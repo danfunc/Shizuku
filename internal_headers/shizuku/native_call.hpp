@@ -222,7 +222,8 @@ template <class A, bool WithResult, class Context>
 // call の段なのに call_count == 0 なら何も変えず false (不変条件の破れ)。CheckCallCount == false は
 // 呼び出し側が d == 0 かつ 1 段戻りの call_count != 0 を既に確認済みの経路専用。
 // scrub は再開フレームの目印 (出口でレジスタを消すか): callee が自分の意思で戻らない巻き戻しのときだけ true。
-template <class K, class KObj, bool CheckCallCount = true, bool WithResult = false>
+template <class K, class KObj, bool CheckCallCount = true, bool WithResult = false,
+          bool RefreshGrantOnResume = false>
 [[gnu::always_inline]] inline bool pop_in_place_impl(
     KObj &kobj, typename K::THREAD &thread, typename K::CONTEXT &context,
     typename K::FRAME *&frame, bool restore, bool scrub,
@@ -298,8 +299,15 @@ template <class K, class KObj, bool CheckCallCount = true, bool WithResult = fal
           context, ret_pc, ret_sp, caller_privileged, scrub, core, error, value);
       // resume_frame_at has already set the context window to {0, 0}.
       if (!closed) {
-        const auto window = kobj.return_region(caller_object);
-        A::set_region_window(context, window.base, window.limit);
+        // Direct SVC refreshes the resumed U activation's grant before exception return.
+        // A pending scrub defers that resume and needs the ordinary context update.
+        bool read_grant = true;
+        if constexpr (RefreshGrantOnResume)
+          read_grant = caller_privileged || scrub || A::s_resume_scrub[core.index()];
+        if (read_grant) {
+          const auto window = kobj.return_region(caller_object);
+          A::set_region_window(context, window.base, window.limit);
+        }
       } else if constexpr (!requires { A::GRANT_REGION_INDEX; }) {
         A::set_region_window(context, 0, 0);
       }
@@ -696,11 +704,12 @@ requires (!arch_has_core_num<typename K::ARCH>)
 // (= 呼び先を積む前の深さ) を d とする。27 は専用 HANDLER からだけ (parent_ledger 権限)。
 // 検査は primitive RETURN と同じ (validate_return_depth)。弾いたら 1 枚も落とさず
 // UNWIND_REJECTED + kernel_error を返す。
-template <class K, class KObj, bool Forward>
+template <class K, class KObj, bool Forward, bool RefreshGrantOnResume = false>
 [[gnu::always_inline]] inline status exit_in_place(K &kernel, KObj &kobj, typename K::THREAD &thread,
                                                    typename K::CONTEXT &context,
                                                    core_arg_t<typename K::ARCH> core) {
   using A = typename K::ARCH;
+  static_assert(!RefreshGrantOnResume || (!Forward && arch_object_window_at_resume<A>()));
   if constexpr (arch_call_in_place<A>()) {
     typename K::FRAME *frame = context.sp;
     const uint32_t depth = thread.call_stack.depth;
@@ -732,7 +741,7 @@ template <class K, class KObj, bool Forward>
       if (depth == 1u && floor == 0u) {
         const uintptr_t value = A::arg(*frame, 2);
         const uintptr_t error = A::arg(*frame, 3);
-        if (!pop_in_place_impl<K, KObj, false, true>(
+        if (!pop_in_place_impl<K, KObj, false, true, RefreshGrantOnResume>(
                 kobj, thread, context, frame, true, Forward, core, error, value))
           return status::CORRUPT;
         return status::DONE;
@@ -751,7 +760,7 @@ template <class K, class KObj, bool Forward>
     if constexpr (!Forward && requires { A::GRANT_REGION_INDEX; }) {
       // A validated single pop needs neither an unwind loop nor a scrub.
       if (count == 1) {
-        if (!pop_in_place_impl<K, KObj, true, true>(
+        if (!pop_in_place_impl<K, KObj, true, true, RefreshGrantOnResume>(
                 kobj, thread, context, frame, true, false, core, error, value))
           return status::CORRUPT;
         return status::DONE;

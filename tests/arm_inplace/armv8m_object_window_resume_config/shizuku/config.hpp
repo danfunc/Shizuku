@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "arch/armv8m/object_window.hpp"
 #include "shizuku/core_num.hpp"
 #include "shizuku/kernel_abi.hpp"
 #include "shizuku/object_api.hpp"
@@ -251,6 +252,7 @@ struct armv8m_window_host_base {
   static inline region_shadow s_fake_mpu_hw[2][MPU_REGION_COUNT] = {};
   static inline bool s_mpu_dirty[2] = {};
   static inline bool s_resume_scrub[2] = {};
+  static inline bool s_trim_object_window = false;
 
   static inline unsigned s_switch_callee_calls = 0;
   static inline unsigned s_switch_caller_calls = 0;
@@ -258,6 +260,7 @@ struct armv8m_window_host_base {
   static inline unsigned s_dsb_calls[2] = {};
 
   static void reset_mpu_state() {
+    s_trim_object_window = false;
     for (auto &w : s_object_windows) w = {};
     for (auto &seq : s_object_window_seq) seq = 0;
     for (size_t c = 0; c < 2; ++c) {
@@ -324,7 +327,6 @@ struct armv8m_window_host_base {
       s_fake_mpu_hw[core][index].rbar = rbar;
       s_fake_mpu_hw[core][index].rlar = rlar;
     } else {
-      s_fake_mpu_hw[core][index].rbar = 0;
       s_fake_mpu_hw[core][index].rlar = 0;
     }
     const auto want = canonical_region(rbar, rlar);
@@ -360,6 +362,15 @@ struct armv8m_window_host_base {
   }
 
   static void ensure_object_window(uint32_t id, uint32_t core) {
+    if (s_trim_object_window) {
+      armv8m_detail::ensure_window(
+          id, s_programmed_object[core], s_programmed_object_seq[core],
+          s_object_windows, s_object_window_seq,
+          [](const uint32_t &word) { return __atomic_load_n(&word, __ATOMIC_ACQUIRE); },
+          [](const uint32_t &word) { return __atomic_load_n(&word, __ATOMIC_SEQ_CST); },
+          [core](const object_protection_window &window) { apply_object_window(window, core); });
+      return;
+    }
     uint32_t &programmed = s_programmed_object[core];
     uint32_t version = id < kMaxObjectWindows
         ? __atomic_load_n(&s_object_window_seq[id], __ATOMIC_ACQUIRE) : 1u;
