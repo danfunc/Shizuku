@@ -242,11 +242,7 @@ shizuku_armv8m_return_stub:
     sub   sp, sp, #64
     movs  r1, #1        // legacy one-pop notification
     movs  r3, #0        // a3 = エラーコード 0 (成功)
-    movs  r3, #0xA5
-    lsls  r3, r3, #8
-    adds  r3, #0x5A
-    mov   r12, r3       // RETURN_STUB_MARKER
-    movs  r3, #0        // keep the RETURN error argument clear; marker lives in r12
+    movw  r12, #0xA55A  // RETURN_STUB_MARKER
     movs  r0, #2        // a0 = RETURN (kernel_abi.hpp と static_assert で両縛り)
     svc   0
     // 戻ってきた = 巻き戻しが弾かれた。r0/r1 (error, depth) はそのまま渡す。b だと到達距離の外 (コピー先から
