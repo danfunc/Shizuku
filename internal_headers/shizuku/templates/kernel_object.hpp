@@ -470,6 +470,7 @@ public:
            sequence_snapshot::read_end(row.seq, before);
   }
 
+  template <bool ClosedFastPath = false>
   [[gnu::always_inline]] inline region_window return_region(uintptr_t id) const {
     if constexpr (KERNEL::CORE_COUNT == 1) {
       if (id >= OBJECT_COUNT_T || !m_objects[id].created) return {0, 0};
@@ -483,9 +484,15 @@ public:
       for (unsigned attempt = 0; attempt < 3; ++attempt) {
         const uint32_t before = sequence_snapshot::read_begin(row.seq);
         if (before & 1u) continue;
+        const uint32_t limit = sequence_snapshot::load(row.region_limit);
+        if constexpr (ClosedFastPath) {
+          if (limit == 0) {
+            if (sequence_snapshot::read_end(row.seq, before)) return {0, 0};
+            continue;
+          }
+        }
         const bool created = sequence_snapshot::load(row.created);
         const uint32_t base = sequence_snapshot::load(row.region_base);
-        const uint32_t limit = sequence_snapshot::load(row.region_limit);
         if (!sequence_snapshot::read_end(row.seq, before)) continue;
         return created ? region_window{base, limit} : region_window{0, 0};
       }

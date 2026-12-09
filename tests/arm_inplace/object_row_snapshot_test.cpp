@@ -89,12 +89,18 @@ int main() {
   assert(access::begin(o, 2));
   access::set_grant_limit(o, 2, 0);
   assert(!o.return_region_is_closed(2)); // zero from an uncommitted row
+  const auto unstable = o.return_region<true>(2);
+  assert(unstable.base == 0 && unstable.limit == 0);
   access::end(o, 2);
   assert(o.return_region_is_closed(2)); // stable zero, even with the old base
+  const auto closed = o.return_region<true>(2);
+  assert(closed.base == 0 && closed.limit == 0);
   assert(access::begin(o, 2));
   access::set_grant_limit(o, 2, 0x2000);
   access::end(o, 2);
   assert(!o.return_region_is_closed(2));
+  const auto open = o.return_region<true>(2);
+  assert(open.base == 0x1000 && open.limit == 0x2000);
   access::sequence(o, 2, 1);
   assert(!access::begin(o, 2));
   result = o.resolve_method_view(2, 0, 1, error, entry);

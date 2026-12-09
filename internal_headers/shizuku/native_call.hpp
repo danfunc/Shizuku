@@ -304,8 +304,11 @@ template <class K, class KObj, bool CheckCallCount = true, bool WithResult = fal
       }
     }
     if (restore) {
+      constexpr bool fused_grant_read =
+          requires { A::GRANT_REGION_INDEX; kobj.template return_region<true>(caller_object); };
       bool closed = caller_is_dispatch;
-      if constexpr (requires { A::GRANT_REGION_INDEX; kobj.return_region_is_closed(caller_object); }) {
+      if constexpr (!fused_grant_read &&
+                    requires { A::GRANT_REGION_INDEX; kobj.return_region_is_closed(caller_object); }) {
         if (!closed && !scrub && is_call && caller_privileged && A::context_privileged(context))
           closed = kobj.return_region_is_closed(caller_object);
       }
@@ -319,7 +322,12 @@ template <class K, class KObj, bool CheckCallCount = true, bool WithResult = fal
         if constexpr (RefreshGrantOnResume)
           read_grant = caller_privileged || scrub || A::s_resume_scrub[core.index()];
         if (read_grant) {
-          const auto window = kobj.return_region(caller_object);
+          const auto window = [&] {
+            if constexpr (fused_grant_read)
+              return kobj.template return_region<true>(caller_object);
+            else
+              return kobj.return_region(caller_object);
+          }();
           A::set_region_window(context, window.base, window.limit);
         }
       } else if constexpr (!requires { A::GRANT_REGION_INDEX; }) {
