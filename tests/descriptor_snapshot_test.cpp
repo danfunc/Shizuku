@@ -125,39 +125,49 @@ int main() {
     assert(!shizuku::sequence_snapshot::read_end_pair(seq_a, before_a + 1u, seq_b, before_b));
     assert(!shizuku::sequence_snapshot::read_end_pair(seq_a, before_a, seq_b, before_b + 1u));
 
+    uint32_t mt_seq_a = 0, mt_seq_b = 0;
     std::atomic<bool> ready{false};
     std::atomic<bool> done{false};
     uint32_t val_a = 10, val_b = 20;
+    std::atomic<uint32_t> observed_match{0};
     std::atomic<uint32_t> observed_mismatch{0};
     std::thread dual_writer([&] {
       while (!ready.load(std::memory_order_acquire)) std::this_thread::yield();
-      for (uint32_t i = 1; i <= 50'000; ++i) {
+      for (uint32_t i = 1;
+           i <= 50'000 || (observed_mismatch.load(std::memory_order_relaxed) == 0 && i <= 5'000'000);
+           ++i) {
         if (i & 1u) {
-          assert(shizuku::sequence_snapshot::write_begin(seq_a));
+          assert(shizuku::sequence_snapshot::write_begin(mt_seq_a));
           shizuku::sequence_snapshot::store(val_a, 10u + i);
-          shizuku::sequence_snapshot::write_end(seq_a);
+          shizuku::sequence_snapshot::write_end(mt_seq_a);
         } else {
-          assert(shizuku::sequence_snapshot::write_begin(seq_b));
+          assert(shizuku::sequence_snapshot::write_begin(mt_seq_b));
           shizuku::sequence_snapshot::store(val_b, 20u + i);
-          shizuku::sequence_snapshot::write_end(seq_b);
+          shizuku::sequence_snapshot::write_end(mt_seq_b);
         }
+        if (i > 50'000 && (i & 1023u) == 0u) std::this_thread::yield();
       }
       done.store(true, std::memory_order_release);
     });
     ready.store(true, std::memory_order_release);
     while (!done.load(std::memory_order_acquire)) {
-      const uint32_t sa = shizuku::sequence_snapshot::read_begin(seq_a);
-      const uint32_t sb = shizuku::sequence_snapshot::read_begin(seq_b);
+      const uint32_t sa = shizuku::sequence_snapshot::read_begin(mt_seq_a);
+      const uint32_t sb = shizuku::sequence_snapshot::read_begin(mt_seq_b);
       if ((sa & 1u) || (sb & 1u)) continue;
       const uint32_t va = shizuku::sequence_snapshot::load(val_a);
       const uint32_t vb = shizuku::sequence_snapshot::load(val_b);
-      if (shizuku::sequence_snapshot::read_end_pair(seq_a, sa, seq_b, sb)) {
-        assert((va == 10u || (va > 10u && ((va - 10u) & 1u) == 1u)));
-        assert((vb == 20u || (vb > 20u && ((vb - 20u) & 1u) == 0u)));
+      if (shizuku::sequence_snapshot::read_end_pair(mt_seq_a, sa, mt_seq_b, sb)) {
+        const uint32_t expected_a = sa == 0u ? 10u : 10u + (sa - 1u);
+        const uint32_t expected_b = sb == 0u ? 20u : 20u + sb;
+        assert(va == expected_a);
+        assert(vb == expected_b);
+        observed_match.fetch_add(1, std::memory_order_relaxed);
       } else {
         observed_mismatch.fetch_add(1, std::memory_order_relaxed);
       }
     }
     dual_writer.join();
+    assert(observed_match.load(std::memory_order_relaxed) >= 1u);
+    assert(observed_mismatch.load(std::memory_order_relaxed) >= 1u);
   }
 }
