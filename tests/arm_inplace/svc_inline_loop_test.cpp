@@ -152,6 +152,7 @@ void verify_roundtrip(uint32_t caller, uint32_t callee, bool use_descriptor,
   assert(TestArch::context_unprivileged(ctx) == !kobj.m_privileged[caller]);
 
   ctx.stack_ceiling = arena.host_top();
+  const auto entry_psplim = ctx.psplim;
   if (use_descriptor) {
     auto &descriptor = kobj.m_descriptors[caller][desc_slot];
     const auto target_generation = descriptor.target_generation;
@@ -181,6 +182,7 @@ void verify_roundtrip(uint32_t caller, uint32_t callee, bool use_descriptor,
   assert(thread.native_route);
   assert(ctx.sp->r0 == 41u);
   drive_prepare_resume(thread, core, kobj, arena);
+  assert(ctx.sp == frame && ctx.psplim == entry_psplim);
   assert(TestArch::context_unprivileged(ctx) == !kobj.m_privileged[callee]);
 
   // Simulate callee body returning arg + 1 via EXIT_METHOD (API 2) return stub.

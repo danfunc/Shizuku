@@ -72,8 +72,14 @@ template <svc_direct_kind Kind = svc_direct_kind::GET_CURRENT>
   probe(5, exc_return, api);
   // No ISB: the exception return that follows is a context synchronization event, and
   // CONTROL.nPRIV only matters to Thread mode (the handler stays privileged).
-  asm volatile("msr psp, %0\nmsr psplim, %1\nmsr control, %2"
-      :: "r"(context->sp), "r"(context->psplim), "r"(next_control) : "memory");
+  if constexpr (Kind == svc_direct_kind::CALL_METHOD || Kind == svc_direct_kind::CALL_DESCRIPTOR) {
+    // Direct CALL edits the stacked PC and LR at the entry PSP. It neither
+    // switches threads nor changes the thread's stack limit.
+    asm volatile("msr control, %0" :: "r"(next_control) : "memory");
+  } else {
+    asm volatile("msr psp, %0\nmsr psplim, %1\nmsr control, %2"
+        :: "r"(context->sp), "r"(context->psplim), "r"(next_control) : "memory");
+  }
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
   if constexpr (Kind == svc_direct_kind::CALL_METHOD ||
                 Kind == svc_direct_kind::CALL_DESCRIPTOR) {
