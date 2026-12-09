@@ -153,10 +153,22 @@ void verify_roundtrip(uint32_t caller, uint32_t callee, bool use_descriptor,
 
   ctx.stack_ceiling = arena.host_top();
   if (use_descriptor) {
+    auto &descriptor = kobj.m_descriptors[caller][desc_slot];
+    const auto target_generation = descriptor.target_generation;
+    descriptor.target_generation++;
     frame->r0 = (uint32_t)shizuku::object_api::CALL_METHOD_DESCRIPTOR;
     frame->r1 = desc_slot;
     frame->r2 = 41u;
-    shizuku::native::call_descriptor_in_place(kernel, thread, ctx, kobj, core);
+    assert(!shizuku::native::try_call_descriptor_in_place(kernel, thread, ctx, kobj, core));
+    assert(frame->r0 == (uint32_t)shizuku::object_error::STALE_DESCRIPTOR);
+    assert(ctx.sp == frame && frame->pc == 0x10000800u);
+    assert(thread.call_stack.depth == 0u && thread.call_stack.call_count == 0u);
+    assert(thread.identity_object() == caller && thread.native_route);
+    descriptor.target_generation = target_generation;
+    frame->r0 = (uint32_t)shizuku::object_api::CALL_METHOD_DESCRIPTOR;
+    frame->r1 = desc_slot;
+    frame->r2 = 41u;
+    assert(shizuku::native::try_call_descriptor_in_place(kernel, thread, ctx, kobj, core));
   } else {
     frame->r0 = (uint32_t)shizuku::object_api::CALL_METHOD;
     frame->r1 = callee;

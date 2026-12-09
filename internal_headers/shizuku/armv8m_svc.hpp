@@ -158,7 +158,7 @@ template <svc_direct_kind Kind>
   // after the hardware resume, so that diagnostic configuration (and every other Kind) stays on the
   // original path, with its original lifetime.
   constexpr bool lean = !service_profile::enabled &&
-      (Kind == svc_direct_kind::CALL_METHOD || Kind == svc_direct_kind::EXIT_METHOD);
+      (is_call || Kind == svc_direct_kind::EXIT_METHOD);
   auto &kernel = kernel_instance;
   // core_num は trap 入口で一度だけ構築され以後引き回される。
   auto &thread = kernel.current_thread_on(core.index());
@@ -186,7 +186,7 @@ template <svc_direct_kind Kind>
     context->control = control;
     if constexpr (is_call) context->stack_ceiling = stack_ceiling(thread);
     [[maybe_unused]] const auto depth = [&] {
-      if constexpr (lean && Kind == svc_direct_kind::CALL_METHOD) return uint32_t{0};
+      if constexpr (lean && is_call) return uint32_t{0};
       else return thread.call_stack.depth;
     }();
     probe(1, exc_return, api);
@@ -198,7 +198,11 @@ template <svc_direct_kind Kind>
         native::call_method_in_place(kernel, thread, *context, kernel_object_instance, core);
       result = native::status::DONE;
     } else if constexpr (Kind == svc_direct_kind::CALL_DESCRIPTOR) {
-      native::call_descriptor_in_place(kernel, thread, *context, kernel_object_instance, core);
+      if constexpr (lean)
+        caller_moved = native::try_call_descriptor_in_place(
+            kernel, thread, *context, kernel_object_instance, core);
+      else
+        native::call_descriptor_in_place(kernel, thread, *context, kernel_object_instance, core);
       result = native::status::DONE;
     } else if constexpr (Kind == svc_direct_kind::EXIT_METHOD) {
       result = native::exit_in_place<KERNEL, KERNEL_OBJECT, false, lean>(

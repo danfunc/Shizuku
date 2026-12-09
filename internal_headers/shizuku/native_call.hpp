@@ -628,7 +628,7 @@ requires (!arch_has_core_num<typename K::ARCH>)
 //   表は [持ち主][index] で引き、呼び先の前計算 (入口・種別・親・窓・特権・instance 世代) で入場する。
 //   trap 内で再試行ループを回さない、錠を取らない、LR/SC を使わない。
 template <class K, class KObj>
-[[gnu::always_inline]] inline void call_descriptor_in_place(K &kernel,
+[[gnu::always_inline]] inline bool try_call_descriptor_in_place(K &kernel,
                                                             typename K::THREAD &thread,
                                                             typename K::CONTEXT &context,
                                                             KObj &kobj,
@@ -642,29 +642,29 @@ template <class K, class KObj>
 
     if (index >= KObj::METHOD_DESCRIPTOR_CAPACITY || caller_id >= KObj::OBJECT_COUNT) {
       A::set_result(frame, (uintptr_t)object_error::BAD_DESCRIPTOR, 0);
-      return;
+      return false;
     }
 
     typename KObj::descriptor_snapshot desc;
     if (!kobj.snapshot_descriptor(caller_id, index, desc)) {
       A::set_result(frame, (uintptr_t)object_error::STALE_DESCRIPTOR, 0);
-      return;
+      return false;
     }
 
     // 読んだ値に対する照合 (順序: BAD_DESCRIPTOR -> STALE_DESCRIPTOR)
     const uint32_t callee = desc.view.id;
     if (callee == KObj::DESCRIPTOR_NONE || callee >= KObj::OBJECT_COUNT) {
       A::set_result(frame, (uintptr_t)object_error::BAD_DESCRIPTOR, 0);
-      return;
+      return false;
     }
     if (desc.owner_generation != caller_generation) {
       A::set_result(frame, (uintptr_t)object_error::STALE_DESCRIPTOR, 0);
-      return;
+      return false;
     }
     const uint32_t version = kobj.object_version(callee);
     if (version == 0 || desc.target_generation != version) {
       A::set_result(frame, (uintptr_t)object_error::STALE_DESCRIPTOR, 0);
-      return;
+      return false;
     }
 
     // 読んだ値から入場する。
@@ -676,13 +676,25 @@ template <class K, class KObj>
                                            ? object_error::NO_STACK
                                            : object_error::BAD_DESCRIPTOR),
                     0);
-      return;
+      return false;
     }
     // enter_in_place は pc/ra/tag と context/台帳だけを書き、引数欄を触らない。
     // 検査がすべて通ったあとで前からずらす。6 引数 (ARM では 1 引数) を入口処理をまたいでレジスタに
     // 保持する必要がなく、失敗時にも caller の入力はそのまま残る (応答 a0/a1 または r0/r1 以外)。
     A::move_descriptor_arguments(frame);
+    return true;
+  } else {
+    return false;
   }
+}
+
+template <class K, class KObj>
+[[gnu::always_inline]] inline void call_descriptor_in_place(K &kernel,
+                                                            typename K::THREAD &thread,
+                                                            typename K::CONTEXT &context,
+                                                            KObj &kobj,
+                                                            core_arg_t<typename K::ARCH> core) {
+  (void)try_call_descriptor_in_place<K, KObj>(kernel, thread, context, kobj, core);
 }
 
 template <class K, class KObj>
