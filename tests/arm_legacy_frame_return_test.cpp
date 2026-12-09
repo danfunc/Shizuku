@@ -3,11 +3,19 @@
 
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace shizuku {
 KERNEL kernel_instance;
 KERNEL_OBJECT kernel_object_instance;
+
+// This single-threaded fixture installs its initial handler at ID 0.
+template <> void KERNEL_OBJECT::table_lock() {}
+template <> void KERNEL_OBJECT::table_unlock() {}
+template <> void KERNEL_OBJECT::set_native_handler_denial(uint32_t, bool) {
+  std::abort(); // Handler replacement is exercised by the real-object host test.
+}
 
 namespace selftest {
 struct dispatcher_test_access {

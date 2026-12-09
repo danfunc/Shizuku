@@ -47,6 +47,13 @@ extern KERNEL_OBJECT kernel_object_instance;
 #else
 KERNEL_OBJECT kernel_object_instance;
 
+// This single-threaded fixture installs its initial handler at ID 0.
+template <> void KERNEL_OBJECT::table_lock() {}
+template <> void KERNEL_OBJECT::table_unlock() {}
+template <> void KERNEL_OBJECT::set_native_handler_denial(uint32_t, bool) {
+  std::abort(); // Handler replacement is exercised by the real-object host test.
+}
+
 // 本物の callee_request (handler.cpp) は object_protection など kobj 全体に依存して
 // host 試験には繋がらない。ここでは試験が据えた表から、同じ形の要求を作る。
 template <>
