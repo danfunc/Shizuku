@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 namespace shizuku {
 KERNEL kernel_instance;
@@ -24,6 +25,8 @@ struct dispatcher_test_access {
     auto &obj = kernel_object_instance.m_objects[id];
     obj.created = true;
     obj.flags = 0;
+    obj.native_call_flags = id == KERNEL_OBJECT::KERNEL_OBJECT_ID
+                                ? KERNEL_OBJECT::ROW_FLAG_NATIVE_CALL_DENIED : 0;
     obj.kind = kind;
     obj.creator_object = creator;
     obj.kernel_role = false;
@@ -37,6 +40,17 @@ struct dispatcher_test_access {
 
   static bool object_native_route(uint32_t id) {
     return kernel_object_instance.m_objects[id].native_route;
+  }
+
+  static bool native_call_denied(uint32_t id) {
+    return (kernel_object_instance.m_objects[id].native_call_flags &
+            KERNEL_OBJECT::ROW_FLAG_NATIVE_CALL_DENIED) != 0;
+  }
+
+  static object_error create_descriptor_error(uint32_t id) {
+    object_error error{};
+    kernel_object_instance.create_method_descriptor(id, 0, error);
+    return error;
   }
 
   static bool descriptor_native_route(uint32_t owner, uint32_t index) {
@@ -145,7 +159,7 @@ static uint32_t count_dispatch_frames(const KERNEL::THREAD &t) {
   return n;
 }
 
-int main() {
+int main(int argc, char **argv) {
   constexpr uint32_t ROOT_KOBJ_ID = KERNEL_OBJECT::KERNEL_OBJECT_ID;
   constexpr uint32_t ROOT_APP_ID = KERNEL_OBJECT::ROOT_OBJECT;
   constexpr uint32_t NATIVE_CHILD_ID = 10;
@@ -219,6 +233,49 @@ int main() {
     *frame = {};
     frame->mepc = CALLER_PC;
   };
+
+  if (argc == 2 && std::strcmp(argv[1], "--handler-switch") == 0) {
+    reset_thread0(ROOT_APP_ID, object_kind::PLAIN, ROOT_KOBJ_ID, ROOT_HANDLER_ENTRY);
+    auto native_call = [&](uint32_t id) {
+      frame->a1 = id;
+      frame->a2 = 0;
+      frame->a3 = 42;
+      return native::try_call_method_in_place(kernel_instance, thread, *ctx,
+                                              kernel_object_instance, no_core{});
+    };
+    assert(access::native_call_denied(ROOT_KOBJ_ID));
+    assert(!access::native_call_denied(NATIVE_CHILD_ID));
+    const auto version_before = kernel_object_instance.object_version(NATIVE_CHILD_ID);
+    kernel_instance.set_object_handler(NATIVE_CHILD_ENTRY, NATIVE_CHILD_ID);
+    assert(kernel_instance.svc_handler_object() == NATIVE_CHILD_ID);
+    assert(!access::native_call_denied(ROOT_KOBJ_ID));
+    assert(access::native_call_denied(NATIVE_CHILD_ID));
+    assert(!native_call(NATIVE_CHILD_ID));
+    assert(frame->a0 == (uintptr_t)object_error::BAD_OBJECT);
+    assert(ctx->sp == frame && frame->mepc == CALLER_PC && thread.call_stack.depth == 0);
+    assert(access::create_descriptor_error(NATIVE_CHILD_ID) == object_error::BAD_OBJECT);
+    const auto handler_version = kernel_object_instance.object_version(NATIVE_CHILD_ID);
+    assert(handler_version == version_before + 1);
+    const auto replacement_entry = NATIVE_CHILD_ENTRY + 16u;
+    kernel_instance.set_object_handler(replacement_entry, NATIVE_CHILD_ID);
+    assert(kernel_instance.object_handler_entry() == replacement_entry);
+    assert(access::native_call_denied(NATIVE_CHILD_ID));
+    assert(kernel_object_instance.object_version(NATIVE_CHILD_ID) == handler_version);
+    frame->a1 = 0;
+    native::call_descriptor_in_place(kernel_instance, thread, *ctx, kernel_object_instance);
+    assert(frame->a0 == (uintptr_t)object_error::STALE_DESCRIPTOR);
+    assert(ctx->sp == frame && thread.call_stack.depth == 0);
+
+    kernel_instance.set_object_handler(ROOT_HANDLER_ENTRY, ROOT_KOBJ_ID);
+    assert(access::native_call_denied(ROOT_KOBJ_ID));
+    assert(!access::native_call_denied(NATIVE_CHILD_ID));
+    frame->a1 = 0;
+    native::call_descriptor_in_place(kernel_instance, thread, *ctx, kernel_object_instance);
+    assert(frame->a0 == (uintptr_t)object_error::STALE_DESCRIPTOR && thread.call_stack.depth == 0);
+    assert(native_call(NATIVE_CHILD_ID));
+    assert(thread.call_stack.depth == 1 && thread.identity_object() == NATIVE_CHILD_ID);
+    return 0;
+  }
 
   // 1. Native thread: API 4 (CALL_METHOD) and API 2 (EXIT_METHOD) enter direct
   //    route with zero kernel-object dispatch frames.

@@ -171,8 +171,17 @@ template <> SHIZUKU_SVC_RAM KERNEL::CONTEXT *KERNEL::current_context() {
 
 template <> void KERNEL::set_object_handler(uintptr_t entry_pc,
                                             uint32_t object_id) {
+  // Publish the new denial before changing the handler, and clear the old one
+  // afterwards. Lock-free CALL_METHOD can see both rows denied during the switch.
+  kernel_object_instance.table_lock();
+  const uint32_t previous_object = m_object_svc_handler_object;
+  if (previous_object != object_id)
+    kernel_object_instance.set_native_handler_denial(object_id, true);
   m_object_svc_handler = entry_pc;
   m_object_svc_handler_object = object_id;
+  if (previous_object != object_id)
+    kernel_object_instance.set_native_handler_denial(previous_object, false);
+  kernel_object_instance.table_unlock();
   if (m_threads != nullptr) {
     for (uint32_t i = 0; i < m_thread_count; ++i) {
       THREAD &t = m_threads[i].thread;

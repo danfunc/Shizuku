@@ -177,6 +177,7 @@ template <> void KERNEL_OBJECT::init() {
     m_objects[id].seq = 0;
     m_objects[id].created = false;
     m_objects[id].flags = 0;
+    m_objects[id].native_call_flags = 0;
     m_objects[id].creator_object = (uint32_t)NO_OBJECT;
     m_objects[id].kernel_role = (id == KERNEL_OBJECT_ID);
     m_objects[id].region_base = 0;
@@ -238,6 +239,8 @@ template <> void KERNEL_OBJECT::init() {
   // ★svc ハンドラを務めるのはこのオブジェクト = 種別は HANDLER。カーネルが
   //   「0 番だから」で決めるのではなく、**こちらが役として宣言する**。
   //   差し替えや多重化をするときも、変わるのはこの宣言だけで済む。
+  if (kernel_instance.svc_handler_object() < OBJECT_COUNT)
+    m_objects[kernel_instance.svc_handler_object()].native_call_flags = ROW_FLAG_NATIVE_CALL_DENIED;
   m_objects[KERNEL_OBJECT_ID].kind = object_kind::HANDLER;
   m_objects[KERNEL_OBJECT_ID].parent_handler_object = (uint32_t)KERNEL_OBJECT_ID;
   m_objects[KERNEL_OBJECT_ID].parent_handler_entry = handler_entry();
@@ -476,6 +479,8 @@ uintptr_t KERNEL_OBJECT::create_object(uintptr_t id, uintptr_t entry,
       row_store(m_objects[id].flags,
           (uint32_t)(flags & ~(OBJECT_REPLACE | INTERNAL_FLAG_HANDLER |
                                INTERNAL_FLAG_KERNEL_ROLE)));
+      row_store(m_objects[id].native_call_flags,
+          id == kernel_instance.svc_handler_object() ? ROW_FLAG_NATIVE_CALL_DENIED : uint8_t{0});
       if (current_generation == 0 || replace) {
         __atomic_store_n(&m_objects[id].generation, current_generation + 1u, __ATOMIC_RELEASE);
       }
@@ -679,9 +684,7 @@ uintptr_t KERNEL_OBJECT::create_method_descriptor(uintptr_t target_id,
   }
   // ★偽装防止 (CALL_METHOD_DESCRIPTOR の入場から移した): KERNEL_OBJECT 種別や root ハンドラの ID は
   //   一般の呼び先にできない。記述子の呼び先は作成時に前計算して写し (publish_descriptor)、U が書ける値は
-  //   無いので、呼出しのたびに調べず作成で一度だけ拒否する。root ハンドラの ID は起動時に
-  //   set_object_handler で一度決まる前提 (firmware/main.cpp:495,661 ほか)。行の kind が作成後に変わる経路が
-  //   あれば、この前提は崩れる (未確認: 報告参照)。
+  //   無いので作成時に拒否する。登録が変わると、新ハンドラ宛の既存記述子は世代更新で失効する。
   if (object_kind_of(target_id) == object_kind::KERNEL_OBJECT ||
       target_id == kernel_instance.svc_handler_object()) {
     error = object_error::BAD_OBJECT;
@@ -1119,6 +1122,25 @@ uintptr_t KERNEL_OBJECT::kill_thread(uintptr_t thread, object_error &error) {
 // ★1 コアのときは無償だった相互排除を、2 コアでは明示的に取る (kernel_object.hpp)。
 //   区間は短く、**syscall を含まない**ものだけ。握ったまま実行権を手放すと、
 //   相手のコアが「走っていない持ち主」を待って回り続ける。
+template <> void KERNEL_OBJECT::set_native_handler_denial(uint32_t id, bool registered) {
+  if (id >= OBJECT_COUNT) return;
+  auto &row = m_objects[id];
+  const bool denied = registered || row_load(row.kind) == object_kind::KERNEL_OBJECT;
+  const uint8_t flags = row_load(row.native_call_flags);
+  const uint8_t next = denied ? flags | ROW_FLAG_NATIVE_CALL_DENIED
+                              : flags & ~ROW_FLAG_NATIVE_CALL_DENIED;
+  if (next == flags) return;
+  const uint32_t generation = row_version(row);
+  // Invalidate descriptors targeting the newly registered handler before it can
+  // run as one. Refuse to publish a handler if either version cannot advance.
+  if ((registered && generation == UINT32_MAX) || !row_write_begin(row))
+    KERNEL::BOARD::panic("cannot update native SVC handler denial");
+  if (registered && generation != 0)
+    __atomic_store_n(&row.generation, generation + 1u, __ATOMIC_RELEASE);
+  row_store(row.native_call_flags, next);
+  row_write_end(row);
+}
+
 template <> SHIZUKU_HOT void KERNEL_OBJECT::table_lock() {
   while (true) {
     if (ARCH::cas32(&m_table_lock, 0u, 1u)) {

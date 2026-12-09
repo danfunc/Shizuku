@@ -163,6 +163,8 @@ public:
   // ★kernel object の役 (kernel_role) の付与。HANDLER と同じく信頼済みの生成者
   //   (ROOT_OBJECT か kernel_role を持つオブジェクト) だけが立てられる。
   static constexpr uintptr_t INTERNAL_FLAG_KERNEL_ROLE = 1u << 3;
+  // Set for KERNEL_OBJECT and the registered SVC handler. Only the kernel may set it.
+  static constexpr uint8_t ROW_FLAG_NATIVE_CALL_DENIED = 1u;
 
   uint32_t object_parent_handler(uint32_t object_id) const {
     if (object_id >= OBJECT_COUNT_T || !row_load(m_objects[object_id].created))
@@ -183,7 +185,7 @@ private:
     // ★名前はここではなく別配列に置く。object_t は呼び出し経路 (created / flags /
     //   methods) で毎回触るので、経路に関係ない名前を混ぜてキャッシュ行を汚さない。
 
-    uint32_t flags; // OBJECT_* の宣言 (生成時に決まり、以後変わらない)
+    uint32_t flags; // OBJECT_* declarations
     // ★**種別**。flags のビットではなく独立したフィールドとして持つ — 「役」は
     //   属性の一つではなく、そのオブジェクトが何であるかそのものだから
     //   (2026-09-05 に第 2 世代の形へ戻した。object_api.hpp の経緯を参照)。
@@ -197,6 +199,7 @@ private:
     //   kind は dispatch の callee_kind の偽装防止のため変えない。
     bool kernel_role;
     bool native_route;
+    uint8_t native_call_flags;
     // ★親 handling object の情報 (解決済み binding: Codex 指摘 5)
     uint32_t parent_handler_object;
     uintptr_t parent_handler_entry;
@@ -258,6 +261,7 @@ public:
     copy.creator_object = load(row.creator_object);
     copy.kernel_role = load(row.kernel_role);
     copy.native_route = load(row.native_route);
+    copy.native_call_flags = load(row.native_call_flags);
     copy.parent_handler_object = load(row.parent_handler_object);
     copy.parent_handler_entry = load(row.parent_handler_entry);
     for (uintptr_t i = 0; i < METHOD_COUNT_T; ++i)
@@ -282,6 +286,7 @@ public:
     uint32_t region_base;
     uint32_t region_limit;
     bool native_route;
+    bool native_call_denied = false;
   };
   // Only the target-row fields needed to construct a callee_view. Keeping this
   // separate from object_t avoids zero-initializing the full table row.
@@ -398,7 +403,9 @@ public:
                        (row.flags & OBJECT_UNPRIVILEGED) == 0,
                        row.region_base,
                        row.region_limit,
-                       row.native_route};
+                       row.native_route,
+                       (row.native_call_flags & ROW_FLAG_NATIVE_CALL_DENIED) != 0 ||
+                           row.kind == object_kind::KERNEL_OBJECT};
   }
   // object が特権で走るか (表の flags から。STACK 方式の戻りで caller の特権を引く)。
   bool privileged_of(uint32_t id) const { return (m_objects[id].flags & OBJECT_UNPRIVILEGED) == 0; }
@@ -645,6 +652,7 @@ public:
       const uint32_t tregion_limit = load(trow.region_limit);
       const uint32_t tinstance_gen = load(trow.instance_generation);
       const bool tnative_route = load(trow.native_route);
+      const uint8_t tnative_call_flags = load(trow.native_call_flags);
       if (!tcreated) {
         error = object_error::BAD_OBJECT;
         return false;
@@ -687,7 +695,8 @@ public:
                         (tflags & OBJECT_UNPRIVILEGED) == 0,
                         tregion_base,
                         tregion_limit,
-                        tnative_route};
+                        tnative_route,
+                        (tnative_call_flags & ROW_FLAG_NATIVE_CALL_DENIED) != 0};
       return true;
     }
   }
@@ -721,6 +730,10 @@ public:
   }
 
 private:
+  friend KERNEL;
+  // Caller holds the object table lock across both row updates and registration.
+  void set_native_handler_denial(uint32_t id, bool registered);
+
   // The compatibility probe inspects a suspended thread's private ledger
   // shape without exposing that inspection through the object API.
   friend struct ::shizuku::selftest::compat_probe_access;

@@ -195,29 +195,38 @@ cc_test(
     ],
 )
 
+NATIVE_ROUTE_TEST_SRCS = [
+    "tests/native_route_test.cpp",
+    "tests/native_route_config/shizuku/config.hpp",
+    "source/kernel/dispatch.cpp",
+    "source/kernel/thread.cpp",
+    "source/kernel_object/handler.cpp",
+    "source/kernel_object/memory.cpp",
+    "source/memory_manager/freestanding.cpp",
+]
+NATIVE_ROUTE_TEST_COPTS = ["-std=c++20", "-iquote", "tests/native_route_config"]
+NATIVE_ROUTE_TEST_DEPS = [
+    ":internal_headers",
+    ":object_ids",
+    "//boards/esp32_c6:headers",
+    "//chips/esp32_c6:headers",
+]
+
 cc_test(
     name = "native_route_test",
-    srcs = [
-        "tests/native_route_test.cpp",
-        "tests/native_route_config/shizuku/config.hpp",
-        "source/kernel/dispatch.cpp",
-        "source/kernel/thread.cpp",
-        "source/kernel_object/handler.cpp",
-        "source/kernel_object/memory.cpp",
-        "source/memory_manager/freestanding.cpp",
-    ],
-    copts = [
-        "-std=c++20",
-        "-iquote",
-        "tests/native_route_config",
-    ],
+    srcs = NATIVE_ROUTE_TEST_SRCS,
+    copts = NATIVE_ROUTE_TEST_COPTS,
     local_defines = ["SHIZUKU_C6_SKELETON_PERMITTED=1"],
-    deps = [
-        ":internal_headers",
-        ":object_ids",
-        "//boards/esp32_c6:headers",
-        "//chips/esp32_c6:headers",
-    ],
+    deps = NATIVE_ROUTE_TEST_DEPS,
+)
+
+cc_test(
+    name = "native_handler_switch_test",
+    srcs = NATIVE_ROUTE_TEST_SRCS,
+    args = ["--handler-switch"],
+    copts = NATIVE_ROUTE_TEST_COPTS,
+    local_defines = ["SHIZUKU_C6_SKELETON_PERMITTED=1"],
+    deps = NATIVE_ROUTE_TEST_DEPS,
 )
 
 # カーネル本体のソース。//:kernel と //:shizuku_kernel (ESP32-C6 の .a) で共有する。

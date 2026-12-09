@@ -449,8 +449,15 @@ template <class K, class KObj>
     //   view を調べる。方法記述子の呼出しは、記述子の作成 (create_method_descriptor) が同じ拒否を
     //   一度だけ済ませてあり、項目はカーネルが書き写した値なので、呼出しのたびには調べない
     //   (via は呼び出し側で定数なので、展開後は枝ごと消える)。
-    if (via != K::LEDGER_DESCRIPTOR_CALL &&
-        (view.kind == object_kind::KERNEL_OBJECT || view.id == kernel.svc_handler_object()))
+    auto is_native_call_denied = [&] {
+      if constexpr (requires { view.native_call_denied; }) {
+        (void)kernel;
+        return view.native_call_denied;
+      } else {
+        return view.kind == object_kind::KERNEL_OBJECT || view.id == kernel.svc_handler_object();
+      }
+    };
+    if (via != K::LEDGER_DESCRIPTOR_CALL && is_native_call_denied())
       return kernel_error::BAD_REQUEST;
     // 深さの上限は stack の大きさで決まる (MAX_DEPTH の検査は無い)。
     const uint32_t depth = stack.depth; // 呼び先の unwind floor
