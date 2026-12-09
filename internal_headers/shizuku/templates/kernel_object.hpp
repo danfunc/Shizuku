@@ -251,20 +251,21 @@ public:
     const object_t &row = m_objects[id];
     const uint32_t before = sequence_snapshot::read_begin(row.seq);
     if (before & 1u) return false;
-    copy.created = row_load(row.created);
-    copy.flags = row_load(row.flags);
-    copy.kind = row_load(row.kind);
-    copy.creator_object = row_load(row.creator_object);
-    copy.kernel_role = row_load(row.kernel_role);
-    copy.native_route = row_load(row.native_route);
-    copy.parent_handler_object = row_load(row.parent_handler_object);
-    copy.parent_handler_entry = row_load(row.parent_handler_entry);
+    using sequence_snapshot::load;
+    copy.created = load(row.created);
+    copy.flags = load(row.flags);
+    copy.kind = load(row.kind);
+    copy.creator_object = load(row.creator_object);
+    copy.kernel_role = load(row.kernel_role);
+    copy.native_route = load(row.native_route);
+    copy.parent_handler_object = load(row.parent_handler_object);
+    copy.parent_handler_entry = load(row.parent_handler_entry);
     for (uintptr_t i = 0; i < METHOD_COUNT_T; ++i)
-      copy.methods[i] = row_load(row.methods[i]);
-    copy.region_base = row_load(row.region_base);
-    copy.region_limit = row_load(row.region_limit);
-    copy.generation = sequence_snapshot::load(row.generation);
-    copy.instance_generation = sequence_snapshot::load(row.instance_generation);
+      copy.methods[i] = load(row.methods[i]);
+    copy.region_base = load(row.region_base);
+    copy.region_limit = load(row.region_limit);
+    copy.generation = load(row.generation);
+    copy.instance_generation = load(row.instance_generation);
     copy.seq = before;
     return sequence_snapshot::read_end(row.seq, before);
   }
@@ -609,81 +610,101 @@ public:
     return row;
   }
   struct method_resolution { bool found; callee_view view; };
-  [[gnu::always_inline]] inline method_resolution resolve_method_view(
+  [[gnu::always_inline]] inline bool resolve_method_view_into(
       uintptr_t id, uintptr_t method, uintptr_t caller_id,
-      object_error &error, method_t &entry) const {
+      object_error &error, method_t &entry, callee_view &out) const {
     if constexpr (KERNEL::CORE_COUNT == 1) {
       const auto *row = find_method_row(id, method, caller_id, error, entry);
-      return row ? method_resolution{true, view_of_row((uint32_t)id, *row)}
-                 : method_resolution{false, {}};
+      if (row == nullptr) return false;
+      out = view_of_row((uint32_t)id, *row);
+      return true;
     } else {
       // 行ごと写さず、判定と入場の形に要る欄だけを seq の間で読む (methods は選んだ 1 本だけ)。
       //   呼び手の行も権限の 2 欄 (created / creator_object) を揃った組で読む必要があるので、
       //   seq で守る (書き手が行を差し替える途中の欄を混ぜて権限を誤判定しないため)。
       if (id >= OBJECT_COUNT_T) {
         error = object_error::BAD_OBJECT;
-        return {false, {}};
+        return false;
       }
       const object_t &trow = m_objects[id];
       const uint32_t tseq = sequence_snapshot::read_begin(trow.seq);
       if (tseq & 1u) {
         error = object_error::BAD_OBJECT;
-        return {false, {}};
+        return false;
       }
-      const bool tcreated = row_load(trow.created);
-      const uint32_t tcreator = row_load(trow.creator_object);
+      using sequence_snapshot::load;
+      const bool tcreated = load(trow.created);
+      const uint32_t tcreator = load(trow.creator_object);
       const bool valid_method = method < METHOD_COUNT_T;
-      const method_t selected = valid_method ? row_load(trow.methods[method]) : nullptr;
-      callee_row_view view_row;
-      view_row.flags = row_load(trow.flags);
-      view_row.kind = row_load(trow.kind);
-      view_row.parent_handler_object = row_load(trow.parent_handler_object);
-      view_row.parent_handler_entry = row_load(trow.parent_handler_entry);
-      view_row.region_base = row_load(trow.region_base);
-      view_row.region_limit = row_load(trow.region_limit);
-      view_row.instance_generation = sequence_snapshot::load(trow.instance_generation);
-      view_row.native_route = row_load(trow.native_route);
+      const method_t selected = valid_method ? load(trow.methods[method]) : nullptr;
+      const uint32_t tflags = load(trow.flags);
+      const object_kind tkind = load(trow.kind);
+      const uint32_t thandler_obj = load(trow.parent_handler_object);
+      const uintptr_t thandler_entry = load(trow.parent_handler_entry);
+      const uint32_t tregion_base = load(trow.region_base);
+      const uint32_t tregion_limit = load(trow.region_limit);
+      const uint32_t tinstance_gen = load(trow.instance_generation);
+      const bool tnative_route = load(trow.native_route);
       if (!tcreated) {
         error = object_error::BAD_OBJECT;
-        return {false, {}};
+        return false;
       }
       if (caller_id >= OBJECT_COUNT_T) {
         error = object_error::NOT_PRIVILEGED;
-        return {false, {}};
+        return false;
       }
       const object_t &crow = m_objects[caller_id];
       const uint32_t cseq = sequence_snapshot::read_begin(crow.seq);
       if (cseq & 1u) {
         error = object_error::BAD_OBJECT;
-        return {false, {}};
+        return false;
       }
-      const bool ccreated = row_load(crow.created);
-      const uint32_t ccreator = row_load(crow.creator_object);
-      if (!sequence_snapshot::read_end(crow.seq, cseq) ||
-          !sequence_snapshot::read_end(trow.seq, tseq)) {
+      const bool ccreated = load(crow.created);
+      const uint32_t ccreator = load(crow.creator_object);
+      if (!sequence_snapshot::read_end_pair(crow.seq, cseq, trow.seq, tseq)) {
         error = object_error::BAD_OBJECT;
-        return {false, {}};
+        return false;
       }
       if (!ccreated || !(ccreator == id || tcreator == caller_id)) {
         error = object_error::NOT_PRIVILEGED;
-        return {false, {}};
+        return false;
       }
       if (!valid_method) {
         error = object_error::BAD_METHOD;
-        return {false, {}};
+        return false;
       }
       if (!selected) {
         error = object_error::UNDECLARED_METHOD;
-        return {false, {}};
+        return false;
       }
       entry = selected;
       error = object_error::OK;
-      return {true, view_of_row((uint32_t)id, view_row)};
+      out = callee_view{(uint32_t)id,
+                        tkind,
+                        thandler_obj,
+                        thandler_entry,
+                        tinstance_gen,
+                        (tflags & OBJECT_UNPRIVILEGED) == 0,
+                        tregion_base,
+                        tregion_limit,
+                        tnative_route};
+      return true;
     }
+  }
+  [[gnu::always_inline]] inline method_resolution resolve_method_view(
+      uintptr_t id, uintptr_t method, uintptr_t caller_id,
+      object_error &error, method_t &entry) const {
+    callee_view view{};
+    if (!resolve_method_view_into(id, method, caller_id, error, entry, view))
+      return {false, {}};
+    return {true, view};
   }
   // 行から世代を読む (object_generation(id) と同じ読み方。id の範囲検査は行を引いた側が済ませている)。
   template <class Row> uint32_t instance_generation_of(const Row &row) const {
-    return generation_load_acquire(const_cast<volatile uint32_t *>(&row.instance_generation));
+    if constexpr (std::is_same_v<Row, callee_row_view>)
+      return row.instance_generation;
+    else
+      return generation_load_acquire(const_cast<volatile uint32_t *>(&row.instance_generation));
   }
   // 表の錠の inline 版 (table_lock / table_unlock と同じ CAS。区間は短く syscall を含まない)。
   // trap 内の直接 call が関数呼出しなしで取る。診断用の breadcrumb は付けない。

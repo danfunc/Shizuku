@@ -163,6 +163,20 @@ template <class Objects, class Method>
   }
 }
 
+template <class Objects, class Method, class View>
+[[gnu::always_inline]] inline bool resolve_method_view_into(
+    Objects &objects, uintptr_t id, uintptr_t method, uint32_t caller,
+    object_error &error, Method &entry, View &out) {
+  if constexpr (requires { objects.resolve_method_view_into(id, method, caller, error, entry, out); }) {
+    return objects.resolve_method_view_into(id, method, caller, error, entry, out);
+  } else {
+    const auto resolved = resolve_method_view(objects, id, method, caller, error, entry);
+    if (!resolved.found) return false;
+    out = resolved.view;
+    return true;
+  }
+}
+
 // 本体の結果。DONE = 処理した (応答を書いた)。FORWARD = kobj へ回す (呼び出し側が svc_forward)。
 // CORRUPT = 台帳の不変条件が破れている (呼び出し側が panic。本体は関数呼出しを持たないので、
 // 呼び出し側が tail call で停止できる)。
@@ -549,14 +563,14 @@ template <class K, class KObj>
       const uint32_t caller_id = thread.identity_object();
       object_error error;
       typename KObj::method_t entry;
-      const auto resolved = resolve_method_view(kobj, id, A::arg(frame, 2), caller_id, error, entry);
-      if (!resolved.found) {
+      typename KObj::callee_view view;
+      if (!resolve_method_view_into(kobj, id, A::arg(frame, 2), caller_id, error, entry, view)) {
         A::set_result(frame, (uintptr_t)error, 0);
         return false;
       }
       const uintptr_t argument = A::arg(frame, 3);
       const kernel_error entered = enter_in_place<K, KObj>(
-          kernel, thread, context, resolved.view, (uintptr_t)entry,
+          kernel, thread, context, view, (uintptr_t)entry,
           K::LEDGER_CALL, core);
       if (entered != kernel_error::OK) {
         A::set_result(frame, (uintptr_t)(entered == kernel_error::NO_STACK
