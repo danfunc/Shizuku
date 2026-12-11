@@ -55,7 +55,7 @@ struct dispatcher_test_access {
 
   static bool descriptor_native_route(uint32_t owner, uint32_t index) {
     KERNEL_OBJECT::descriptor_snapshot desc;
-    return kernel_object_instance.snapshot_descriptor(owner, index, desc) &&
+    return kernel_object_instance.snapshot_descriptor(owner, index, desc) == object_error::OK &&
            desc.view.native_route;
   }
 

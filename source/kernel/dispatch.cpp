@@ -802,14 +802,14 @@ template <> SHIZUKU_HOT SHIZUKU_SVC_RAM bool KERNEL::svc_set_budget(KERNEL::CONT
   return true;
 }
 
-// CALL_METHOD_DESCRIPTOR (33): 記述子の世代照合と台帳段 (via = LEDGER_DESCRIPTOR_CALL)。
+// CALL_METHOD_DESCRIPTOR (33): 記述子の状態・持ち主の世代照合と台帳段 (via = LEDGER_DESCRIPTOR_CALL)。
 //   直接経路の本体は native_call.hpp (例外入口が 1 関数に展開する
 //   ものと同じ)。ヘッダ枠方式でない ARCH (ARM) は do_call 経由 (引数は a2 の 1 個だけ)。
 //   Region grants can change after descriptor creation. The live trusted window is used,
 //   while keeping authorization out of the O(1) call path.
 template <> SHIZUKU_HOT SHIZUKU_SVC_RAM bool KERNEL::svc_call_descriptor(KERNEL::CONTEXT *context, core_arg_t<ARCH> core) {
   if (!arch_call_in_place<ARCH>()) {
-    // ヘッダ枠方式でない ARCH (ARM): 記述子の検査は同じ (index・持ち主の世代・呼び先の version)、
+    // ヘッダ枠方式でない ARCH (ARM): 記述子の検査は同じ (index・状態・持ち主の世代。状態は読み直す)、
     //   入場は CALL_METHOD と同じ do_call を通す。引数は a2 → 呼び先の a0 (ARM の svc ABI は
     //   a0..a4 だけなので a3 以降は載せない)。
     THREAD &thread = current_thread_for(*this, core);

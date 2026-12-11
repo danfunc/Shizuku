@@ -382,29 +382,32 @@ assert '__has_attribute(zero_call_used_regs)' in entry and 'zero_call_used_regs(
 assert 'defined(__riscv)' in entry and '#  define SHIZUKU_ZERO_USED_REGS\n' in entry
 
 # 記述子の呼出し経路は「index → 世代照合 → 前計算の写しで入る」だけ。項目 (36 バイト) は呼び先の入口・親の入口・
-# 種別・親・特権・窓・instance 世代と、照合用の持ち主と呼び先の世代を写しで持つ。表は [持ち主][index] の平坦配列で、
-# 行は 128 バイトに揃えて id からシフトで引く。呼出しが行を引くのは世代照合の version の 1 語だけ。
+# 種別・親・特権・窓・instance 世代と、照合用の持ち主の世代を写しで持つ。表は [持ち主][index] の平坦配列で、
+# 行は 128 バイトに揃えて id からシフトで引く。呼出しは呼び先の行を 1 語も読まない (状態 1 語と写しだけ)。
 ko = (root / 'internal_headers/shizuku/templates/kernel_object.hpp').read_text()
 assert 'static constexpr uintptr_t OBJECT_ROW_ALIGN = 128;' in ko
 assert 'struct alignas(OBJECT_ROW_ALIGN) object_t' in ko
-assert 'sizeof(object_t) == OBJECT_ROW_ALIGN' in ko and 'sizeof(method_descriptor_entry) == 36' in ko
+assert 'sizeof(object_t) == OBJECT_ROW_ALIGN' in ko and 'sizeof(method_descriptor_entry) == 32' in ko
 assert 'method_descriptor_entry m_descriptors[OBJECT_COUNT][METHOD_DESCRIPTOR_CAPACITY];' in ko
-# 項目は前計算の写しを持つ (行への生ポインタは持たない)。
+assert 'uint16_t m_descriptor_head[OBJECT_COUNT];' in ko
+# 項目は前計算の写しを持つ (行への生ポインタは持たない)。版 (seq・呼び先の世代) は持たない。
 entry_struct = ko.split('struct method_descriptor_entry {')[1].split('};')[0]
-for field in ('target_entry', 'parent_handler_entry', 'owner_generation', 'target_generation',
+for field in ('target_entry', 'parent_handler_entry', 'owner_generation',
               'instance_generation', 'region_base', 'region_limit', 'callee', 'attributes',
-              'parent_handler_object'):
+              'parent_handler_object', 'state', 'target_next', 'target_prev'):
     assert f' {field};' in entry_struct, field
-assert 'uint32_t seq;' in entry_struct
+assert 'seq;' not in entry_struct and 'target_generation' not in entry_struct
 assert 'const object_t *target' not in entry_struct
 assert 'static constexpr uint8_t DESCRIPTOR_NONE = 0xFF;' in ko
-view_desc = ko.split('inline bool snapshot_descriptor(')[1].split('// 呼び先の行から入場の形')[0]
+view_desc = ko.split('inline object_error snapshot_descriptor(')[1].split('// 呼び先の行から入場の形')[0]
 assert 'm_descriptors[owner][index]' in view_desc and 'm_objects[' not in view_desc
-assert view_desc.index('read_begin(desc.seq)') < view_desc.index('load(desc.attributes)')
-assert view_desc.index('load(desc.target_generation)') < view_desc.index('read_end(desc.seq, before)')
-pub = ko.split('bool publish_descriptor(')[1].split('// 項目を無効にする')[0]
-assert pub.index('write_begin(desc.seq)') < pub.index('store(desc.target_entry')
-assert pub.index('store(desc.callee') < pub.index('write_end(desc.seq)')
+assert 'desc.seq' not in view_desc and 'read_begin' not in view_desc and 'read_end' not in view_desc
+assert view_desc.index('descriptor_state(desc)') < view_desc.index('copy_descriptor(desc, out)')
+pub = ko.split('bool publish_descriptor(')[1].split('// 呼び先 id を指す VALID の項目を全部取り消す')[0]
+# 写しを書いてから繋ぎ、VALID の公開 (release) は最後。
+assert pub.index('store(desc.target_entry') < pub.index('link_descriptor(desc')
+assert pub.index('store(desc.callee') < pub.index('__atomic_store_n(&desc.state')
+assert pub.index('link_descriptor(desc') < pub.index('__ATOMIC_RELEASE')
 nc = (root / 'internal_headers/shizuku/native_call.hpp').read_text()
 call_desc = nc.split('inline bool try_call_descriptor_in_place(')[1].split('inline void call_descriptor_in_place(')[0]
 call_desc_wrapper = nc.split('inline void call_descriptor_in_place(')[1].split('template <class K, class KObj>')[0]
@@ -415,19 +418,20 @@ assert 'enter_in_place<K, KObj>(' in call_desc and 'kobj.snapshot_descriptor(cal
 assert 'table_lock' not in call_desc and 'table_unlock' not in call_desc
 assert 'cas32' not in call_desc and 'lr.w' not in call_desc and 'sc.w' not in call_desc
 assert 'while' not in call_desc and 'for ' not in call_desc and 'goto' not in call_desc
-assert call_desc.count('kobj.object_version(callee)') == 1
+assert 'object_version' not in call_desc  # 呼び先の版照合は無い (書き手がその場で取り消す)
+assert call_desc.count('desc.owner_generation != caller_generation') == 1
 enter_body = nc.split('inline kernel_error enter_in_place(')[1].split('// CALL_METHOD (4)')[0]
 assert 'row.' not in enter_body and 'kobj.' not in enter_body  # 入場は形 (view) だけを読む
 
-# 行を書き換える操作のうち、写しの元になる値を変えるものは必ず呼び先の version を上げる (項目を STALE にする)。
-# 上げるのは生成・差し替え・EXPORT_METHOD・GRANT_REGION の 4 つと init。SET_OBJECT_AFFINITY は版を上げない。
+# 行を書き換える操作のうち、写しの元になる値を変えるものは呼び先の version を上げ、その呼び先を指す項目を
+# その場で取り消す。生成・差し替え・EXPORT_METHOD・GRANT_REGION・svc ハンドラの登録。SET_OBJECT_AFFINITY は触らない。
 hd = (root / 'source/kernel_object/handler.cpp').read_text()
 assert 'publish_descriptor(m_descriptors[caller_id][free_slot], target_id,' in hd
-assert hd.count('invalidate_descriptor(d);') == 2  # init と差し替え
-assert '__atomic_store_n(&m_objects[target].generation, generation + 1u, __ATOMIC_RELEASE)' in hd
-assert '__atomic_store_n(&m_objects[self].generation, generation + 1u, __ATOMIC_RELEASE)' in hd
-assert 'm_objects[id].generation,\n                             current_generation + 1u' in hd or \
-       'current_generation + 1u' in hd  # 生成・差し替え
+assert '__atomic_store_n(&m_objects[target].generation, generation + 1u, __ATOMIC_RELEASE);\n  revoke_descriptors_of(target);' in hd
+assert '__atomic_store_n(&m_objects[self].generation, generation + 1u, __ATOMIC_RELEASE);\n  revoke_descriptors_of(self);' in hd
+assert 'revoke_descriptors_of(id);\n        release_descriptors_of_owner(id);' in hd  # 差し替え
+assert hd.count('revoke_descriptors_of(') == 4
+assert 'current_generation + 1u' in hd  # 生成・差し替え
 aff = hd.split('uintptr_t KERNEL_OBJECT::set_object_affinity(uintptr_t id, uintptr_t cores,')[1].split(
     'template <> SHIZUKU_HOT SHIZUKU_SVC_RAM uint32_t KERNEL_OBJECT::object_region_base')[0]
 assert 'generation' not in aff  # アフィニティの書き換えは版を上げない

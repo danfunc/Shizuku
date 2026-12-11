@@ -188,9 +188,12 @@ template <> void KERNEL_OBJECT::init() {
     for (uintptr_t method = 0; method < METHOD_COUNT; ++method)
       m_objects[id].methods[method] = nullptr;
     for (auto &d : m_descriptors[id]) {
-      d.seq = 0;
-      invalidate_descriptor(d);
+      d.state = DESCRIPTOR_FREE;
+      d.callee = DESCRIPTOR_NONE;
+      d.target_next = 0;
+      d.target_prev = 0;
     }
+    m_descriptor_head[id] = 0;
   }
   for (uintptr_t thread = 0; thread < THREAD_COUNT; ++thread) {
     m_kill_pending[thread] = 0;
@@ -489,10 +492,10 @@ uintptr_t KERNEL_OBJECT::create_object(uintptr_t id, uintptr_t entry,
                          current_instance_generation + 1u, __ATOMIC_RELEASE);
       }
       if (replace) {
-        // 差し替えた持ち主の記述子は全部無効 (target = nullptr)。呼び先を差し替えた場合は
-        // 呼び先の version (generation) が上がるので、世代照合で STALE になる。
-        for (auto &d : m_descriptors[id])
-          invalidate_descriptor(d);
+        // 呼び先として差し替えた: この id を指す項目をその場で取り消す (STALE)。
+        // 持ち主として差し替えた: この id の項目を全部空きに戻し、猶予期間を取る (BAD)。
+        revoke_descriptors_of(id);
+        release_descriptors_of_owner(id);
       }
       for (uintptr_t method = 1; method < METHOD_COUNT; ++method)
         row_store(m_objects[id].methods[method], method_t{});
@@ -637,6 +640,7 @@ uintptr_t KERNEL_OBJECT::grant_region(uintptr_t target, uintptr_t base,
   row_store(m_objects[target].region_base, (uint32_t)base);
   row_store(m_objects[target].region_limit, (uint32_t)limit);
   __atomic_store_n(&m_objects[target].generation, generation + 1u, __ATOMIC_RELEASE);
+  revoke_descriptors_of(target); // 記述子は窓の写しを持つ
   row_write_end(m_objects[target]);
   return 1;
 }
@@ -669,6 +673,7 @@ uintptr_t KERNEL_OBJECT::export_method(uintptr_t method, uintptr_t entry,
   }
   row_store(m_objects[self].methods[method], (method_t)entry);
   __atomic_store_n(&m_objects[self].generation, generation + 1u, __ATOMIC_RELEASE);
+  revoke_descriptors_of(self); // 記述子は入口の写しを持つ
   row_write_end(m_objects[self]);
   return self;
 }
@@ -684,7 +689,7 @@ uintptr_t KERNEL_OBJECT::create_method_descriptor(uintptr_t target_id,
   }
   // ★偽装防止 (CALL_METHOD_DESCRIPTOR の入場から移した): KERNEL_OBJECT 種別や root ハンドラの ID は
   //   一般の呼び先にできない。記述子の呼び先は作成時に前計算して写し (publish_descriptor)、U が書ける値は
-  //   無いので作成時に拒否する。登録が変わると、新ハンドラ宛の既存記述子は世代更新で失効する。
+  //   無いので作成時に拒否する。登録が変わると、新ハンドラ宛の既存記述子はその場で取り消される。
   if (object_kind_of(target_id) == object_kind::KERNEL_OBJECT ||
       target_id == kernel_instance.svc_handler_object()) {
     error = object_error::BAD_OBJECT;
@@ -726,11 +731,10 @@ uintptr_t KERNEL_OBJECT::create_method_descriptor(uintptr_t target_id,
   int free_slot = -1;
   for (int i = 0; i < (int)METHOD_DESCRIPTOR_CAPACITY; ++i) {
     auto &candidate = m_descriptors[caller_id][i];
-    const uint32_t seq = sequence_snapshot::load(candidate.seq);
-    // Stale indices are never recycled within this owner generation: API 33
+    // Revoked indices are never recycled within this owner generation: API 33
     // carries only the index, so reuse would turn an old handle into a new call.
-    if (!(seq & 1u) && seq < UINT32_MAX - 1u &&
-        sequence_snapshot::load(candidate.callee) == DESCRIPTOR_NONE) {
+    if ((sequence_snapshot::load(candidate.state) & DESCRIPTOR_STATE_MASK) ==
+        DESCRIPTOR_FREE) {
       free_slot = i;
       break;
     }
@@ -1135,8 +1139,10 @@ template <> void KERNEL_OBJECT::set_native_handler_denial(uint32_t id, bool regi
   // run as one. Refuse to publish a handler if either version cannot advance.
   if ((registered && generation == UINT32_MAX) || !row_write_begin(row))
     KERNEL::BOARD::panic("cannot update native SVC handler denial");
-  if (registered && generation != 0)
+  if (registered && generation != 0) {
     __atomic_store_n(&row.generation, generation + 1u, __ATOMIC_RELEASE);
+    revoke_descriptors_of(id);
+  }
   row_store(row.native_call_flags, next);
   row_write_end(row);
 }

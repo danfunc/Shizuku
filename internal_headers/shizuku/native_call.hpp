@@ -624,7 +624,7 @@ requires (!arch_has_core_num<typename K::ARCH>)
 }
 
 // CALL_METHOD_DESCRIPTOR (33): a1 = 記述子の index, a2..a7 = 呼び先の引数 6 個 (a0..a5 へ渡る)。
-//   trap 内で表の錠 (table_lock) は取らず、版番号 seq による読み取り検証を行う。
+//   trap 内で表の錠 (table_lock) は取らず、項目の有効 bit だけを見る (seqlock も呼び先の版照合も無い)。
 //   表は [持ち主][index] で引き、呼び先の前計算 (入口・種別・親・窓・特権・instance 世代) で入場する。
 //   trap 内で再試行ループを回さない、錠を取らない、LR/SC を使わない。
 template <class K, class KObj>
@@ -645,24 +645,17 @@ template <class K, class KObj>
       return false;
     }
 
+    // 有効 bit を 1 回読み、写しをそのまま使う。呼び先の行は読まない (呼び先が変われば書き手が
+    // 項目をその場で取り消す)。順序: BAD_DESCRIPTOR (空き) / STALE_DESCRIPTOR (取消し) → 持ち主の世代。
     typename KObj::descriptor_snapshot desc;
-    if (!kobj.snapshot_descriptor(caller_id, index, desc)) {
-      A::set_result(frame, (uintptr_t)object_error::STALE_DESCRIPTOR, 0);
+    const object_error looked_up = kobj.snapshot_descriptor(caller_id, index, desc);
+    if (looked_up != object_error::OK) {
+      A::set_result(frame, (uintptr_t)looked_up, 0);
       return false;
     }
-
-    // 読んだ値に対する照合 (順序: BAD_DESCRIPTOR -> STALE_DESCRIPTOR)
-    const uint32_t callee = desc.view.id;
-    if (callee == KObj::DESCRIPTOR_NONE || callee >= KObj::OBJECT_COUNT) {
-      A::set_result(frame, (uintptr_t)object_error::BAD_DESCRIPTOR, 0);
-      return false;
-    }
+    // ★持ち主の世代照合は残す: 持ち主が差し替わると旧 instance のスレッドが生き残り、空きに戻って
+    //   新しい中身が作り直した項目を同じ index で呼べてしまうため。
     if (desc.owner_generation != caller_generation) {
-      A::set_result(frame, (uintptr_t)object_error::STALE_DESCRIPTOR, 0);
-      return false;
-    }
-    const uint32_t version = kobj.object_version(callee);
-    if (version == 0 || desc.target_generation != version) {
       A::set_result(frame, (uintptr_t)object_error::STALE_DESCRIPTOR, 0);
       return false;
     }

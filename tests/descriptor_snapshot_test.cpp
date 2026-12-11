@@ -9,6 +9,7 @@
 #error "descriptor_snapshot_test requires assertions"
 #endif
 
+// 方法記述子の状態 (FREE / VALID / REVOKED) と呼び先ごとの逆リンク、従来経路の読み直し照合を縛る。
 namespace {
 struct test_kernel {
   struct ARCH {};
@@ -16,6 +17,7 @@ struct test_kernel {
   static constexpr unsigned CORE_COUNT = 2;
 };
 using objects = shizuku::templates::kernel_object<test_kernel, 4, 2, 2, 1>;
+using shizuku::object_error;
 constexpr uint32_t publications = 200'000;
 
 uint32_t target_for(uint32_t publication) { return 2 + (publication & 1u); }
@@ -39,11 +41,25 @@ struct dispatcher_test_access {
     }
   }
 
-  static auto &slot(objects &table) { return table.m_descriptors[1][0]; }
+  static auto &slot(objects &table, uint32_t owner = 1, uint32_t index = 0) {
+    return table.m_descriptors[owner][index];
+  }
 
-  static bool publish(objects &table, uint32_t publication) {
-    return table.publish_descriptor(slot(table), target_for(publication),
+  static bool publish(objects &table, uint32_t publication, uint32_t owner = 1,
+                      uint32_t index = 0) {
+    return table.publish_descriptor(slot(table, owner, index), target_for(publication),
                                     entry_for(publication), publication);
+  }
+  static bool release(objects &table, uint32_t owner = 1, uint32_t index = 0) {
+    return table.free_descriptor(slot(table, owner, index));
+  }
+  static void revoke(objects &table, uint32_t target) { table.revoke_descriptors_of(target); }
+  static uint16_t head(objects &table, uint32_t target) { return table.m_descriptor_head[target]; }
+  static uint16_t link_of(objects &table, uint32_t owner, uint32_t index) {
+    return (uint16_t)(table.descriptor_slot(slot(table, owner, index)) + 1u);
+  }
+  static uint8_t kind(objects &table, uint32_t owner = 1, uint32_t index = 0) {
+    return slot(table, owner, index).state & objects::DESCRIPTOR_STATE_MASK;
   }
 };
 }
@@ -52,11 +68,9 @@ static void check(const objects::descriptor_snapshot &desc) {
   const uint32_t publication = desc.owner_generation;
   assert(publication >= 1 && publication <= publications);
   const uint32_t id = target_for(publication);
-  const bool invalidated = desc.view.id == objects::DESCRIPTOR_NONE;
-  assert(invalidated ? (publication % 8 == 7 || publication == publications)
-                     : desc.view.id == id);
+  assert(desc.view.id == id);
   assert(desc.target_entry == entry_for(publication));
-  assert(desc.target_generation == 20 + id && desc.view.instance_generation == 30 + id);
+  assert(desc.view.instance_generation == 30 + id);
   assert(desc.view.kind == (id == 2 ? shizuku::object_kind::PLAIN : shizuku::object_kind::HANDLER));
   assert(desc.view.parent_handler_object == id + 1 &&
          desc.view.parent_handler_entry == 0x100 + id * 4);
@@ -68,17 +82,71 @@ int main() {
   using access = shizuku::selftest::dispatcher_test_access;
   objects table{};
   access::initialize(table);
+  objects::descriptor_snapshot desc;
+
+  // 状態ごとの応答 (in-place 経路の引き)。
+  assert(table.snapshot_descriptor(1, 0, desc) == object_error::BAD_DESCRIPTOR); // FREE
+  assert(access::publish(table, 1));
+  assert(!access::publish(table, 3)); // VALID の項目には書けない (写しを書き換えない)
+  assert(table.snapshot_descriptor(1, 0, desc) == object_error::OK);
+  check(desc);
+  assert(table.resolve_method_descriptor(1, 0, 1, desc) == object_error::OK);
+  assert(table.resolve_method_descriptor(1, 0, 2, desc) == object_error::STALE_DESCRIPTOR);
+  assert(table.resolve_method_descriptor(1, objects::METHOD_DESCRIPTOR_CAPACITY, 1, desc) ==
+         object_error::BAD_DESCRIPTOR);
+
+  // 逆リンク: 呼び先 3 を指す項目を 3 つ (持ち主 1 の 0・1、持ち主 2 の 0) と、呼び先 2 を 1 つ。
+  assert(access::publish(table, 3, 1, 1));
+  assert(access::publish(table, 5, 2, 0));
+  assert(access::publish(table, 2, 2, 1));
+  assert(access::head(table, 3) == access::link_of(table, 2, 0));
+  // 真ん中 (持ち主 1 の 1) を空きに戻すとリストから外れる。
+  assert(access::release(table, 1, 1));
+  assert(!access::release(table, 1, 1)); // 既に空き
+  assert(access::slot(table, 2, 0).target_next == access::link_of(table, 1, 0));
+  assert(access::slot(table, 1, 0).target_prev == access::link_of(table, 2, 0));
+  // 呼び先 3 を取り消すと、残りの 2 つが REVOKED になり、呼び先 2 の項目は残る。
+  access::revoke(table, 3);
+  assert(access::head(table, 3) == 0);
+  assert(access::kind(table, 1, 0) == objects::DESCRIPTOR_REVOKED);
+  assert(access::kind(table, 2, 0) == objects::DESCRIPTOR_REVOKED);
+  assert(access::kind(table, 1, 1) == objects::DESCRIPTOR_FREE);
+  assert(access::kind(table, 2, 1) == objects::DESCRIPTOR_VALID);
+  assert(table.snapshot_descriptor(1, 0, desc) == object_error::STALE_DESCRIPTOR);
+  assert(table.resolve_method_descriptor(1, 0, 1, desc) == object_error::STALE_DESCRIPTOR);
+  assert(!access::publish(table, 1)); // 取り消した index は空きに戻るまで使い回さない
+  assert(access::head(table, 2) == access::link_of(table, 2, 1));
+  // 取り消しは欄を書かない (他コアの trap が読んでいる途中かもしれない)。
+  assert(access::slot(table, 1, 0).target_entry == entry_for(1));
+  // 持ち主の差し替え相当: REVOKED も VALID も空きに戻る。VALID だったものはリストから外れる。
+  assert(access::release(table, 1, 0));
+  assert(access::release(table, 2, 1));
+  assert(access::head(table, 2) == 0);
+  assert(access::release(table, 2, 0));
+  assert(table.snapshot_descriptor(1, 0, desc) == object_error::BAD_DESCRIPTOR);
+
+  // 変更回数は 6 bit で回り、状態の 2 bit を壊さない。
+  for (uint32_t round = 0; round < 70; ++round) {
+    assert(access::publish(table, 1));
+    assert(access::kind(table) == objects::DESCRIPTOR_VALID);
+    assert(access::release(table));
+    assert(access::kind(table) == objects::DESCRIPTOR_FREE);
+  }
+
+  // 従来経路 (RP2040) の読み直し照合: 書き手が空きに戻して据え直す最中に読んでも、OK を返すのは
+  // 1 回の公開の写しが揃っているときだけ。
   assert(access::publish(table, 1));
   std::atomic<bool> reader_ready{false};
   std::atomic<bool> reader_observed_writer{false};
   std::atomic<bool> writer_done{false};
-
+  std::atomic<uint32_t> observed_ok{0};
   std::thread writer([&] {
     while (!reader_ready.load(std::memory_order_acquire)) std::this_thread::yield();
-    assert(access::publish(table, 2));
+    assert(access::release(table) && access::publish(table, 2));
     while (!reader_observed_writer.load(std::memory_order_acquire)) std::this_thread::yield();
     for (uint32_t publication = 3; publication <= publications; ++publication) {
-      if (publication % 8 == 0) objects::invalidate_descriptor(access::slot(table));
+      assert(access::release(table));
+      if (publication % 8 == 0) access::revoke(table, target_for(publication - 1));
       assert(access::publish(table, publication));
     }
     writer_done.store(true, std::memory_order_release);
@@ -86,34 +154,22 @@ int main() {
   std::thread reader([&] {
     reader_ready.store(true, std::memory_order_release);
     do {
-      objects::descriptor_snapshot desc;
-      if (table.snapshot_descriptor(1, 0, desc)) {
-        check(desc);
-        if (desc.owner_generation == 2) {
-          assert(desc.view.id == target_for(2));
-          reader_observed_writer.store(true, std::memory_order_release);
-        }
+      objects::descriptor_snapshot seen;
+      const auto &entry = access::slot(table);
+      const uint32_t owner_generation = shizuku::sequence_snapshot::load(entry.owner_generation);
+      if (table.resolve_method_descriptor(1, 0, owner_generation, seen) == object_error::OK) {
+        check(seen);
+        observed_ok.fetch_add(1, std::memory_order_relaxed);
+        if (seen.owner_generation == 2) reader_observed_writer.store(true, std::memory_order_release);
       }
     } while (!writer_done.load(std::memory_order_acquire));
   });
   reader.join();
   writer.join();
-
-  objects::descriptor_snapshot desc;
-  assert(table.snapshot_descriptor(1, 0, desc));
+  assert(observed_ok.load(std::memory_order_relaxed) >= 1u);
+  assert(table.snapshot_descriptor(1, 0, desc) == object_error::OK);
   check(desc);
-  assert(desc.owner_generation == publications && desc.view.id == target_for(publications));
-  objects::invalidate_descriptor(access::slot(table));
-  assert(table.snapshot_descriptor(1, 0, desc) && desc.view.id == objects::DESCRIPTOR_NONE);
-  check(desc);
-
-  auto &slot = access::slot(table);
-  slot.seq = UINT32_MAX - 3u;
-  assert(access::publish(table, 1) && slot.seq == UINT32_MAX - 1u);
-  assert(table.snapshot_descriptor(1, 0, desc) && desc.owner_generation == 1);
-  objects::invalidate_descriptor(slot);
-  assert(slot.seq == UINT32_MAX && !table.snapshot_descriptor(1, 0, desc));
-  assert(!access::publish(table, 2) && slot.seq == UINT32_MAX);
+  assert(desc.owner_generation == publications);
 
   // Dual-sequence validation (read_end_pair): unchanged pair passes; mutating either sequence fails.
   {

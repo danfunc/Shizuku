@@ -99,20 +99,20 @@ void setup_objects(loop_test_kobj &kobj) {
   kobj.m_object_versions[kObjChildU] = 5u;
   kobj.m_object_versions[kObjChildPFromU] = 7u;
   kobj.m_descriptors[kObjParentP][0] = {
-      .seq = 2, .callee = (uint8_t)kObjChildP, .target_entry = 0x10002000u,
-      .owner_generation = 0, .target_generation = 3u,
+      .state = mock_kobj::DESCRIPTOR_VALID, .callee = (uint8_t)kObjChildP, .target_entry = 0x10002000u,
+      .owner_generation = 0, .instance_generation = 3u,
       .parent_handler_object = kSvcHandlerObj, .parent_handler_entry = 0,
       .kind = shizuku::object_kind::PLAIN, .privileged = true,
   };
   kobj.m_descriptors[kObjParentU][0] = {
-      .seq = 2, .callee = (uint8_t)kObjChildPFromU, .target_entry = 0x10005000u,
-      .owner_generation = 0, .target_generation = 7u,
+      .state = mock_kobj::DESCRIPTOR_VALID, .callee = (uint8_t)kObjChildPFromU, .target_entry = 0x10005000u,
+      .owner_generation = 0, .instance_generation = 7u,
       .parent_handler_object = kSvcHandlerObj, .parent_handler_entry = 0,
       .kind = shizuku::object_kind::PLAIN, .privileged = true,
   };
   kobj.m_descriptors[kObjParentU][1] = {
-      .seq = 2, .callee = (uint8_t)kObjChildU, .target_entry = 0x10004000u,
-      .owner_generation = 0, .target_generation = 5u,
+      .state = mock_kobj::DESCRIPTOR_VALID, .callee = (uint8_t)kObjChildU, .target_entry = 0x10004000u,
+      .owner_generation = 0, .instance_generation = 5u,
       .parent_handler_object = kSvcHandlerObj, .parent_handler_entry = 0,
       .kind = shizuku::object_kind::PLAIN, .privileged = false,
   };
@@ -155,8 +155,7 @@ void verify_roundtrip(uint32_t caller, uint32_t callee, bool use_descriptor,
   const auto entry_psplim = ctx.psplim;
   if (use_descriptor) {
     auto &descriptor = kobj.m_descriptors[caller][desc_slot];
-    const auto target_generation = descriptor.target_generation;
-    descriptor.target_generation++;
+    descriptor.state = mock_kobj::DESCRIPTOR_REVOKED;
     frame->r0 = (uint32_t)shizuku::object_api::CALL_METHOD_DESCRIPTOR;
     frame->r1 = desc_slot;
     frame->r2 = 41u;
@@ -165,7 +164,7 @@ void verify_roundtrip(uint32_t caller, uint32_t callee, bool use_descriptor,
     assert(ctx.sp == frame && frame->pc == 0x10000800u);
     assert(thread.call_stack.depth == 0u && thread.call_stack.call_count == 0u);
     assert(thread.identity_object() == caller && thread.native_route);
-    descriptor.target_generation = target_generation;
+    descriptor.state = mock_kobj::DESCRIPTOR_VALID;
     frame->r0 = (uint32_t)shizuku::object_api::CALL_METHOD_DESCRIPTOR;
     frame->r1 = desc_slot;
     frame->r2 = 41u;

@@ -1722,7 +1722,7 @@ bool verify_direct_route_preconditions(uintptr_t parent_id, uintptr_t child_id,
   }
   KERNEL_OBJECT::descriptor_snapshot desc;
   return kernel_object_instance.snapshot_descriptor(static_cast<uint32_t>(parent_id),
-                                                    desc_index, desc) &&
+                                                    desc_index, desc) == object_error::OK &&
          desc.view.id == child_id && desc.view.native_route &&
          desc.view.parent_handler_object == kobj_id && desc.view.privileged == !u_callee;
 }
