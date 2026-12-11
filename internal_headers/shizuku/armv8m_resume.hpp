@@ -18,11 +18,9 @@ template <class Objects>
 // already selected the final activation/thread; intermediate unwind steps do
 // not touch the hardware stack window.
 // thread / core は呼び出し側がすでに引いた現在スレッドと core_num (SVC は入口で 1 度だけ構築する)。
-#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
-template <bool Measure = false, class Objects>
-#else
-template <class Objects>
-#endif
+// RefreshGrant = false は、直前に呼び先の窓を新しい写し (方法記述子か行) から張った call 段だけ。
+//   中断していた活性化へ戻る経路 (exit・PendSV) は、中断中の取り消しや GRANT_REGION を拾うため必ず読み直す。
+template <bool RefreshGrant = true, bool Measure = false, class Objects>
 [[gnu::always_inline]] inline KERNEL::CONTEXT *armv8m_prepare_resume(
     KERNEL::THREAD &thread, ARCH::core_num core, const Objects &objects) {
   auto &kernel = kernel_instance;
@@ -40,7 +38,7 @@ template <class Objects>
   if (ARCH::context_unprivileged(*context)) {
     // Dispatch activations always resume privileged.
     const uint32_t object = thread.identity_object();
-    armv8m_refresh_resume_grant(*context, object, objects);
+    if constexpr (RefreshGrant) armv8m_refresh_resume_grant(*context, object, objects);
     ARCH::apply_grant_window(context->region_base, context->region_limit, core);
     uint32_t stack_limit = thread.stack_rlar;
     if (thread.call_stack.depth != 0) {

@@ -986,7 +986,7 @@ private:
         id, s_programmed_object[core], s_programmed_object_seq[core],
         s_object_windows, s_object_window_seq,
         [](const uint32_t &word) { return __atomic_load_n(&word, __ATOMIC_ACQUIRE); },
-        [](const uint32_t &word) { return __atomic_load_n(&word, __ATOMIC_SEQ_CST); },
+        [](const uint32_t &word) { return *static_cast<const volatile uint32_t *>(&word); },
         [core](const object_protection_window &window) { apply_object_window(window, core); });
   }
 

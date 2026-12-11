@@ -403,12 +403,17 @@ public:
   //   猶予期間 (descriptor_grace_period) を取ったあとだけなので、VALID を読んだ trap は書き換えの前に
   //   抜けている。取り消し (REVOKED) は欄を書かないので猶予期間を取らない: 取り消しの瞬間に
   //   他コアの trap が既に VALID を読んでいれば、その 1 回は古い写しで入る (版照合の時代も同じ)。
+  //   書き手と並ばないので欄は素の読みで足り、atomic の読み (番地を毎回組み直す) を使わない。
   [[gnu::always_inline]] inline object_error snapshot_descriptor(
       uint32_t owner, uint32_t index, descriptor_snapshot &out) const {
     const auto &desc = m_descriptors[owner][index];
     const uint8_t state = descriptor_state(desc);
     if (!(state & DESCRIPTOR_VALID)) return descriptor_state_error(state);
-    copy_descriptor(desc, out);
+    out.view = callee_view{desc.callee, object_kind(desc.attributes & DESCRIPTOR_KIND_MASK), desc.parent_handler_object,
+                           desc.parent_handler_entry, desc.instance_generation, (desc.attributes & DESCRIPTOR_PRIVILEGED) != 0,
+                           desc.region_base, desc.region_limit, (desc.attributes & DESCRIPTOR_NATIVE_ROUTE) != 0};
+    out.target_entry = desc.target_entry;
+    out.owner_generation = desc.owner_generation;
     return object_error::OK;
   }
   [[gnu::always_inline]] static inline void copy_descriptor(
