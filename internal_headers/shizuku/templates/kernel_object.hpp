@@ -590,6 +590,7 @@ public:
       const uint32_t primask = Arch::mask_interrupts();
       row_store(row.region_base, base);
       row_store(row.region_limit, limit);
+      if constexpr (requires { Arch::advance_window_epoch(); }) Arch::advance_window_epoch();
       Arch::restore_interrupts(primask);
       if constexpr (KERNEL::CORE_COUNT > 1 && KERNEL::THREAD::IN_PLACE)
         KERNEL::BOARD::resume_other_cores();

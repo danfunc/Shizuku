@@ -58,8 +58,8 @@ template <svc_direct_kind Kind = svc_direct_kind::GET_CURRENT>
                                                   ARCH::core_num core, uint32_t exc_return, uint32_t api) {
   probe(3, exc_return, api);
   constexpr bool entered_call = Kind == svc_direct_kind::CALL_METHOD || Kind == svc_direct_kind::CALL_DESCRIPTOR;
-  armv8m_prepare_resume<!entered_call, entered_call || Kind == svc_direct_kind::EXIT_METHOD>(
-      thread, core, kernel_object_instance);
+  armv8m_prepare_resume<!entered_call, entered_call || Kind == svc_direct_kind::EXIT_METHOD,
+                        Kind == svc_direct_kind::EXIT_METHOD>(thread, core, kernel_object_instance);
   probe(4, exc_return, api);
   // FPCA/SPSEL remain hardware-owned. Only nPRIV changes on an object switch.
   uint32_t next_control;

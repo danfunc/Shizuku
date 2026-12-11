@@ -26,7 +26,15 @@ concept writes_unprivileged_resume_at_once =
       Arch::program_unprivileged_resume(core, object, object, object, grant, grant);
     };
 
-template <bool RefreshGrant = true, bool Measure = false, class Objects, class Arch = ARCH>
+template <class Arch>
+concept restores_resume_image =
+    requires(typename Arch::core_num core, uint32_t word, const typename Arch::context_t &context) {
+      Arch::restore_unprivileged_resume(core, word, Arch::resume_image_of_returned(context));
+    };
+
+// FromRecord: exit の直後で、caller の再開の像が caller の記録の上にある (記録を積んだときの影)。
+template <bool RefreshGrant = true, bool Measure = false, bool FromRecord = false, class Objects,
+          class Arch = ARCH>
 [[gnu::always_inline]] inline KERNEL::CONTEXT *armv8m_prepare_resume(
     KERNEL::THREAD &thread, ARCH::core_num core, const Objects &objects) {
   auto &kernel = kernel_instance;
@@ -42,6 +50,17 @@ template <bool RefreshGrant = true, bool Measure = false, class Objects, class A
   // ★判定は context の特権だけで、前回の再開を覚える状態は持たない (非特権の経路に費用を足さない)。
   //   遷移ごとの stack 窓の扱いは m2m-switch-20261117/report1.md の「4 回目 (W1 の採用)」の表。
   if (ARCH::context_unprivileged(*context)) {
+    if constexpr (FromRecord && restores_resume_image<Arch>) {
+      // 像のあと窓が書かれていれば false で、下の再計算へ落ちる。context の貸与窓 (exit で {0, 0}) は
+      // 次の再開 (exit・PendSV は読み直す / call は呼び先の窓で上書きする) まで読まれない。
+      if (Arch::restore_unprivileged_resume(core, thread.stack_rbar,
+                                            Arch::resume_image_of_returned(*context))) {
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+        if constexpr (Measure) svc_inline_cnt::end_mpu(core.index());
+#endif
+        return context;
+      }
+    }
     // Dispatch activations always resume privileged.
     const uint32_t object = RefreshGrant ? thread.identity_object() : thread.entered_call_object();
     if constexpr (RefreshGrant) armv8m_refresh_resume_grant(*context, object, objects);

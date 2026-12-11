@@ -338,12 +338,14 @@ auto make_test_core([[maybe_unused]] uint32_t val = 0) {
 // ---------------------------------------------------------------------------
 // 4. Test Suite (ARMv8-M、STACK 方式の記録)
 // ---------------------------------------------------------------------------
-// caller の枠 (例外フレーム) と、その上の記録の枠。記録は [ret_sp + CALL_RECORD_OFFSET, +32) に置かれる。
+// caller の枠 (例外フレーム) と、その上の記録の枠。記録は [ret_sp + CALL_RECORD_OFFSET, +32) に置かれ、
+// ARMv8-M ではその上 32B に caller の再開の像が続く。
 template <typename Adapter>
 struct stack_slot {
   typename mock_kernel<Adapter>::FRAME frame;
   uint8_t gap[Adapter::CALL_RECORD_OFFSET];
   typename mock_kernel<Adapter>::THREAD::call_ledger_entry record;
+  uint8_t resume_image[32];
 };
 
 template <typename Adapter>

@@ -111,7 +111,10 @@ template <class A, class Thread, class Context, class Frame>
     const uintptr_t return_sp = A::call_return_sp(context);
     if (!A::call_record_room_at(context, return_sp))
       return false;
-    stack_record_push<A>(thread, context, frame, return_sp, via, floor);
+    auto *record = stack_record_push<A>(thread, context, frame, return_sp, via, floor);
+    // dispatch 段は窓の像を残さない。同じ番地に前の像が残っていても exit で使われないようにする。
+    if constexpr (requires { A::clear_resume_image(uintptr_t{}); })
+      A::clear_resume_image(reinterpret_cast<uintptr_t>(record));
     return true;
   } else {
     return false;
@@ -484,9 +487,9 @@ template <class K, class KObj>
     const uint32_t depth = stack.depth; // 呼び先の unwind floor
     // caller の戻り SP は 1 回だけ求め、stack の余地の検査と記録の書出しで使い回す。
     const uintptr_t return_sp = A::call_return_sp(context);
-    // 記録は caller の stack 枠に置く。深さの上限は stack の大きさで決まり (記録 1 つにつき 64B 以上を使う)、
+    // 記録は caller の stack 枠に置く。深さの上限は stack の大きさで決まり (記録 1 つにつき 96B 以上を使う)、
     // 台帳の枠・MAX_DEPTH・16 bit の検査は要らない。残るのは「枠が caller の天井の内側にあり、PSPLIM との間に
-    // 余白がある」の 1 本だけ。depth / unwind_floor は 16 bit: RP2350 の SRAM 520KiB / 64B < 65535 で溢れない。
+    // 余白がある」の 1 本だけ。depth / unwind_floor は 16 bit: RP2350 の SRAM 520KiB / 96B < 65535 で溢れない。
     if (!A::call_record_room_at(context, return_sp))
       return kernel_error::NO_STACK;
     // U callee の窓を開く (窓を持つのは U callee の段だけ)。全検査の後で状態を変える。
@@ -516,6 +519,11 @@ template <class K, class KObj>
       record->generation = view.instance_generation;
       stack.call_count = stack.call_count + 1;
       stack.call_top_rec = reinterpret_cast<uintptr_t>(record);
+      // 非特権の caller の窓を記録へ写し、exit で丸ごと書き戻す (特権 caller は exit で窓を張らない)。
+      if constexpr (arch_has_core_num<A> && requires { A::save_resume_image(uintptr_t{}, 0u); }) {
+        if (!A::context_privileged(context))
+          A::save_resume_image(reinterpret_cast<uintptr_t>(record), core.index());
+      }
       thread.native_route = callee_native_route(kernel, view);
       set_callee_entry<A>(frame, entry_pc, view.id);
     }

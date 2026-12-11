@@ -494,13 +494,16 @@ public:
   // 内側にしか積めない (call_record_room_at)。U が記録を書けないので、戻りで記録を照合し直さない。
   static constexpr bool CALL_RECORDS_OUT_OF_CALLEE_REACH = true;
   static constexpr uintptr_t CALL_RECORD_BYTES = armv8m_abi::record_bytes;
+  static constexpr uintptr_t RESUME_IMAGE_OFFSET = armv8m_abi::resume_image_offset;
+  // armv8m_ctx.S の return stub と selftest の stub は、この枠を sub sp, #96 で空ける。
+  static_assert(armv8m_abi::trap_frame_bytes == 96);
   static constexpr uintptr_t record_return_sp(uintptr_t record) { return record - CALL_RECORD_OFFSET; }
-  // 記録を書く前の検査 1 本: 枠 (ret_sp から 64B) が caller の天井 (信頼できる活動の上限) の内側にあり、
+  // 記録を書く前の検査 1 本: 枠 (ret_sp から 96B) が caller の天井 (信頼できる活動の上限) の内側にあり、
   // 整列し、PSPLIM との間に余白が残る。カーネルが特権で書くので PSPLIM のハード検査は効かず、この比較が要る。
   static bool call_record_room_at(const context_t &context, uintptr_t return_sp) {
     const uintptr_t ceiling = context.stack_ceiling;
     return ceiling != 0 && return_sp <= ceiling &&
-           ceiling - return_sp >= CALL_RECORD_OFFSET + CALL_RECORD_BYTES &&
+           ceiling - return_sp >= armv8m_abi::trap_frame_bytes &&
            call_stack_has_room(return_sp, context.psplim, ceiling);
   }
   // 求めておいた戻り SP (call_return_sp(context)) で調べる版。例外フレームの読みを 1 回にするために使う。
@@ -722,7 +725,6 @@ public:
   }
 #endif
   // MPU は core ごとに持つので、「今 data / MMIO 窓に張ってある窓の持ち主」も core ごとに覚える。
-  static inline uint32_t s_programmed_object[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
   static inline uint32_t s_programmed_object_seq[2] = {};
 
   // region 4..7 (stack / data / MMIO / 貸与窓) にいま張ってある (RBAR, RLAR) も core ごとに覚え、
@@ -734,9 +736,20 @@ public:
     uint32_t rbar = 0xFFFFFFFFu;
     uint32_t rlar = 0xFFFFFFFFu;
   };
-  static inline region_shadow s_programmed_region[2][MpuRegionCount] = {};
-  // 書いたが DSB をまだ打っていない MPU 書込みがあるか (core ごと)。
-  static inline bool s_mpu_dirty[2] = {};
+  // resume_epoch: region 4..7 を program_unprivileged_resume で丸ごと張ったときの窓の世代。
+  // region_program が 1 つでも書き換えたら 0 (像として使えない) に戻す。
+  // 1 core 分を 2 の冪 (64B 整列で 128B) にし、core の添字を shift 1 回で引く。
+  struct alignas(64) core_shadow {
+    region_shadow region[MpuRegionCount];
+    uint32_t resume_epoch = 0;
+    // 今の MPU に張ってある object の窓 (0xFFFFFFFF: なし)。影と同じ基底で引けるようここに置く。
+    uint32_t programmed_object = 0xFFFFFFFFu;
+    // 書いたが DSB をまだ打っていない MPU 書込みがあるか (0/1)。resume_epoch からの 3 語を 1 度の STM で書けるよう 1 語にする。
+    uint32_t mpu_dirty = 0;
+    constexpr region_shadow &operator[](uint32_t index) { return region[index]; }
+    constexpr const region_shadow &operator[](uint32_t index) const { return region[index]; }
+  };
+  static inline core_shadow s_programmed_region[2] = {};
 
   static constexpr mpu_window_entry canonical_region(uint32_t rbar, uint32_t rlar) {
     return rlar == 0 ? mpu_window_entry{0, 0} : mpu_window_entry{rbar, rlar};
@@ -795,6 +808,14 @@ public:
 #endif
   }
 
+  // 窓の世代: 窓表か貸与窓を書くたびに進む (書き手は他コアを止めている)。記録に残した再開の像は、
+  // 像を張ったときの世代が今の世代と同じときだけ使う。0 は「像なし」で、世代は 0 を取らない。
+  static inline uint32_t s_window_epoch = 1;
+  static void advance_window_epoch() {
+    const uint32_t next = s_window_epoch + 1u;
+    s_window_epoch = next != 0 ? next : 1u;
+  }
+
   // 再開 (program_unprivileged_resume) は窓表を seq なしで読む。読み手は SVC (最優先) か
   // 割込みを止めた再開に限られるので、書く間は他コアを IPI で止め (= どの読み手も途中にいない)、
   // 自コアの割込みを止める。seq は再開以外の読み手のために従来どおり進める。
@@ -804,6 +825,7 @@ public:
     shizuku_armv8m_park_other_cores();
     const uint32_t primask = mask_interrupts();
     const bool written = write_object_bounds(object_id, data_base, data_limit, mmio_base, mmio_limit);
+    if (written) advance_window_epoch();
     restore_interrupts(primask);
     shizuku_armv8m_resume_other_cores();
     return written;
@@ -997,15 +1019,16 @@ private:
 #endif
     }
     const auto want = canonical_region(rbar, rlar);
+    s_programmed_region[core].resume_epoch = 0;
     shadow.rbar = want.rbar;
     shadow.rlar = want.rlar;
-    s_mpu_dirty[core] = true;
+    s_programmed_region[core].mpu_dirty = true;
     return true;
   }
 
   [[gnu::always_inline]] static inline void mpu_sync(uint32_t core) {
-    if (!s_mpu_dirty[core]) return;
-    s_mpu_dirty[core] = false;
+    if (!s_programmed_region[core].mpu_dirty) return;
+    s_programmed_region[core].mpu_dirty = false;
     asm volatile("dsb" ::: "memory");
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
     svc_inline_cnt::count_dsb(core);
@@ -1019,7 +1042,7 @@ private:
   }
 
   static void invalidate_active_object(uint32_t core) {
-    s_programmed_object[core] = 0xFFFFFFFFu;
+    s_programmed_region[core].programmed_object = 0xFFFFFFFFu;
   }
 
   static void apply_object_window(const object_protection_window &win, uint32_t core) {
@@ -1033,7 +1056,7 @@ private:
 
   static void ensure_object_window(uint32_t id, uint32_t core) {
     armv8m_detail::ensure_window(
-        id, s_programmed_object[core], s_programmed_object_seq[core],
+        id, s_programmed_region[core].programmed_object, s_programmed_object_seq[core],
         s_object_windows, s_object_window_seq,
         [](const uint32_t &word) { return __atomic_load_n(&word, __ATOMIC_ACQUIRE); },
         [](const uint32_t &word) { return *static_cast<const volatile uint32_t *>(&word); },
@@ -1051,27 +1074,113 @@ public:
     const object_protection_window window =
         object < kMaxObjectWindows ? s_object_windows[object] : object_protection_window{};
     const auto grant = grant_window_entry(grant_base, grant_end);
-    write_dynamic_regions(s_programmed_region[core_index] + DYNAMIC_REGION_BASE,
+    write_dynamic_regions(s_programmed_region[core_index].region + DYNAMIC_REGION_BASE,
                           stack_rbar, stack_rlar, window.data.rbar, window.data.rlar,
-                          window.mmio.rbar, window.mmio.rlar, grant.rbar, grant.rlar);
+                          window.mmio.rbar, window.mmio.rlar, grant.rbar, grant.rlar, s_window_epoch);
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
     svc_inline_cnt::count_mpu_writes(core_index, 8u);
 #endif
-    s_programmed_object[core_index] = 0xFFFFFFFFu; // ensure_object_window に読み直させる
-    s_mpu_dirty[core_index] = false;
     asm volatile("dsb" ::: "memory");
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
     svc_inline_cnt::count_dsb(core_index);
 #endif
   }
 
+  // 呼出しの記録の上の 32B: caller が svc の時点で張っていた region 4..7 と、それを張ったときの窓の世代。
+  // 影の region[4].rlar から resume_epoch までの 8 語をそのまま写した形 (stack の RBAR は thread が持つ)。
+  // exit はこれを書き戻すだけで caller を再開できる。
+  struct resume_image {
+    uint32_t stack_rlar;
+    uint32_t data_rbar, data_rlar;
+    uint32_t mmio_rbar, mmio_rlar;
+    uint32_t grant_rbar, grant_rlar;
+    uint32_t window_epoch;
+  };
+  static_assert(sizeof(resume_image) == armv8m_abi::resume_image_bytes);
+
+  static resume_image *resume_image_at_record(uintptr_t record) {
+    return reinterpret_cast<resume_image *>(record - CALL_RECORD_OFFSET + RESUME_IMAGE_OFFSET);
+  }
+  // exit の直後の context->sp は caller の ret_sp の真下に組んだ再開フレーム (call_resume_at)。
+  static const resume_image &resume_image_of_returned(const context_t &context) {
+    return *reinterpret_cast<const resume_image *>(
+        (uintptr_t)context.sp + exc_frame_bytes(context) + RESUME_IMAGE_OFFSET);
+  }
+
+  // 積んだ記録の像を「なし」にする。同じ番地に前の像が残っていても使われない。
+  static void clear_resume_image(uintptr_t record) { resume_image_at_record(record)->window_epoch = 0; }
+
+#if defined(__ARM_ARCH_8M_MAIN__)
+  // 非特権の caller が積んだ記録へ、今のコアの影 (= caller が走っていた窓) とその世代を写す。
+  [[gnu::always_inline]] static inline void save_resume_image(uintptr_t record, uint32_t core_index) {
+    static_assert(offsetof(core_shadow, resume_epoch) ==
+                  offsetof(core_shadow, region) + sizeof(region_shadow) * (DYNAMIC_REGION_BASE + 4));
+    const uint32_t *from = &s_programmed_region[core_index].region[DYNAMIC_REGION_BASE].rlar;
+    uint32_t a, b;
+    asm volatile("ldrd %[a], %[b], [%[from]]\n\t"
+                 "strd %[a], %[b], [%[to], %[o]]\n\t"
+                 "ldrd %[a], %[b], [%[from], #8]\n\t"
+                 "strd %[a], %[b], [%[to], %[o] + 8]\n\t"
+                 "ldrd %[a], %[b], [%[from], #16]\n\t"
+                 "strd %[a], %[b], [%[to], %[o] + 16]\n\t"
+                 "ldrd %[a], %[b], [%[from], #24]\n\t"
+                 "strd %[a], %[b], [%[to], %[o] + 24]"
+                 : [a] "=&r"(a), [b] "=&r"(b)
+                 : [from] "r"(from), [to] "r"(record),
+                   [o] "i"(RESUME_IMAGE_OFFSET - CALL_RECORD_OFFSET)
+                 : "memory");
+  }
+
+  // 像を張ったあと窓表も貸与窓も書かれていなければ、像をそのまま MPU と影へ書き戻す。
+  [[gnu::noinline]] static bool restore_unprivileged_resume(core_num core, uint32_t stack_rbar,
+                                                            const resume_image &image) {
+    const uint32_t epoch = image.window_epoch;
+    if (epoch != s_window_epoch) return false;
+    const uint32_t core_index = core.index();
+    // 2 region 分 (4 語) ずつ caller 保存レジスタだけで写し、影の後ろの 3 語
+    // (resume_epoch・programmed_object = なし・mpu_dirty = 0) も 1 度の STM で書く。
+    static_assert(offsetof(core_shadow, programmed_object) == offsetof(core_shadow, resume_epoch) + 4 &&
+                  offsetof(core_shadow, mpu_dirty) == offsetof(core_shadow, resume_epoch) + 8);
+    register uint32_t w0 asm("r1") = stack_rbar;
+    register uint32_t w1 asm("r2");
+    register uint32_t w2 asm("r3");
+    register uint32_t w3 asm("r12");
+    const uint32_t *words = &image.stack_rlar;
+    volatile uint32_t *mpu = &ppb::mpu->region_alias[0].rbar;
+    uint32_t *shadow = &s_programmed_region[core_index].region[DYNAMIC_REGION_BASE].rbar;
+    asm volatile("ldm %[words]!, {r2, r3, r12}\n\t"
+                 "stm %[mpu]!, {r1, r2, r3, r12}\n\t"
+                 "stm %[shadow]!, {r1, r2, r3, r12}\n\t"
+                 "ldm %[words]!, {r1, r2, r3, r12}\n\t"
+                 "stm %[mpu], {r1, r2, r3, r12}\n\t"
+                 "stm %[shadow]!, {r1, r2, r3, r12}\n\t"
+                 "ldr r1, [%[words]]\n\t"
+                 "mov r2, #-1\n\t"
+                 "movs r3, #0\n\t"
+                 "stm %[shadow], {r1, r2, r3}"
+                 : "+r"(w0), "=&r"(w1), "=&r"(w2), "=&r"(w3), [words] "+&r"(words),
+                   [mpu] "+&r"(mpu), [shadow] "+&r"(shadow)
+                 :
+                 : "memory", "cc");
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+    svc_inline_cnt::count_mpu_writes(core_index, 8u);
+#endif
+    asm volatile("dsb" ::: "memory");
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+    svc_inline_cnt::count_dsb(core_index);
+#endif
+    return true;
+  }
+#endif
+
 private:
   static_assert(REGION_DATA == REGION_STACK + 1 && REGION_MMIO == REGION_STACK + 2 &&
                 GRANT_REGION_INDEX == REGION_STACK + 3 && REGION_STACK == DYNAMIC_REGION_BASE);
+  // 影には 8 語に続けて resume_epoch (= 張った窓の世代)・programmed_object = なし・mpu_dirty = 0 も書く。
   [[gnu::always_inline]] static inline void write_dynamic_regions(
       region_shadow *shadow, uint32_t stack_rbar, uint32_t stack_rlar, uint32_t data_rbar,
       uint32_t data_rlar, uint32_t mmio_rbar, uint32_t mmio_rlar, uint32_t grant_rbar,
-      uint32_t grant_rlar) {
+      uint32_t grant_rlar, uint32_t epoch) {
 #if defined(__ARM_ARCH_8M_MAIN__)
     register uint32_t w0 asm("r1") = stack_rbar;
     register uint32_t w1 asm("r2") = stack_rlar;
@@ -1079,14 +1188,18 @@ private:
     register uint32_t w3 asm("r4") = data_rlar;
     register uint32_t w4 asm("r5") = mmio_rbar;
     register uint32_t w5 asm("r6") = mmio_rlar;
-    register uint32_t w6 asm("r8") = grant_rbar;
+    register uint32_t w6 asm("r7") = grant_rbar;
     register uint32_t w7 asm("r12") = grant_rlar;
-    asm volatile("stm %[mpu], {r1-r6, r8, r12}\n\t"
-                 "stm %[shadow], {r1-r6, r8, r12}"
-                 :
-                 : [mpu] "r"(&ppb::mpu->region_alias[0]), [shadow] "r"(shadow), "r"(w0),
-                   "r"(w1), "r"(w2), "r"(w3), "r"(w4), "r"(w5), "r"(w6), "r"(w7)
-                 : "memory");
+    register uint32_t w8 asm("lr") = epoch;
+    asm volatile("stm %[mpu], {r1-r7, r12}\n\t"
+                 "stm %[shadow]!, {r1-r7, r12, lr}\n\t"
+                 "mov r1, #-1\n\t"
+                 "movs r2, #0\n\t"
+                 "stm %[shadow], {r1, r2}"
+                 : [shadow] "+&r"(shadow), "+r"(w0), "+r"(w1)
+                 : [mpu] "r"(&ppb::mpu->region_alias[0]), "r"(w2), "r"(w3), "r"(w4), "r"(w5),
+                   "r"(w6), "r"(w7), "r"(w8)
+                 : "memory", "cc");
 #else
     const uint32_t words[8] = {stack_rbar, stack_rlar, data_rbar, data_rlar,
                                mmio_rbar, mmio_rlar, grant_rbar, grant_rlar};
@@ -1095,6 +1208,10 @@ private:
       ppb::mpu->region_alias[i].rlar = words[2 * i + 1];
       shadow[i] = {words[2 * i], words[2 * i + 1]};
     }
+    auto *tail = reinterpret_cast<uint32_t *>(shadow + 4);
+    tail[0] = epoch;
+    tail[1] = 0xFFFFFFFFu;
+    tail[2] = 0;
 #endif
   }
 
