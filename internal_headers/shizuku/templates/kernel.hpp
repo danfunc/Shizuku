@@ -527,6 +527,16 @@ public:
     uint32_t memmanage, busfault, usagefault, hardfault, systick;
   };
   const fault_record &faults() const { return m_faults; }
+  // 戻り口の巻き戻しが弾かれて止めたスレッドの記録 (kernel_abi.hpp の RETURN_STUB_TRAP_IMM)。
+  // ★フォールトとしても m_faults に数える (UsageFault / HardFault の入口を通ったのは事実)。
+  //   こちらは「どの申告が弾かれたか」を残す: r0 / r1 は SVC の応答のまま (形は kernel_abi.hpp)。
+  struct return_stub_failure_record {
+    uint32_t count;  // 何本止めたか
+    uint32_t thread; // 止めたスレッド
+    uintptr_t pc;    // 踏んだ udf の場所 (flash の stub か、専用コピー)
+    uintptr_t r0, r1;
+  };
+  const return_stub_failure_record &return_stub_failures() const { return m_return_stub_failures; }
 
   // 例外の入口別の飽和カウンタ (診断専用)。★書くのは fault 入口と SysTick の
   //   timer_expired だけ — SVC/PendSV の hot path には命令を足さない。
@@ -566,6 +576,7 @@ public:
 
 private:
   fault_record m_faults;
+  return_stub_failure_record m_return_stub_failures;
   debug_record m_debug;
 };
 

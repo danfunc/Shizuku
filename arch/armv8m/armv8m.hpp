@@ -413,6 +413,22 @@ public:
   //   吐く」ので、引数スロットの流用ではなく専用の口にする (実際 arg(6) は
   //   引数の既定枝に落ちて r12 を返しており、pc が 0 に見えていた)。
   static uintptr_t frame_pc(const exception_frame_t &frame) { return frame.pc; }
+  // 戻り口の udf (kernel_abi.hpp の RETURN_STUB_TRAP_THUMB) で落ちたか。stub は flash の既定と
+  // SRAM の専用コピーのどちらでもありうるので、番地ではなく命令で見分ける。UNDEFINSTR が立って
+  // いる = pc の命令は取り込めた (読める) ので、特権のまま読んでよい。
+  static bool return_stub_trapped(const exception_frame_t &frame, uint32_t status) {
+    return return_stub_trapped_with(frame, status, [](uintptr_t pc) {
+      return *(const volatile uint16_t *)pc;
+    });
+  }
+  // 命令の読み方だけを差し替える口 (host 試験は 32 bit の pc を自前の表へ引き直す)。
+  template <class ReadHalfword>
+  static bool return_stub_trapped_with(const exception_frame_t &frame, uint32_t status,
+                                       ReadHalfword read) {
+    constexpr uint32_t CFSR_UNDEFINSTR = 1u << 16;
+    if ((status & CFSR_UNDEFINSTR) == 0) return false;
+    return is_return_stub_trap_thumb(read(frame.pc & ~uintptr_t(1)));
+  }
   static uintptr_t frame_lr(const exception_frame_t &frame) { return frame.lr; }
   static uintptr_t fault_address() { return *(volatile uint32_t *)0xE000ED34u; }
   // どの違反だったか (CFSR)。読んだら書き戻して消す (sticky なので残る)。
@@ -1026,6 +1042,8 @@ static_assert(offsetof(armv8m_rp2350::context_t, region_limit) == 116,
 // 戻り口 (armv8m_ctx.S) が即値で埋め込んでいる ABI 定数との一致。
 static_assert((uintptr_t)shizuku::primitive::RETURN == 2,
               "armv8m_ctx.S の return stub が撃つ番号と一致させること");
+static_assert(shizuku::RETURN_STUB_TRAP_IMM == 0x5A,
+              "armv8m_ctx.S の return stub の udf の即値と一致させること");
 static_assert(shizuku::concepts::arch_requires<armv8m_rp2350>,
               "armv8m does not satisfy the arch concept");
 

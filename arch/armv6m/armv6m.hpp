@@ -29,6 +29,7 @@ void shizuku_debug_dispatch(shizuku_armv6m_context *);
 void shizuku_arm_pending_step();
 void shizuku_restore_region_window();
 void shizuku_armv6m_return_stub();
+extern const unsigned char shizuku_armv6m_return_stub_end[];
 [[noreturn]] void shizuku_armv6m_enter_thread_mode(uintptr_t, void (*)());
 shizuku_armv6m_context *shizuku_current_context();
 }
@@ -151,6 +152,15 @@ public:
   }
   static bool faulted_in_thread_mode(const context_t &c){return (c.exc_return&4u)!=0;}
   static uintptr_t frame_pc(const exception_frame_t &f){return f.pc;}
+  // 戻り口の udf (kernel_abi.hpp の RETURN_STUB_TRAP_THUMB) で落ちたか。M0+ は何で落ちても HardFault
+  // で原因の記録も無いので、pc が戻り口の中にあるときだけ命令を読む (でたらめな pc を読むと
+  // HardFault の中で落ちてロックアップする)。armv6m の戻り口は複製しないので番地で絞れる。
+  static bool return_stub_trapped(const exception_frame_t &f, uint32_t){
+    const uintptr_t pc=f.pc&~uintptr_t(1);
+    const uintptr_t begin=(uintptr_t)&shizuku_armv6m_return_stub&~uintptr_t(1);
+    const uintptr_t end=(uintptr_t)shizuku_armv6m_return_stub_end;
+    return pc>=begin&&pc+2u<=end&&is_return_stub_trap_thumb(*(const volatile uint16_t*)pc);
+  }
   static uintptr_t frame_lr(const exception_frame_t &f){return f.lr;}
   static uintptr_t fault_address(){return 0;}
   // Cortex-M0+ exposes no CFSR/MMFAR; MPU violations arrive as HardFault.
@@ -342,6 +352,7 @@ static_assert(offsetof(armv6m_rp2040::context_t,region_base)==44);
 static_assert(offsetof(armv6m_rp2040::context_t,stack_limit_addr)==52);
 #endif
 static_assert((uintptr_t)shizuku::primitive::RETURN==2);
+static_assert(shizuku::RETURN_STUB_TRAP_IMM==0x5A,"armv6m_ctx.S の return stub の udf の即値と一致させること");
 static_assert(shizuku::concepts::arch_requires<armv6m_rp2040>);
 }
 #endif

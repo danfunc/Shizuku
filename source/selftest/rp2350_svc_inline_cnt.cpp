@@ -303,15 +303,12 @@ extern "C" __attribute__((naked, used)) void shizuku_svc_inline_cnt_call_entry()
       "movs r3, #0\n"
       "movs r0, #2\n"
       "svc 0\n"
-      "ldr r2, .Licnt_failed\n"
-      "bx r2\n"
+      "udf #0x5A\n"
       ".balign 4\n"
       ".Licnt_cyccnt:\n"
       ".word 0xE0001004\n"
       ".Licnt_scratch:\n"
       ".word g_svc_inline_cnt_scratch\n"
-      ".Licnt_failed:\n"
-      ".word shizuku_return_stub_failed\n"
       ".ltorg\n"
   );
 }

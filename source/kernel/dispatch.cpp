@@ -1055,26 +1055,3 @@ template <> SHIZUKU_SVC_RAM void KERNEL::pendsv_dispatch(KERNEL::CONTEXT *contex
 
 } // namespace shizuku
 
-// 戻り口の巻き戻しが弾かれたときの落ち先。
-//   a0 = kernel_error, a1 = 実際の深さ
-// ★panic しない。段数の申告はオブジェクト側の責任なので、間違えた者だけが止まるべきで、
-//   系全体を道連れにするのは方針として誤り (I-9)。記録を残してこのスレッドを隔離する。
-// ★ここへ来る典型的な原因は「スタックが尽きて戻ることすらできない」なので、
-//   **印字してはいけない** — printf は数百バイト使うので、その場で PSPLIM を
-//   割って HardFault になり、一番情報の少ない壊れ方をする (実際に踏んだ)。
-//   記録だけ残して止まり、報告は余裕のある側 (フォールトハンドラや他スレッド) に任せる。
-extern "C" {
-volatile uintptr_t shizuku_return_stub_failure_error;
-volatile uintptr_t shizuku_return_stub_failure_depth;
-volatile uint32_t shizuku_return_stub_failure_count;
-}
-
-extern "C" [[noreturn]] void shizuku_return_stub_failed(uintptr_t error,
-                                                        uintptr_t depth) {
-  shizuku_return_stub_failure_error = error;
-  shizuku_return_stub_failure_depth = depth;
-  shizuku_return_stub_failure_count = shizuku_return_stub_failure_count + 1;
-  // TODO(Phase 2b): SWITCH を撃って他スレッドへ譲り、このスレッドだけを隔離する。
-  while (true) {
-  }
-}
