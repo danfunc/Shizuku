@@ -10,7 +10,7 @@ template <class Objects>
 [[gnu::noinline]] inline SHIZUKU_SVC_RAM void armv8m_refresh_resume_grant(
     KERNEL::CONTEXT &context, uint32_t object, const Objects &objects) {
   // A suspended U activation's cached grant can outlive a revoke or update.
-  const auto window = objects.return_region(object);
+  const auto window = objects.return_region_in_trap(object);
   ARCH::set_region_window(context, window.base, window.limit);
 }
 

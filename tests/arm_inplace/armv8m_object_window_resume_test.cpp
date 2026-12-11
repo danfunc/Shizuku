@@ -46,6 +46,9 @@ struct window_test_kobj : mock_kobj {
     ++grant_reads;
     return mock_kobj::return_region(id);
   }
+  shizuku::native::return_region_window return_region_in_trap(uintptr_t id) const {
+    return return_region(id);
+  }
   bool return_region_is_closed(uintptr_t id) const {
     return id >= OBJECT_COUNT || m_region_limit[id] == 0;
   }

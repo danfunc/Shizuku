@@ -46,6 +46,9 @@ struct shizuku_armv8m_context;
 shizuku_armv8m_context *shizuku_current_context();
 void shizuku_svc_dispatch(shizuku_armv8m_context *context);
 void shizuku_pendsv_dispatch(shizuku_armv8m_context *context);
+// 窓表の書き手が他コアを例外ハンドラの外で止める IPI。実体は board (rp2350 は SIO FIFO)。
+void shizuku_armv8m_park_other_cores();
+void shizuku_armv8m_resume_other_cores();
 }
 
 namespace shizuku {
@@ -777,9 +780,38 @@ public:
     return snapshot_object_window(object_id, copy, version) && copy.owner_id != 0;
   }
 
+  static uint32_t mask_interrupts() {
+    uint32_t primask = 0;
+#if defined(__ARM_ARCH)
+    asm volatile("mrs %0, primask\n\tcpsid i" : "=r"(primask)::"memory");
+#endif
+    return primask;
+  }
+  static void restore_interrupts(uint32_t primask) {
+#if defined(__ARM_ARCH)
+    asm volatile("msr primask, %0" ::"r"(primask) : "memory");
+#else
+    (void)primask;
+#endif
+  }
+
+  // 再開 (program_unprivileged_resume) は窓表を seq なしで読む。読み手は SVC (最優先) か
+  // 割込みを止めた再開に限られるので、書く間は他コアを IPI で止め (= どの読み手も途中にいない)、
+  // 自コアの割込みを止める。seq は再開以外の読み手のために従来どおり進める。
   static bool set_object_bounds(uint32_t object_id, uintptr_t data_base, uintptr_t data_limit,
                                 uintptr_t mmio_base, uintptr_t mmio_limit) {
     if (object_id >= kMaxObjectWindows) return false;
+    shizuku_armv8m_park_other_cores();
+    const uint32_t primask = mask_interrupts();
+    const bool written = write_object_bounds(object_id, data_base, data_limit, mmio_base, mmio_limit);
+    restore_interrupts(primask);
+    shizuku_armv8m_resume_other_cores();
+    return written;
+  }
+
+private:
+  static bool write_object_bounds(uint32_t object_id, uintptr_t data_base, uintptr_t data_limit,
+                                  uintptr_t mmio_base, uintptr_t mmio_limit) {
     auto &seq = s_object_window_seq[object_id];
     uint32_t version = __atomic_load_n(&seq, __ATOMIC_ACQUIRE);
     if ((version & 1u) || version >= UINT32_MAX - 1u ||
@@ -799,6 +831,8 @@ public:
     __atomic_store_n(&seq, version + 2u, __ATOMIC_SEQ_CST);
     return true;
   }
+
+public:
 
   static bool snapshot_object_window(uint32_t id, object_protection_window &copy,
                                      uint32_t &version) {
@@ -1008,20 +1042,14 @@ private:
 
 public:
   // 非特権の再開: stack / data / MMIO / 貸与の 4 region を影と比べずに 1 度の STM で書き、
-  // 同じ 8 語を影へも STM で写す。data / MMIO は窓表の seq の組で読み、読めなければ閉じる。
-  // 書込みの完了は DSB で待つ (例外復帰が文脈同期なので ISB は要らない)。
+  // 同じ 8 語を影へも STM で写す。data / MMIO は窓表を seq なしで読む (書き手が他コアを止める:
+  // set_object_bounds)。書込みの完了は DSB で待つ (例外復帰が文脈同期なので ISB は要らない)。
   [[gnu::noinline]] static void program_unprivileged_resume(
       core_num core, uint32_t stack_rbar, uint32_t stack_rlar, uint32_t object,
       uintptr_t grant_base, uintptr_t grant_end) {
     const uint32_t core_index = core.index();
-    object_protection_window window{};
-    uint32_t version = 0;
-    const bool readable =
-        object < kMaxObjectWindows &&
-        armv8m_detail::snapshot_window_fenced(
-            s_object_windows[object], s_object_window_seq[object], window, version,
-            [](const uint32_t &word) { return *static_cast<const volatile uint32_t *>(&word); });
-    if (!readable) window = {};
+    const object_protection_window window =
+        object < kMaxObjectWindows ? s_object_windows[object] : object_protection_window{};
     const auto grant = grant_window_entry(grant_base, grant_end);
     write_dynamic_regions(s_programmed_region[core_index] + DYNAMIC_REGION_BASE,
                           stack_rbar, stack_rlar, window.data.rbar, window.data.rlar,
@@ -1029,8 +1057,7 @@ public:
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
     svc_inline_cnt::count_mpu_writes(core_index, 8u);
 #endif
-    s_programmed_object[core_index] = readable ? object : 0xFFFFFFFFu;
-    s_programmed_object_seq[core_index] = version;
+    s_programmed_object[core_index] = 0xFFFFFFFFu; // ensure_object_window に読み直させる
     s_mpu_dirty[core_index] = false;
     asm volatile("dsb" ::: "memory");
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)

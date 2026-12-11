@@ -31,6 +31,9 @@ struct object_rows {
   shizuku::native::return_region_window return_region(uint32_t id) const {
     return id == kCallerObject ? u_window : shizuku::native::return_region_window{0, 0};
   }
+  shizuku::native::return_region_window return_region_in_trap(uint32_t id) const {
+    return return_region(id);
+  }
 
   bool return_region_is_closed(uint32_t id) const {
     saw_closed_fast_path = true;

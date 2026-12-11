@@ -258,6 +258,9 @@ struct mock_kobj {
   bool privileged_of(uintptr_t) const { return false; }
   uintptr_t object_region_base(uintptr_t id) const { return m_region_base[id]; }
   uintptr_t object_region_limit(uintptr_t id) const { return m_region_limit[id]; }
+  shizuku::native::return_region_window return_region_in_trap(uintptr_t id) const {
+    return return_region(id);
+  }
   shizuku::native::return_region_window return_region(uintptr_t id) const {
     return id < OBJECT_COUNT ? shizuku::native::return_region_window{m_region_base[id], m_region_limit[id]}
                              : shizuku::native::return_region_window{0, 0};

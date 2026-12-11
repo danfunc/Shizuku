@@ -579,6 +579,35 @@ public:
            sequence_snapshot::read_end(row.seq, before);
   }
 
+  // return_region_in_trap が seq なしで読める根拠: 書く間、他コアを IPI で止め
+  //   (止まった時点で SVC と割込みを止めた復元の外にいる)、自コアの割込みも止める。
+  //   return_region_in_trap を使わない arch (mask_interrupts を持たない) は従来どおり書くだけ。
+  template <class Arch = ARCH>
+  static void write_region_stopping_trap_readers(object_t &row, uint32_t base, uint32_t limit) {
+    if constexpr (requires { Arch::mask_interrupts(); }) {
+      if constexpr (KERNEL::CORE_COUNT > 1 && KERNEL::THREAD::IN_PLACE)
+        KERNEL::BOARD::park_other_cores();
+      const uint32_t primask = Arch::mask_interrupts();
+      row_store(row.region_base, base);
+      row_store(row.region_limit, limit);
+      Arch::restore_interrupts(primask);
+      if constexpr (KERNEL::CORE_COUNT > 1 && KERNEL::THREAD::IN_PLACE)
+        KERNEL::BOARD::resume_other_cores();
+    } else {
+      row_store(row.region_base, base);
+      row_store(row.region_limit, limit);
+    }
+  }
+
+  // 再開の中 (SVC か割込みを止めた復元) だけが使う。窓の 2 欄を書く grant_region は書く間
+  //   他コアを止め自コアの割込みも止めるので、ここでは seq の組なしで読める。
+  //   created は false → true にしか動かず、作られていない行の窓は 0/0。
+  [[gnu::always_inline]] inline region_window return_region_in_trap(uintptr_t id) const {
+    if (id >= OBJECT_COUNT_T) return {0, 0};
+    const object_t &row = m_objects[id];
+    return {row.region_base, row.region_limit};
+  }
+
   template <bool ClosedFastPath = false>
   [[gnu::always_inline]] inline region_window return_region(uintptr_t id) const {
     if constexpr (KERNEL::CORE_COUNT == 1) {

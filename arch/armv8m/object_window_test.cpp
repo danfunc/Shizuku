@@ -9,6 +9,17 @@
 using arch = shizuku::archs::armv8m<8, 4>;
 using thread_t = shizuku::templates::thread<arch::context_t>;
 
+static unsigned g_parked_cores = 0;
+static unsigned g_park_calls = 0;
+extern "C" void shizuku_armv8m_park_other_cores() {
+  ++g_parked_cores;
+  ++g_park_calls;
+}
+extern "C" void shizuku_armv8m_resume_other_cores() {
+  assert(g_parked_cores != 0);
+  --g_parked_cores;
+}
+
 int main() {
   // ---- データ窓: 32B 単位に上丸め、RW_ALL・XN・Attr1 (通常メモリ) ----
   {
@@ -78,6 +89,8 @@ int main() {
     __atomic_store_n(&arch::s_object_window_seq[5], version + 1u, __ATOMIC_RELEASE);
     assert(!arch::snapshot_object_window(5, copy, version));
     assert(!arch::set_object_bounds(5, 0, 0, 0, 0));
+    // 窓表を書く間は他コアを止める (再開は seq なしで読む)。失敗しても止めた分は必ず戻す。
+    assert(g_park_calls == 3 && g_parked_cores == 0);
     __atomic_store_n(&arch::s_object_window_seq[5], previous + 2u, __ATOMIC_RELEASE);
     assert(arch::snapshot_object_window(5, copy, version));
     assert(!arch::snapshot_object_window(arch::kMaxObjectWindows, copy, version));
