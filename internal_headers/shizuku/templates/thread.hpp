@@ -167,7 +167,8 @@ template <typename CONTEXT> struct thread {
     uint16_t depth;
     uint8_t kind;
     uint8_t via;
-    uint16_t prev_native_route;
+    bool prev_native_route;
+    uint8_t reserved;
   };
   static_assert(sizeof(uintptr_t) != 4 || sizeof(stack_call_record) == 32,
                 "stack call record must fill the 32-byte slot");
@@ -285,6 +286,9 @@ template <typename CONTEXT> struct thread {
   //   最内の call 段の記録 (call_top_rec) とその prev_call の鎖から導く。どちらの版でも同じ意味:
   //     identity_*        : call 段が無ければ base、あればその段の呼び先 (今「自分」として走っているもの)
   //     call_caller_*     : (前提 call_count != 0) その段を呼んだ側 = ひとつ外側の call 段の呼び先か base
+  uint32_t entered_call_object() const requires IN_PLACE {
+    return record_at(call_stack.call_top_rec)->object;
+  }
   uint32_t identity_object() const {
     if constexpr (IN_PLACE)
       return call_stack.call_count != 0 ? record_at(call_stack.call_top_rec)->object : base_object;

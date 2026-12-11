@@ -75,7 +75,7 @@ template <class A, class Thread, class Context, class Frame>
   record->via = via;
   record->unwind_floor = (uint16_t)floor;
   record->depth = (uint16_t)(stack.depth + 1u);
-  record->prev_native_route = thread.native_route ? 1u : 0u;
+  record->prev_native_route = thread.native_route;
   record->generation = 0; // dispatch 段は世代を持たない。call 段は呼び出し側が上書きする。
   stack.top = reinterpret_cast<uintptr_t>(record);
   stack.depth = stack.depth + 1u;
@@ -357,7 +357,7 @@ template <class K, class KObj, bool CheckCallCount = true, bool WithResult = fal
     thread.call_stack.top = prev_address;
     thread.call_stack.depth = depth - 1;
     if (restore) {
-      thread.native_route = record->prev_native_route != 0;
+      thread.native_route = record->prev_native_route;
     }
   }
   return true;

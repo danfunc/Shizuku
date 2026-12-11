@@ -18,7 +18,7 @@ template <class Objects>
 // already selected the final activation/thread; intermediate unwind steps do
 // not touch the hardware stack window.
 // thread / core は呼び出し側がすでに引いた現在スレッドと core_num (SVC は入口で 1 度だけ構築する)。
-// RefreshGrant = false は、直前に呼び先の窓を新しい写し (方法記述子か行) から張った call 段だけ。
+// RefreshGrant = false は、直前に呼び先の窓を新しい写し (方法記述子か行) から張った call 段だけ (call 段が必ず積まれている)。
 //   中断していた活性化へ戻る経路 (exit・PendSV) は、中断中の取り消しや GRANT_REGION を拾うため必ず読み直す。
 template <bool RefreshGrant = true, bool Measure = false, class Objects>
 [[gnu::always_inline]] inline KERNEL::CONTEXT *armv8m_prepare_resume(
@@ -37,7 +37,7 @@ template <bool RefreshGrant = true, bool Measure = false, class Objects>
   //   遷移ごとの Region 2 の扱いは m2m-switch-20261117/report1.md の「4 回目 (W1 の採用)」の表。
   if (ARCH::context_unprivileged(*context)) {
     // Dispatch activations always resume privileged.
-    const uint32_t object = thread.identity_object();
+    const uint32_t object = RefreshGrant ? thread.identity_object() : thread.entered_call_object();
     if constexpr (RefreshGrant) armv8m_refresh_resume_grant(*context, object, objects);
     ARCH::apply_grant_window(context->region_base, context->region_limit, core);
     uint32_t stack_limit = thread.stack_rlar;
