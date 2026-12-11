@@ -1006,6 +1006,71 @@ private:
         [core](const object_protection_window &window) { apply_object_window(window, core); });
   }
 
+public:
+  // 非特権の再開: stack / data / MMIO / 貸与の 4 region を影と比べずに 1 度の STM で書き、
+  // 同じ 8 語を影へも STM で写す。data / MMIO は窓表の seq の組で読み、読めなければ閉じる。
+  // 書込みの完了は DSB で待つ (例外復帰が文脈同期なので ISB は要らない)。
+  [[gnu::noinline]] static void program_unprivileged_resume(
+      core_num core, uint32_t stack_rbar, uint32_t stack_rlar, uint32_t object,
+      uintptr_t grant_base, uintptr_t grant_end) {
+    const uint32_t core_index = core.index();
+    object_protection_window window{};
+    uint32_t version = 0;
+    const bool readable =
+        object < kMaxObjectWindows &&
+        armv8m_detail::snapshot_window_fenced(
+            s_object_windows[object], s_object_window_seq[object], window, version,
+            [](const uint32_t &word) { return *static_cast<const volatile uint32_t *>(&word); });
+    if (!readable) window = {};
+    const auto grant = grant_window_entry(grant_base, grant_end);
+    write_dynamic_regions(s_programmed_region[core_index] + DYNAMIC_REGION_BASE,
+                          stack_rbar, stack_rlar, window.data.rbar, window.data.rlar,
+                          window.mmio.rbar, window.mmio.rlar, grant.rbar, grant.rlar);
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+    svc_inline_cnt::count_mpu_writes(core_index, 8u);
+#endif
+    s_programmed_object[core_index] = readable ? object : 0xFFFFFFFFu;
+    s_programmed_object_seq[core_index] = version;
+    s_mpu_dirty[core_index] = false;
+    asm volatile("dsb" ::: "memory");
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+    svc_inline_cnt::count_dsb(core_index);
+#endif
+  }
+
+private:
+  static_assert(REGION_DATA == REGION_STACK + 1 && REGION_MMIO == REGION_STACK + 2 &&
+                GRANT_REGION_INDEX == REGION_STACK + 3 && REGION_STACK == DYNAMIC_REGION_BASE);
+  [[gnu::always_inline]] static inline void write_dynamic_regions(
+      region_shadow *shadow, uint32_t stack_rbar, uint32_t stack_rlar, uint32_t data_rbar,
+      uint32_t data_rlar, uint32_t mmio_rbar, uint32_t mmio_rlar, uint32_t grant_rbar,
+      uint32_t grant_rlar) {
+#if defined(__ARM_ARCH_8M_MAIN__)
+    register uint32_t w0 asm("r1") = stack_rbar;
+    register uint32_t w1 asm("r2") = stack_rlar;
+    register uint32_t w2 asm("r3") = data_rbar;
+    register uint32_t w3 asm("r4") = data_rlar;
+    register uint32_t w4 asm("r5") = mmio_rbar;
+    register uint32_t w5 asm("r6") = mmio_rlar;
+    register uint32_t w6 asm("r8") = grant_rbar;
+    register uint32_t w7 asm("r12") = grant_rlar;
+    asm volatile("stm %[mpu], {r1-r6, r8, r12}\n\t"
+                 "stm %[shadow], {r1-r6, r8, r12}"
+                 :
+                 : [mpu] "r"(&ppb::mpu->region_alias[0]), [shadow] "r"(shadow), "r"(w0),
+                   "r"(w1), "r"(w2), "r"(w3), "r"(w4), "r"(w5), "r"(w6), "r"(w7)
+                 : "memory");
+#else
+    const uint32_t words[8] = {stack_rbar, stack_rlar, data_rbar, data_rlar,
+                               mmio_rbar, mmio_rlar, grant_rbar, grant_rlar};
+    for (unsigned i = 0; i < 4; ++i) {
+      ppb::mpu->region_alias[i].rbar = words[2 * i];
+      ppb::mpu->region_alias[i].rlar = words[2 * i + 1];
+      shadow[i] = {words[2 * i], words[2 * i + 1]};
+    }
+#endif
+  }
+
   template <class Frame>
   static void switch_callee_protection(context_t &context, Frame &frame, uint32_t callee_id,
                                        bool privileged, uint32_t core) {
