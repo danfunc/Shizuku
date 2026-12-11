@@ -365,29 +365,34 @@ public:
   //   書いているのはこの点)。base/limit は 32B 粒度で limit は内包。
   static constexpr uint32_t ACCESS_RW_ALL = 0b01; // 特権/非特権とも読み書き
   static constexpr uint32_t ACCESS_RO_ALL = 0b11; // 特権/非特権とも読みだけ
+  // 以下 4 つは RNR を動かすので、抜けるときに DYNAMIC_REGION_BASE へ戻す (region_program の前提)。
   static void region_set(uint32_t index, uintptr_t base, uintptr_t limit,
                          uint32_t access, bool execute_never,
                          uint32_t attribute) {
     ppb::mpu->rnr = index;
-    ppb::mpu->rbar =
+    ppb::mpu->region_alias[0].rbar =
         ((uint32_t)base & ~0x1Fu) | (access << 1) | (execute_never ? 1u : 0u);
-    ppb::mpu->rlar = ((uint32_t)limit & ~0x1Fu) | (attribute << 1) | 1u;
+    ppb::mpu->region_alias[0].rlar = ((uint32_t)limit & ~0x1Fu) | (attribute << 1) | 1u;
+    ppb::mpu->rnr = DYNAMIC_REGION_BASE;
   }
   static void region_disable(uint32_t index) {
     ppb::mpu->rnr = index;
-    ppb::mpu->rlar = 0;
+    ppb::mpu->region_alias[0].rlar = 0;
+    ppb::mpu->rnr = DYNAMIC_REGION_BASE;
   }
   // region の生の (RBAR, RLAR) を読む / 書き戻す。一時的に region を外して、あとで元の値へ戻す用
   // (u_cost の SRAM-only 計測が、全 U 共通の flash 実行窓 region 0 を測る間だけ外す)。
   static void region_get(uint32_t index, uint32_t &rbar, uint32_t &rlar) {
     ppb::mpu->rnr = index;
-    rbar = ppb::mpu->rbar;
-    rlar = ppb::mpu->rlar;
+    rbar = ppb::mpu->region_alias[0].rbar;
+    rlar = ppb::mpu->region_alias[0].rlar;
+    ppb::mpu->rnr = DYNAMIC_REGION_BASE;
   }
   static void region_restore(uint32_t index, uint32_t rbar, uint32_t rlar) {
     ppb::mpu->rnr = index;
-    ppb::mpu->rbar = rbar;
-    ppb::mpu->rlar = rlar;
+    ppb::mpu->region_alias[0].rbar = rbar;
+    ppb::mpu->region_alias[0].rlar = rlar;
+    ppb::mpu->rnr = DYNAMIC_REGION_BASE;
   }
   // attr0 = 通常メモリ (書き戻し), attr1 = 通常メモリ (キャッシュしない), attr2 = Device-nGnRE
   static void protection_enable() {
@@ -395,6 +400,7 @@ public:
     // ★PRIVDEFENA: region で明示していない場所は「特権だけが触れる」。これが
     //   単一アドレス空間における「カーネル空間」の実体で、MMU が無くても
     //   非特権から見えない領域を作れる (DESIGN §11.1)。
+    ppb::mpu->rnr = DYNAMIC_REGION_BASE;
     ppb::mpu->ctrl = ppb::MPU_CTRL_PRIVDEFENA | ppb::MPU_CTRL_ENABLE;
     asm volatile("dsb\nisb" ::: "memory");
   }
@@ -565,16 +571,26 @@ public:
   // Region 配置 (Plan §4.1)
   // Region 0: Flash コード固定
   // Region 1: 無効 (PRIVDEFENA でカーネルのみアクセス可)
-  // Region 2: スレッドスタック窓
-  // Region 3: オブジェクトデータ窓
-  // Region 4: オブジェクト MMIO 窓
-  // Region 5: 動的貸与窓 (GRANT_REGION_INDEX)
+  // Region 2, 3: board が起動時に張る固定窓 (copy_to_ram の rodata など)
+  // Region 4: スレッドスタック窓
+  // Region 5: オブジェクトデータ窓
+  // Region 6: オブジェクト MMIO 窓
+  // Region 7: 動的貸与窓 (GRANT_REGION_INDEX)
+  // ★切替えで書き換える 4 つを 4 の倍数から並べ、RNR は常にこの 4 つのどれかを指しておく。
+  //   RBAR/RLAR とその別名 RBAR_A1..A3 / RLAR_A1..A3 が region (RNR & ~3) + 0..3 を指すので、
+  //   region_program は RNR を書かずに済む (U→U 往復で 4 ストア減)。
   static constexpr uint32_t REGION_FLASH = 0;
   static constexpr uint32_t REGION_UNUSED = 1;
-  static constexpr uint32_t REGION_STACK = 2;
-  static constexpr uint32_t REGION_DATA = 3;
-  static constexpr uint32_t REGION_MMIO = 4;
-  static constexpr uint32_t GRANT_REGION_INDEX = 5;
+  static constexpr uint32_t REGION_BOARD_FIXED = 2;
+  static constexpr uint32_t DYNAMIC_REGION_BASE = 4;
+  static constexpr uint32_t REGION_STACK = DYNAMIC_REGION_BASE + 0;
+  static constexpr uint32_t REGION_DATA = DYNAMIC_REGION_BASE + 1;
+  static constexpr uint32_t REGION_MMIO = DYNAMIC_REGION_BASE + 2;
+  static constexpr uint32_t GRANT_REGION_INDEX = DYNAMIC_REGION_BASE + 3;
+  static_assert(MpuRegionCount >= DYNAMIC_REGION_BASE + 4);
+  static constexpr bool is_dynamic_region(uint32_t index) {
+    return index - DYNAMIC_REGION_BASE < 4u;
+  }
 
   struct mpu_window_entry {
     uint32_t rbar = 0;
@@ -702,11 +718,11 @@ public:
     return true;
   }
 #endif
-  // MPU は core ごとに持つので、「今 region 3/4 に張ってある窓の持ち主」も core ごとに覚える。
+  // MPU は core ごとに持つので、「今 data / MMIO 窓に張ってある窓の持ち主」も core ごとに覚える。
   static inline uint32_t s_programmed_object[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
   static inline uint32_t s_programmed_object_seq[2] = {};
 
-  // region 2..5 (stack / data / MMIO / 貸与窓) にいま張ってある (RBAR, RLAR) も core ごとに覚え、
+  // region 4..7 (stack / data / MMIO / 貸与窓) にいま張ってある (RBAR, RLAR) も core ごとに覚え、
   // 同じ値なら MPU へ書かない。無効な region は {0, 0} に正規化する (RLAR=0 のとき RBAR は意味を
   // 持たない)。初期値は「未知」(どの実値とも一致しない) で、最初の 1 回は必ず書く。
   // ★この 4 つの region への書込みは region_program だけを通すこと。直書きすると覚えた値と実機が
@@ -804,8 +820,8 @@ public:
     apply_stack_window(rbar, rlar, core.index());
   }
 
-  // 特権が走るときの stack 窓 (Region 2) は「無効」(RLAR = 0) にする。特権は PRIVDEFENA で窓に制限されず、
-  // Region 2 の中身は特権の stack アクセスに効かない。無効 {0, 0} は region_program の影が正規化する値なので、
+  // 特権が走るときの stack 窓 (REGION_STACK) は「無効」(RLAR = 0) にする。特権は PRIVDEFENA で窓に制限されず、
+  // stack 窓の中身は特権の stack アクセスに効かない。無効 {0, 0} は region_program の影が正規化する値なので、
   // 特権 → 特権の再開は影と同じ値になり **書込みも DSB も起きない** (追跡用の状態も分岐も要らない)。
   // 非特権の再開は従来どおりその thread の窓 (呼び先なら shrink 済み) を張る = 非特権が絡む遷移では、
   // 影と違えば必ず書く。影の更新は region_program が書込みと一体で行うので、影は実機の値と常に一致する。
@@ -930,21 +946,18 @@ private:
     auto &shadow = s_programmed_region[core][index];
     if (region_matches(shadow, rbar, rlar)) return false;
     // Each MPU register store is counted where it is executed (not from a per-call constant).
-    ppb::mpu->rnr = index;
-#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
-    svc_inline_cnt::count_mpu_writes(core, 1u);
-#endif
+    auto &pair = ppb::mpu->region_alias[index - DYNAMIC_REGION_BASE];
     if (rlar != 0) {
-      ppb::mpu->rbar = rbar;
+      pair.rbar = rbar;
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
       svc_inline_cnt::count_mpu_writes(core, 1u);
 #endif
-      ppb::mpu->rlar = rlar;
+      pair.rlar = rlar;
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
       svc_inline_cnt::count_mpu_writes(core, 1u);
 #endif
     } else {
-      ppb::mpu->rlar = 0;
+      pair.rlar = 0;
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
       svc_inline_cnt::count_mpu_writes(core, 1u);
 #endif

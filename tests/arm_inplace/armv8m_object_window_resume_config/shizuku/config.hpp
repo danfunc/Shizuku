@@ -190,10 +190,11 @@ struct armv8m_window_host_base {
 
   static constexpr uint32_t REGION_FLASH = 0;
   static constexpr uint32_t REGION_UNUSED = 1;
-  static constexpr uint32_t REGION_STACK = 2;
-  static constexpr uint32_t REGION_DATA = 3;
-  static constexpr uint32_t REGION_MMIO = 4;
-  static constexpr uint32_t GRANT_REGION_INDEX = 5;
+  static constexpr uint32_t DYNAMIC_REGION_BASE = 4;
+  static constexpr uint32_t REGION_STACK = DYNAMIC_REGION_BASE + 0;
+  static constexpr uint32_t REGION_DATA = DYNAMIC_REGION_BASE + 1;
+  static constexpr uint32_t REGION_MMIO = DYNAMIC_REGION_BASE + 2;
+  static constexpr uint32_t GRANT_REGION_INDEX = DYNAMIC_REGION_BASE + 3;
 
   static constexpr uint32_t PRIVILEGED_STACK_RBAR = 0;
   static constexpr uint32_t PRIVILEGED_STACK_RLAR = 0;
