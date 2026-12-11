@@ -41,14 +41,8 @@ template <bool RefreshGrant = true, bool Measure = false, class Objects>
     if constexpr (RefreshGrant) armv8m_refresh_resume_grant(*context, object, objects);
     ARCH::apply_grant_window(context->region_base, context->region_limit, core);
     uint32_t stack_limit = thread.stack_rlar;
-    if (thread.call_stack.depth != 0) {
-      const uintptr_t ceiling = ARCH::record_return_sp(thread.call_stack.top);
-      const uintptr_t full_ceiling = (thread.stack_rlar & ~uintptr_t(31)) + 32;
-      if ((ceiling & 31u) != 0 || ceiling > full_ceiling ||
-          ceiling <= (thread.stack_rbar & ~uintptr_t(31)))
-        KERNEL::BOARD::panic("invalid in-place stack ceiling");
-      stack_limit = ARCH::shrink_stack_limit(thread.stack_rlar, ceiling);
-    }
+    if (thread.call_stack.depth != 0)
+      stack_limit = ARCH::shrink_stack_limit(thread.stack_rlar, ARCH::record_return_sp(thread.call_stack.top));
     ARCH::apply_stack_window(thread.stack_rbar, stack_limit, core);
     ARCH::switch_caller_protection(object, core);
   } else {

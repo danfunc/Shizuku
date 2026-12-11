@@ -481,6 +481,9 @@ public:
   // [STACK 方式] 呼出しの記録の位置: converter が空けた枠の上の半分 [ret_sp + 32, +32)。
   //   ret_sp は svc 時の SP なので callee の窓の上端 (shrink_stack_limit) と一致し、記録は callee から見えない。
   static constexpr uintptr_t CALL_RECORD_OFFSET = armv8m_abi::record_offset;
+  // 記録は callee の stack 窓 (上端 = ret_sp) の外にあり、新しい記録は caller の天井 (= 先頭の記録の ret_sp) の
+  // 内側にしか積めない (call_record_room_at)。U が記録を書けないので、戻りで記録を照合し直さない。
+  static constexpr bool CALL_RECORDS_OUT_OF_CALLEE_REACH = true;
   static constexpr uintptr_t CALL_RECORD_BYTES = armv8m_abi::record_bytes;
   static constexpr uintptr_t record_return_sp(uintptr_t record) { return record - CALL_RECORD_OFFSET; }
   // 記録を書く前の検査 1 本: 枠 (ret_sp から 64B) が caller の天井 (信頼できる活動の上限) の内側にあり、

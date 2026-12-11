@@ -37,6 +37,13 @@ template <class A> constexpr bool arch_call_in_place() {
     return false;
 }
 
+template <class A> constexpr bool arch_call_records_out_of_callee_reach() {
+  if constexpr (requires { A::CALL_RECORDS_OUT_OF_CALLEE_REACH; })
+    return A::CALL_RECORDS_OUT_OF_CALLEE_REACH;
+  else
+    return false;
+}
+
 template <class A> constexpr bool arch_object_window_at_resume() {
   if constexpr (requires { A::OBJECT_WINDOW_AT_RESUME; })
     return A::OBJECT_WINDOW_AT_RESUME;
@@ -235,6 +242,7 @@ template <class A, bool WithResult, class Context>
 // 前提: depth >= 1 (呼び出し側が戻り先 d と count を検査済み)。CheckCallCount == true のときは
 // call の段なのに call_count == 0 なら何も変えず false (不変条件の破れ)。CheckCallCount == false は
 // 呼び出し側が d == 0 かつ 1 段戻りの call_count != 0 を既に確認済みの経路専用。
+// 記録が callee から届かない ARCH (arch_call_records_out_of_callee_reach) は、鎖・深さ・call_count の照合をしない。
 // scrub は再開フレームの目印 (出口でレジスタを消すか): callee が自分の意思で戻らない巻き戻しのときだけ true。
 template <class K, class KObj, bool CheckCallCount = true, bool WithResult = false,
           bool RefreshGrantOnResume = false>
@@ -247,11 +255,16 @@ template <class K, class KObj, bool CheckCallCount = true, bool WithResult = fal
                 "context_t::CALL_IN_PLACE must agree with ARCH::CALL_IN_PLACE");
   if constexpr (arch_call_in_place<A>()) {
     const uint32_t depth = thread.call_stack.depth;
-    // 先頭の記録は caller の stack 枠にある (callee の窓の外)。カーネルが持つ先頭ポインタ・深さと
-    // 照合してから使う: 深さの食い違い・鎖の切れは何も変えずに false (呼び出し側が panic する)。
+    // 先頭の記録は caller の stack 枠にある (callee の窓の外)。記録が callee から届く ARCH では、カーネルが持つ
+    // 先頭ポインタ・深さと照合してから使う: 深さの食い違い・鎖の切れは何も変えずに false (呼び出し側が panic する)。
     using Record = typename K::THREAD::call_ledger_entry;
-    if (depth == 0 || !stack_record_chain_ok(thread))
+    constexpr bool verify_records = !arch_call_records_out_of_callee_reach<A>();
+    if (depth == 0)
       return false;
+    if constexpr (verify_records) {
+      if (!stack_record_chain_ok(thread))
+        return false;
+    }
     const auto *record = reinterpret_cast<const Record *>(thread.call_stack.top);
     const uintptr_t prev_address = record->prev;
     const auto *prev = reinterpret_cast<const Record *>(prev_address);
@@ -259,7 +272,7 @@ template <class K, class KObj, bool CheckCallCount = true, bool WithResult = fal
     const uint8_t caller_via = prev != nullptr ? prev->via : 0;
     const bool caller_is_dispatch = caller_via == K::LEDGER_DISPATCH;
     const bool is_call = via == K::LEDGER_CALL || via == K::LEDGER_DESCRIPTOR_CALL;
-    if constexpr (CheckCallCount) {
+    if constexpr (CheckCallCount && verify_records) {
       if (is_call && thread.call_stack.call_count == 0)
         return false;
     }

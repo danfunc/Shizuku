@@ -1,6 +1,5 @@
 #include <cassert>
 #include <cstdint>
-#include <cstring>
 #ifdef NDEBUG
 #error "This test requires assert()"
 #endif
@@ -109,37 +108,6 @@ void test_unprivileged_valid_ceilings() {
   }
 }
 
-void test_unprivileged_invalid_ceilings_panic() {
-  const auto core = shizuku::core_num_test_access<ARCH::core_num>::make(0);
-  const uintptr_t base_aligned = kStackBase & ~uintptr_t(31);
-  const uintptr_t full_ceiling = kStackTop;
-  const uintptr_t invalid_ceilings[] = {
-      kStackBase + 256u + 16u, // not 32-byte aligned
-      full_ceiling + 32u,      // above full_ceiling
-      base_aligned,            // equal to stack_rbar & ~31
-      base_aligned - 32u,      // below stack_rbar & ~31
-  };
-  for (const uintptr_t ceiling : invalid_ceilings) {
-    ARCH::context_t ctx{};
-    auto thread = make_thread(ctx, ARCH::CONTROL_UNPRIV_PSP);
-    thread.call_stack.depth = 1;
-    thread.call_stack.top = ceiling + ARCH::CALL_RECORD_OFFSET;
-    reset_all();
-
-    bool panicked = false;
-    try {
-      (void)shizuku::armv8m_prepare_resume(thread, core, object_rows{});
-    } catch (const shizuku::boards::resume_panic_exception &e) {
-      panicked = std::strcmp(e.message, "invalid in-place stack ceiling") == 0;
-    }
-    assert(panicked);
-    assert(BOARD::panic_calls == 1);
-    assert(ARCH::stack_calls == 0);
-    assert(ARCH::caller_protection_calls == 0);
-    assert(ARCH::mpu_sync_calls == 0);
-  }
-}
-
 void test_privileged_skips_u_ceiling_and_closes_region2() {
   const auto core = shizuku::core_num_test_access<ARCH::core_num>::make(0);
   // Privileged P->P path bypasses U ceiling calculation/validation even at depth != 0,
@@ -214,7 +182,6 @@ void test_interrupt_during_privileged_call_then_resume_unprivileged() {
 int main() {
   test_unprivileged_depth_zero_uses_full_window();
   test_unprivileged_valid_ceilings();
-  test_unprivileged_invalid_ceilings_panic();
   test_privileged_skips_u_ceiling_and_closes_region2();
   test_interrupt_during_privileged_call_then_resume_unprivileged();
   return 0;
