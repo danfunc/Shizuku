@@ -406,7 +406,9 @@ pub = ko.split('bool publish_descriptor(')[1].split('// 項目を無効にする
 assert pub.index('write_begin(desc.seq)') < pub.index('store(desc.target_entry')
 assert pub.index('store(desc.callee') < pub.index('write_end(desc.seq)')
 nc = (root / 'internal_headers/shizuku/native_call.hpp').read_text()
-call_desc = nc.split('inline void call_descriptor_in_place(')[1].split('// EXIT_METHOD (2, Forward')[0]
+call_desc = nc.split('inline bool try_call_descriptor_in_place(')[1].split('inline void call_descriptor_in_place(')[0]
+call_desc_wrapper = nc.split('inline void call_descriptor_in_place(')[1].split('template <class K, class KObj>')[0]
+assert 'try_call_descriptor_in_place<K, KObj>(kernel, thread, context, kobj, core)' in call_desc_wrapper
 assert 'row' not in call_desc and 'kobj.row_id' not in call_desc and 'callee_row' not in call_desc
 assert 'enter_in_place<K, KObj>(' in call_desc and 'kobj.snapshot_descriptor(caller_id, index, desc)' in call_desc
 # trap 内の desc call 経路に表の錠 (table_lock) や LR/SC (cas32)、後方分岐の再試行ループが無いこと
