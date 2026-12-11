@@ -522,6 +522,15 @@ template <> void KERNEL::arm_step(uint32_t thread) {
 }
 
 namespace {
+// 戻り口の udf を見分けられる ARCH だけが答える。持たない ARCH (rv32 等) は従来どおりの普通のフォールト。
+template <class A, class Frame>
+inline bool return_stub_trapped(const Frame &frame, uint32_t status) {
+  if constexpr (requires { A::return_stub_trapped(frame, status); })
+    return A::return_stub_trapped(frame, status);
+  else
+    return false;
+}
+
 template <class A, class B, class Core>
 [[gnu::always_inline]] inline uint32_t step_core_index(Core core) {
   if constexpr (arch_has_core_num<A>) {
@@ -586,11 +595,27 @@ template <> void KERNEL::fault_dispatch(KERNEL::CONTEXT *context) {
 #endif
 
 
-  BOARD::diag_printf("[FAULT] thread %lu stopped: pc=%08lx addr=%08lx "
-                     "cfsr=%08lx sp=%08lx (系は継続)\n",
-                     (unsigned long)thread, (unsigned long)pc,
-                     (unsigned long)address,
-                     (unsigned long)status, (unsigned long)(uintptr_t)context->sp);
+  // 戻り口の巻き戻しが弾かれた (段数の申告の誤り)。止め方は普通のフォールトと同じで、
+  // 記録だけ分ける。★間違えた者だけを止める (I-9)。系は道連れにしない。
+  if (return_stub_trapped<ARCH>(*context->sp, status)) {
+    const FRAME &frame = *context->sp;
+    m_return_stub_failures.count++;
+    m_return_stub_failures.thread = thread;
+    m_return_stub_failures.pc = pc;
+    m_return_stub_failures.r0 = ARCH::arg(frame, 0);
+    m_return_stub_failures.r1 = ARCH::arg(frame, 1);
+    BOARD::diag_printf("[FAULT] thread %lu stopped: return stub unwind rejected "
+                       "pc=%08lx r0=%08lx r1=%08lx (系は継続)\n",
+                       (unsigned long)thread, (unsigned long)pc,
+                       (unsigned long)m_return_stub_failures.r0,
+                       (unsigned long)m_return_stub_failures.r1);
+  } else {
+    BOARD::diag_printf("[FAULT] thread %lu stopped: pc=%08lx addr=%08lx "
+                       "cfsr=%08lx sp=%08lx (系は継続)\n",
+                       (unsigned long)thread, (unsigned long)pc,
+                       (unsigned long)address,
+                       (unsigned long)status, (unsigned long)(uintptr_t)context->sp);
+  }
 #if defined(SHIZUKU_RP2040) && defined(SHIZUKU_SELFTEST_PROGRESS) && SHIZUKU_SELFTEST_PROGRESS > 0
   shizuku_selftest_fault_phase(13, 0);
 #endif

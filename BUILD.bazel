@@ -195,6 +195,28 @@ cc_test(
     ],
 )
 
+# 戻り口の巻き戻しが弾かれたとき、udf のフォールトでそのスレッドだけを止める (本物の dispatch / thread)。
+cc_test(
+    name = "armv8m_return_stub_trap_test",
+    srcs = [
+        "tests/arm_return_stub_trap_test.cpp",
+        "tests/arm_return_stub_trap_config/shizuku/config.hpp",
+        "source/kernel/dispatch.cpp",
+        "source/kernel/thread.cpp",
+    ],
+    copts = [
+        "-std=c++20",
+        "-iquote",
+        "tests/arm_return_stub_trap_config",
+    ],
+    deps = [
+        ":internal_headers",
+        "//arch/armv8m:headers",
+        "//chips/rp2350:headers",
+        "//tests/arm_inplace:core_num_test_access",
+    ],
+)
+
 cc_test(
     name = "native_route_test",
     srcs = [

@@ -203,4 +203,8 @@ shizuku_armv6m_return_stub:
   movs r3, #0 // keep the RETURN error argument clear; marker lives in r12
   movs r0, #2
   svc 0
-1: b 1b
+  // 戻ってきた = 巻き戻しが弾かれた。フォールトの受け口がこの udf を見分けてこのスレッドだけを止める
+  // (kernel_abi.hpp の RETURN_STUB_TRAP_IMM と両縛り)。
+  udf #0x5A
+.global shizuku_armv6m_return_stub_end
+shizuku_armv6m_return_stub_end:

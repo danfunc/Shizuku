@@ -46,6 +46,19 @@ enum struct primitive : uintptr_t {
 // notification into the absolute depth immediately below its own dispatch frame.
 constexpr uintptr_t RETURN_STUB_MARKER = 0xA55Au;
 
+// 戻り口の巻き戻しが弾かれたとき、戻り口は SVC の直後で `udf #RETURN_STUB_TRAP_IMM` を踏む。
+// フォールトの受け口がこの命令を見分けて、そのスレッドだけを止めて他へ渡す (I-9)。
+// ★戻り口の側では何もしない: 非特権の戻り口はカーネルの記録に書けず (PRIVDEFENA の外)、
+//   専用 stub (SRAM のコピー) からカーネルの関数へ飛ぶ必要もなくなる。
+// 踏んだ時点の r0 / r1 は SVC の応答のまま:
+//   EXIT_METHOD (native)  r0 = object_error::UNWIND_REJECTED, r1 = kernel_error
+//   primitive RETURN      r0 = kernel_error,                  r1 = 呼出しの深さ
+constexpr uint8_t RETURN_STUB_TRAP_IMM = 0x5Au;
+constexpr uint16_t RETURN_STUB_TRAP_THUMB = 0xDE00u | RETURN_STUB_TRAP_IMM; // T1 UDF
+constexpr bool is_return_stub_trap_thumb(uint16_t instruction) {
+  return instruction == RETURN_STUB_TRAP_THUMB;
+}
+
 // ===========================================================================
 //  オブジェクトの種別 (2026-09-05 に復活させた)
 // ===========================================================================
