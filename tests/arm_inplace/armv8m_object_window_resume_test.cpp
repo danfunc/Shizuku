@@ -226,11 +226,11 @@ void configure_objects(window_test_kobj &kobj) {
   // Descriptor setup for U1 -> U2 (slot 0) and P1 -> U3 (slot 1).
   kobj.m_object_versions[kObjU2] = 7u;
   kobj.m_descriptors[kObjU1][0] = {
-      .seq = 2,
+      .state = mock_kobj::DESCRIPTOR_VALID,
       .callee = (uint8_t)kObjU2,
       .target_entry = 0x10002100u,
       .owner_generation = 0,
-      .target_generation = 7u,
+      .instance_generation = 7u,
       .parent_handler_object = kSvcHandlerObj,
       .parent_handler_entry = 0,
       .kind = shizuku::object_kind::PLAIN,
@@ -240,11 +240,11 @@ void configure_objects(window_test_kobj &kobj) {
   };
   kobj.m_object_versions[kObjU3] = 9u;
   kobj.m_descriptors[kObjP1][1] = {
-      .seq = 4,
+      .state = mock_kobj::DESCRIPTOR_VALID | 0x04u,
       .callee = (uint8_t)kObjU3,
       .target_entry = 0x10003100u,
       .owner_generation = 0,
-      .target_generation = 9u,
+      .instance_generation = 9u,
       .parent_handler_object = kSvcHandlerObj,
       .parent_handler_entry = 0,
       .kind = shizuku::object_kind::PLAIN,
@@ -972,7 +972,7 @@ std::pair<mpu_snapshot, mpu_snapshot> run_error_case(error_kind kind) {
     assert(frame->r0 == (uint32_t)shizuku::object_error::BAD_DESCRIPTOR);
     break;
   case error_kind::STALE_DESCRIPTOR:
-    kobj.m_object_versions[kObjU2] = 99u; // mismatch target_generation=7
+    kobj.m_descriptors[kObjU1][0].state = mock_kobj::DESCRIPTOR_REVOKED; // revoked in place
     frame->r0 = (uint32_t)shizuku::object_api::CALL_METHOD_DESCRIPTOR;
     frame->r1 = 0u;
     shizuku::native::call_descriptor_in_place(kernel, thread, ctx, kobj, core);

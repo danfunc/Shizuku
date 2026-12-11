@@ -99,11 +99,13 @@ struct dispatcher_test_access {
 #endif
   // 表の錠の語 (0 = 放されている)。trap 内の直接 call は inline の錠 (CAS) を取り・放す。
   static uint32_t lock_word() { return kernel_object_instance.m_table_lock; }
-  // 方法記述子 (owner が target を呼ぶ入口) を据える。generation は呼び先の version と突き合わせる値。
+  // 方法記述子 (owner が target を呼ぶ入口) を据える。target_generation が呼び先の今の version と
+  // 違えば、据えたあとで項目を取り消す (書き手が version を上げるときに取り消すのと同じ結果)。
   static void declare_descriptor(uint32_t owner, uint32_t index, uint32_t target,
                                  uintptr_t target_entry, uint32_t owner_generation,
                                  uint32_t target_generation) {
     auto &desc = kernel_object_instance.m_descriptors[owner][index];
+    kernel_object_instance.free_descriptor(desc);
     // 作成 (create_method_descriptor) と同じ条件・同じ写しで据える。呼び先が created で入口が非 0 の
     // ときだけ公開し、そうでなければ無効のまま (BAD_DESCRIPTOR)。
     // 呼び先が KERNEL_OBJECT 種別・root ハンドラの ID のものも作成が拒否するので、ここでも据えない。
@@ -111,22 +113,20 @@ struct dispatcher_test_access {
                            kernel_object_instance.m_objects[target].created && target_entry != 0 &&
                            kernel_object_instance.m_objects[target].kind != object_kind::KERNEL_OBJECT &&
                            target != kernel_instance.svc_handler_object();
-    if (!creatable) {
-      KERNEL_OBJECT::invalidate_descriptor(desc);
-      return;
-    }
+    if (!creatable) return;
     assert(kernel_object_instance.publish_descriptor(desc, target, target_entry, owner_generation));
-    // 試験は呼び先の version を任意の値に据えて STALE を作るので、写した版を書き換える。
-    desc.target_generation = target_generation;
+    if (target_generation != kernel_object_instance.object_version(target)) {
+      kernel_object_instance.unlink_descriptor(desc);
+      desc.state = KERNEL_OBJECT::descriptor_next_state(desc.state, KERNEL_OBJECT::DESCRIPTOR_REVOKED);
+    }
   }
   static void invalidate_descriptor(uint32_t owner, uint32_t index) {
-    KERNEL_OBJECT::invalidate_descriptor(kernel_object_instance.m_descriptors[owner][index]);
+    kernel_object_instance.free_descriptor(kernel_object_instance.m_descriptors[owner][index]);
   }
-  static void set_seq(uint32_t owner, uint32_t index, uint32_t seq) {
-    kernel_object_instance.m_descriptors[owner][index].seq = seq;
-  }
-  static uint32_t get_seq(uint32_t owner, uint32_t index) {
-    return kernel_object_instance.m_descriptors[owner][index].seq;
+  // 呼び先 id を指す項目を全部取り消す (差し替え / EXPORT_METHOD / GRANT_REGION の書き手と同じ)。
+  static void revoke_target(uint32_t id) { kernel_object_instance.revoke_descriptors_of(id); }
+  static uint8_t descriptor_state(uint32_t owner, uint32_t index) {
+    return kernel_object_instance.m_descriptors[owner][index].state;
   }
   static void init_descriptors() {
     for (uint32_t o = 0; o < KERNEL_OBJECT::OBJECT_COUNT; ++o) {
@@ -1321,7 +1321,8 @@ static void run_dispatcher_tests() {
     assert(ctx->region_base == 0x1000 && ctx->region_limit == 0x2000);
     desc_return(0x32);
     assert(kernel_instance.current_depth() == 0 && ctx->privileged == true && frame->a1 == 0x32);
-    access::set_version(C_ID, 5); // GRANT_REGION 相当 (版を上げる)
+    access::set_version(C_ID, 5); // GRANT_REGION 相当 (版を上げ、呼び先 C を指す項目を取り消す)
+    access::revoke_target(C_ID);
     desc_call(ROOT_APP_ID, 4, 0x38);
     assert(frame->a0 == (uintptr_t)object_error::STALE_DESCRIPTOR && kernel_instance.current_depth() == 0);
     access::declare_descriptor(ROOT_APP_ID, 4, C_ID, ENTRY_CD, 0, 5); // 据え直すと行の新しい窓を写す
@@ -1332,12 +1333,15 @@ static void run_dispatcher_tests() {
     access::set_region(C_ID, 0, 0);
     access::set_version(C_ID, 4);
     access::declare_descriptor(ROOT_APP_ID, 4, C_ID, ENTRY_CD, 0, 4);
-    // (2) 呼び先の version が上がる (差し替え / EXPORT_METHOD / GRANT_REGION が上げる) と STALE。何も積まない。
-    access::set_version(B_ID, 8);
+    // (2) 呼び先が変わる (差し替え / EXPORT_METHOD / GRANT_REGION) と書き手がその場で取り消し、STALE。
+    //     何も積まない。呼出し側は呼び先の行を読まないので、行の version を戻しても取消しは戻らない。
+    access::revoke_target(B_ID);
     desc_call(ROOT_APP_ID, 3, 0x33);
     assert(frame->a0 == (uintptr_t)object_error::STALE_DESCRIPTOR && frame->a1 == 0);
     assert(kernel_instance.current_depth() == 0 && ctx->sp == frame && access::lock_word() == 0);
-    access::set_version(B_ID, 7); // 戻せば同じ項目がまた通る (項目は書き換えていない)
+    assert((access::descriptor_state(ROOT_APP_ID, 3) & KERNEL_OBJECT::DESCRIPTOR_STATE_MASK) ==
+           KERNEL_OBJECT::DESCRIPTOR_REVOKED);
+    access::declare_descriptor(ROOT_APP_ID, 3, B_ID, ENTRY_BD, 0, 7); // 据え直すと通る
     desc_call(ROOT_APP_ID, 3, 0x34);
     assert(kernel_instance.current_depth() == 1 && record_of(thread, 0).object == B_ID);
     desc_return(0x35);
@@ -1366,39 +1370,36 @@ static void run_dispatcher_tests() {
     access::invalidate_descriptor(ROOT_APP_ID, 14);
     access::invalidate_descriptor(ROOT_APP_ID, 15);
 
-    // (5) seq が奇数の項目を読むと STALE (書込み中の検出)。偶数に戻すと正常に通る。
+    // (5) 取り消した項目は STALE、空きに戻した項目は BAD。据え直すと正常に通る。
     access::declare_descriptor(ROOT_APP_ID, 5, B_ID, ENTRY_BD, 0, 7);
     desc_call(ROOT_APP_ID, 5, 0x41);
     assert(kernel_instance.current_depth() == 1 && record_of(thread, 0).object == B_ID);
     desc_return(0x42);
     assert(kernel_instance.current_depth() == 0 && frame->a1 == 0x42);
-    // seq を奇数に据える -> STALE_DESCRIPTOR (項目は有効な呼び先を持つが、書き込み中と判定)
-    access::set_seq(ROOT_APP_ID, 5, 1);
+    access::declare_descriptor(ROOT_APP_ID, 5, B_ID, ENTRY_BD, 0, 6); // 据えた直後に取り消す
     desc_call(ROOT_APP_ID, 5, 0x43);
     assert(frame->a0 == (uintptr_t)object_error::STALE_DESCRIPTOR && kernel_instance.current_depth() == 0);
-    // seq を偶数に戻す -> 通る
-    access::set_seq(ROOT_APP_ID, 5, 2);
+    access::declare_descriptor(ROOT_APP_ID, 5, B_ID, ENTRY_BD, 0, 7);
     desc_call(ROOT_APP_ID, 5, 0x44);
     assert(kernel_instance.current_depth() == 1 && record_of(thread, 0).object == B_ID);
     desc_return(0x45);
     assert(kernel_instance.current_depth() == 0 && frame->a1 == 0x45);
 
     // (6) 削除直後・差し替え直後の desc call
-    // 呼び先の差し替え直後: 呼び先オブジェクトが再生成 (REPLACE) されると version が上がり STALE
-    access::set_version(B_ID, 9);
+    // 呼び先の差し替え直後: 呼び先オブジェクトが再生成 (REPLACE) されると項目が取り消され STALE
+    access::revoke_target(B_ID);
     desc_call(ROOT_APP_ID, 5, 0x46);
     assert(frame->a0 == (uintptr_t)object_error::STALE_DESCRIPTOR && kernel_instance.current_depth() == 0);
-    access::set_version(B_ID, 7); // 戻す
     // 持ち主の差し替え直後: 持ち主の世代不一致は STALE
     access::declare_descriptor(ROOT_APP_ID, 5, B_ID, ENTRY_BD, 3, 7); // owner_gen = 3 (caller は 0)
     desc_call(ROOT_APP_ID, 5, 0x47);
     assert(frame->a0 == (uintptr_t)object_error::STALE_DESCRIPTOR && kernel_instance.current_depth() == 0);
-    // 記述子の無効化 (invalidate_descriptor) 直後: callee=NONE で BAD_DESCRIPTOR
+    // 項目を空きに戻した直後 (持ち主の差し替え): BAD_DESCRIPTOR
     access::invalidate_descriptor(ROOT_APP_ID, 5);
     desc_call(ROOT_APP_ID, 5, 0x48);
     assert(frame->a0 == (uintptr_t)object_error::BAD_DESCRIPTOR && kernel_instance.current_depth() == 0);
   }
-  printf("  8l. descriptor entry = precomputed window (a row window change without a version bump is not seen), version bump -> STALE and nothing pushed, re-declare picks up the new window, restored version passes again, per-owner tables (owner 7 index 13 != root index 13), uncreatable entries stay invalid, seq odd -> STALE, replace/invalidate -> STALE/BAD: PASS\n");
+  printf("  8l. descriptor entry = precomputed window (a row window change without a version bump is not seen), target change revokes in place -> STALE and nothing pushed, re-declare picks up the new window and passes again, per-owner tables (owner 7 index 13 != root index 13), uncreatable entries stay free, revoked -> STALE, replace/free -> STALE/BAD: PASS\n");
 
   // 8k. 深さ上限と BAD_REQUEST が同時に成り立つ CALL_METHOD は、従来どおり NO_STACK を先に返す。
   //     (呼び先が root ハンドラの ID を名乗る場合の BAD_REQUEST → BAD_OBJECT より、深さの検査が先)

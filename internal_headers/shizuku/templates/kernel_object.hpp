@@ -302,19 +302,24 @@ public:
   };
   // 方法記述子 (caller が callee を呼ぶ入口)。呼出しに要る値は作成 (publish_descriptor) が
   //   呼び先の行から前計算して写す:
-  //   入口 pc・親ハンドラの入口・種別・親ハンドラ・特権・窓・instance 世代、そして照合用の持ち主と
-  //   呼び先の世代 (version)。trap 内の直接 call は「index → 世代照合 → 写しで入る」だけで、行を引かない
-  //   (照合の version の 1 語だけ呼び先の行を読む)。
-  //   ★写しで入る経路を作らないため、写しの元になる値が変わる操作は必ず呼び先の version (generation) を
-  //     上げる。上げるのは 4 か所だけで、どれも項目を STALE にする:
-  //     (1) CREATE_OBJECT の生成と差し替え (種別・親ハンドラ・特権の旗・instance 世代を書く)、
+  //   入口 pc・親ハンドラの入口・種別・親ハンドラ・特権・窓・instance 世代、そして照合用の持ち主の世代。
+  //   trap 内の直接 call は「index → 有効 bit → 持ち主の世代照合 → 写しで入る」だけで、呼び先の行を
+  //   1 語も読まない (2026-12-11、docs/design/descriptor_eager_revoke.typ の第 1 段)。
+  //   ★写しの元になる値が変わる操作は、呼び先を指す項目を**その場で取り消す** (revoke_descriptors_of)。
+  //     呼び先ごとの逆リンク (m_descriptor_head と target_next/target_prev) を辿るので、表を総なめしない。
+  //     取り消すのは 4 か所で、どれも呼び先の version (generation) も従来どおり上げる:
+  //     (1) CREATE_OBJECT の差し替え (種別・親ハンドラ・特権の旗・instance 世代を書く)、
   //     (2) EXPORT_METHOD (入口を書く。項目の入口は作成時の写し)、
   //     (3) GRANT_REGION (窓を書く)、
-  //     (4) init (表ごと無効にする)。
-  //     SET_OBJECT_AFFINITY は flags のアフィニティ欄だけを書き、写す値 (特権の旗を含む) に触れないので
-  //     version を上げない (test_dispatcher_v1.cpp の試験で縛る)。
-  //     持ち主の差し替えは持ち主の項目を全部無効にする。
-  //   ★callee == DESCRIPTOR_NONE が「無効」。最後に偶数 seq を release で公開する。
+  //     (4) svc ハンドラとしての登録 (set_native_handler_denial)。
+  //     init は表ごと空にする。SET_OBJECT_AFFINITY は写す値に触れないので取り消さない。
+  //     持ち主の差し替えは持ち主の項目を全部空き (FREE) に戻し、猶予期間を取ってから再利用を許す。
+  //   ★state の下位 2 bit が状態、上位 6 bit が変更回数:
+  //     FREE (00): 未使用。呼ぶと BAD_DESCRIPTOR。作成が再利用する。
+  //     VALID (01): 呼べる。写しの欄はこの間は書き換えない (呼出し側が版を取らずに読める根拠)。
+  //     REVOKED (10): 取り消し済み。呼ぶと STALE_DESCRIPTOR。index を新しい呼び先へ使い回さないため、
+  //       持ち主が差し替わるまで空きにしない (API 33 は index しか運ばない)。
+  //     変更回数は従来経路 (RP2040、resolve_method_descriptor) の読み直し照合だけが使う。
   //   ★持ち主 (owner_object) は持たない: 表が持ち主ごとなので、項目の位置が持ち主を決める。
   //   ★created / 入口 0 の検査は呼出し側に残さない: 作成 (create_method_descriptor) が
   //     「呼び先が created、かつ methods[index] != nullptr」を確かめてから項目を公開する。
@@ -322,28 +327,36 @@ public:
     uintptr_t target_entry;
     uintptr_t parent_handler_entry;
     uint32_t owner_generation;
-    uint32_t target_generation;
     uint32_t instance_generation;
     uint32_t region_base;
     uint32_t region_limit;
     uint8_t callee;
     uint8_t parent_handler_object;
     uint8_t attributes;
-    uint32_t seq;
+    uint8_t state;
+    // 同じ呼び先を指す VALID の項目の双方向リスト。値は「項目番号 + 1」、0 が終端。
+    uint16_t target_next;
+    uint16_t target_prev;
   };
   static constexpr uint8_t DESCRIPTOR_NONE = 0xFF;
   static_assert(OBJECT_COUNT_T < DESCRIPTOR_NONE,
                 "a descriptor's callee id must fit in a byte below the NONE marker");
-  static_assert(sizeof(uintptr_t) != 4 || sizeof(method_descriptor_entry) == 36,
-                "a descriptor entry must be 36 bytes on 32-bit targets");
+  static_assert(sizeof(uintptr_t) != 4 || sizeof(method_descriptor_entry) == 32,
+                "a descriptor entry must be 32 bytes on 32-bit targets");
+  static_assert(OBJECT_COUNT_T * METHOD_DESCRIPTOR_CAPACITY < 0xFFFFu,
+                "a descriptor link (slot + 1) must fit in 16 bits");
   static constexpr uint8_t DESCRIPTOR_KIND_MASK = 0x0F;
   static constexpr uint8_t DESCRIPTOR_PRIVILEGED = 0x10;
   static constexpr uint8_t DESCRIPTOR_NATIVE_ROUTE = 0x20;
+  static constexpr uint8_t DESCRIPTOR_FREE = 0x00;
+  static constexpr uint8_t DESCRIPTOR_VALID = 0x01;
+  static constexpr uint8_t DESCRIPTOR_REVOKED = 0x02;
+  static constexpr uint8_t DESCRIPTOR_STATE_MASK = 0x03;
+  static constexpr uint8_t DESCRIPTOR_CHANGE_STEP = 0x04;
   struct descriptor_snapshot {
     callee_view view;
     uintptr_t target_entry;
     uint32_t owner_generation;
-    uint32_t target_generation;
   };
   // 行から id を求める (行は m_objects の要素。2 の冪の大きさなのでシフトで済む)。
   template <class Row> uint32_t row_id(const Row &row) const {
@@ -353,32 +366,54 @@ public:
   template <class Row> uint32_t row_version(const Row &row) const {
     return __atomic_load_n(&row.generation, __ATOMIC_ACQUIRE);
   }
-  // 記述子の引きと検査 (index・持ち主の世代・呼び先の version)。
-  // 順序: index / 持ち主の範囲 (BAD) → seq 奇数 (STALE) → 無効 (BAD) → 持ち主の世代 (STALE) → 呼び先の version (STALE)。
-  // 呼び先の行を読むのは version の 1 語だけ (種別・窓などは項目の写しを使う)。
+  // 状態の読み出し。2 コアでは公開 (release) と対にする acquire、1 コアでは素の読み。
+  [[gnu::always_inline]] static inline uint8_t descriptor_state(
+      const method_descriptor_entry &desc) {
+    return __atomic_load_n(&desc.state,
+                           KERNEL::CORE_COUNT == 1 ? __ATOMIC_RELAXED : __ATOMIC_ACQUIRE);
+  }
+  [[gnu::always_inline]] static inline object_error descriptor_state_error(uint8_t state) {
+    return (state & DESCRIPTOR_REVOKED) ? object_error::STALE_DESCRIPTOR
+                                        : object_error::BAD_DESCRIPTOR;
+  }
+  // 従来経路 (in-place でない ARCH、RP2040) の記述子の引きと検査。
+  // 順序: index / 持ち主の範囲 (BAD) → 状態 (FREE は BAD、REVOKED は STALE) → 読み直しで変化 (STALE)
+  //   → 持ち主の世代 (STALE)。
+  // ★RP2040 は SIO の割り込みが SVC より優先なので、他コアを止めても「svc の外にいる」ことを
+  //   保証できない (猶予期間にならない)。代わりに写しを読んだあと状態を読み直し、変更回数ごと
+  //   同じであることを確かめる (6 bit なので、1 回の読みの間に 64 回の変更が重なると見逃す)。
   [[gnu::always_inline]] inline object_error resolve_method_descriptor(
       uint32_t caller_id, uint32_t index, uint32_t caller_generation,
       descriptor_snapshot &out) const {
     if (index >= METHOD_DESCRIPTOR_CAPACITY || caller_id >= OBJECT_COUNT_T)
       return object_error::BAD_DESCRIPTOR;
-    if (!snapshot_descriptor(caller_id, index, out))
+    const auto &desc = m_descriptors[caller_id][index];
+    const uint8_t before = __atomic_load_n(&desc.state, __ATOMIC_ACQUIRE);
+    if (!(before & DESCRIPTOR_VALID)) return descriptor_state_error(before);
+    copy_descriptor(desc, out);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (sequence_snapshot::load(desc.state) != before)
       return object_error::STALE_DESCRIPTOR;
-    const uint32_t callee = out.view.id;
-    if (callee >= OBJECT_COUNT_T)
-      return object_error::BAD_DESCRIPTOR;
     if (out.owner_generation != caller_generation)
-      return object_error::STALE_DESCRIPTOR;
-    const uint32_t version = object_version(callee);
-    if (version == 0 || out.target_generation != version)
       return object_error::STALE_DESCRIPTOR;
     return object_error::OK;
   }
-  [[gnu::always_inline]] inline bool snapshot_descriptor(
+  // in-place 経路 (trap 内の直接 call) の記述子の引き。状態を 1 回読むだけで、版の読み直しをしない。
+  // ★VALID の間は写しの欄を誰も書かない。項目が空きに戻って再利用されるのは、持ち主の差し替えが
+  //   猶予期間 (descriptor_grace_period) を取ったあとだけなので、VALID を読んだ trap は書き換えの前に
+  //   抜けている。取り消し (REVOKED) は欄を書かないので猶予期間を取らない: 取り消しの瞬間に
+  //   他コアの trap が既に VALID を読んでいれば、その 1 回は古い写しで入る (版照合の時代も同じ)。
+  [[gnu::always_inline]] inline object_error snapshot_descriptor(
       uint32_t owner, uint32_t index, descriptor_snapshot &out) const {
     const auto &desc = m_descriptors[owner][index];
+    const uint8_t state = descriptor_state(desc);
+    if (!(state & DESCRIPTOR_VALID)) return descriptor_state_error(state);
+    copy_descriptor(desc, out);
+    return object_error::OK;
+  }
+  [[gnu::always_inline]] static inline void copy_descriptor(
+      const method_descriptor_entry &desc, descriptor_snapshot &out) {
     using namespace sequence_snapshot;
-    const uint32_t before = read_begin(desc.seq);
-    if (before & 1u) return false;
     const uint8_t attributes = load(desc.attributes);
     out.view = callee_view{load(desc.callee),
                            object_kind(attributes & DESCRIPTOR_KIND_MASK),
@@ -390,8 +425,6 @@ public:
                            (attributes & DESCRIPTOR_NATIVE_ROUTE) != 0};
     out.target_entry = load(desc.target_entry);
     out.owner_generation = load(desc.owner_generation);
-    out.target_generation = load(desc.target_generation);
-    return read_end(desc.seq, before);
   }
   // 呼び先の行から入場の形を作る (CALL_METHOD と、作成時の写しの元)。
   template <class Row> callee_view view_of_row(uint32_t id, const Row &row) const {
@@ -409,18 +442,47 @@ public:
   }
   // object が特権で走るか (表の flags から。STACK 方式の戻りで caller の特権を引く)。
   bool privileged_of(uint32_t id) const { return (m_objects[id].flags & OBJECT_UNPRIVILEGED) == 0; }
-  // 項目に呼び先の前計算を書き、最後に偶数 seq を release で公開する (作成と試験の据付けが共有する)。
-  // 書く側は seq を奇数にしてから中身を書き、書き終えたら偶数に進めて store-release で公開。
+
+  // ---- 記述子の書き手側 (表の錠を持った呼出し元だけが使う) ------------------------
+  uint16_t descriptor_slot(const method_descriptor_entry &desc) const {
+    return (uint16_t)(&desc - &m_descriptors[0][0]);
+  }
+  method_descriptor_entry &descriptor_at_link(uint16_t link) {
+    return (&m_descriptors[0][0])[link - 1u];
+  }
+  static uint8_t descriptor_next_state(uint8_t state, uint8_t kind) {
+    return (uint8_t)(((state + DESCRIPTOR_CHANGE_STEP) & ~DESCRIPTOR_STATE_MASK) | kind);
+  }
+  void link_descriptor(method_descriptor_entry &desc, uint32_t callee_id) {
+    const uint16_t self = (uint16_t)(descriptor_slot(desc) + 1u);
+    const uint16_t head = m_descriptor_head[callee_id];
+    desc.target_prev = 0;
+    desc.target_next = head;
+    if (head != 0) descriptor_at_link(head).target_prev = self;
+    m_descriptor_head[callee_id] = self;
+  }
+  void unlink_descriptor(method_descriptor_entry &desc) {
+    const uint16_t next = desc.target_next;
+    const uint16_t prev = desc.target_prev;
+    if (prev != 0) descriptor_at_link(prev).target_next = next;
+    else if (desc.callee < OBJECT_COUNT_T) m_descriptor_head[desc.callee] = next;
+    if (next != 0) descriptor_at_link(next).target_prev = prev;
+    desc.target_next = 0;
+    desc.target_prev = 0;
+  }
+  // 項目に呼び先の前計算を書き、逆リンクへ繋ぎ、最後に VALID を release で公開する
+  // (作成と試験の据付けが共有する)。空き (FREE) の項目にだけ書ける。
   // 呼び先は created・入口 0 でないことを呼出し側が確かめてあること。
   bool publish_descriptor(method_descriptor_entry &desc, uintptr_t callee_id,
                           uintptr_t target_entry, uint32_t owner_generation) {
+    const uint8_t state = sequence_snapshot::load(desc.state);
+    if ((state & DESCRIPTOR_STATE_MASK) != DESCRIPTOR_FREE || callee_id >= OBJECT_COUNT_T)
+      return false;
     const object_t &row = m_objects[callee_id];
     using namespace sequence_snapshot;
-    if (!write_begin(desc.seq)) return false;
     store(desc.target_entry, target_entry);
     store(desc.parent_handler_entry, row.parent_handler_entry);
     store(desc.owner_generation, owner_generation);
-    store(desc.target_generation, row_version(row));
     store(desc.instance_generation, instance_generation_of(row));
     store(desc.region_base, row.region_base);
     store(desc.region_limit, row.region_limit);
@@ -430,16 +492,58 @@ public:
     store(desc.attributes, attributes);
     store(desc.parent_handler_object, static_cast<uint8_t>(row.parent_handler_object));
     store(desc.callee, static_cast<uint8_t>(callee_id));
-    write_end(desc.seq);
+    link_descriptor(desc, (uint32_t)callee_id);
+    __atomic_store_n(&desc.state, descriptor_next_state(state, DESCRIPTOR_VALID),
+                     __ATOMIC_RELEASE);
     return true;
   }
-  // 項目を無効にする (持ち主の差し替え・初期化)。
-  // 削除は無効化 (callee=DESCRIPTOR_NONE 等) してから seq を進める。
-  static void invalidate_descriptor(method_descriptor_entry &desc) {
-    using namespace sequence_snapshot;
-    if (!write_begin(desc.seq)) return;
-    store(desc.callee, DESCRIPTOR_NONE);
-    write_end(desc.seq);
+  // 呼び先 id を指す VALID の項目を全部取り消す (REVOKED)。欄は書かないので猶予期間は要らない。
+  void revoke_descriptors_of(uintptr_t callee_id) {
+    if (callee_id >= OBJECT_COUNT_T) return;
+    uint16_t link = m_descriptor_head[callee_id];
+    m_descriptor_head[callee_id] = 0;
+    while (link != 0) {
+      auto &desc = descriptor_at_link(link);
+      link = desc.target_next;
+      const uint8_t state = sequence_snapshot::load(desc.state);
+      __atomic_store_n(&desc.state, descriptor_next_state(state, DESCRIPTOR_REVOKED),
+                       __ATOMIC_RELEASE);
+      desc.target_next = 0;
+      desc.target_prev = 0;
+    }
+  }
+  // 項目を空き (FREE) に戻す。欄は書かない (他コアの trap が読んでいる途中かもしれない)。
+  // ★再利用の前に呼出し元が descriptor_grace_period を取ること。戻り値は「空きに戻した項目があったか」。
+  bool free_descriptor(method_descriptor_entry &desc) {
+    const uint8_t state = sequence_snapshot::load(desc.state);
+    if ((state & DESCRIPTOR_STATE_MASK) == DESCRIPTOR_FREE) return false;
+    if (state & DESCRIPTOR_VALID) unlink_descriptor(desc);
+    __atomic_store_n(&desc.state, descriptor_next_state(state, DESCRIPTOR_FREE),
+                     __ATOMIC_RELAXED);
+    // 次の公開が書く欄より先に、状態の変化が見えるようにする (従来経路の読み直しが拾う)。
+    std::atomic_thread_fence(std::memory_order_release);
+    return true;
+  }
+  // 持ち主 id の項目を全部空きに戻し、猶予期間を取る (持ち主の差し替え)。
+  void release_descriptors_of_owner(uintptr_t owner_id) {
+    if (owner_id >= OBJECT_COUNT_T) return;
+    bool changed = false;
+    for (auto &desc : m_descriptors[owner_id]) changed |= free_descriptor(desc);
+    if (changed) descriptor_grace_period();
+  }
+  // 猶予期間: これが返ったとき、呼出し前に始まった trap 内の記述子の読みは全部終わっている。
+  //   1 コア: 書き手 (スレッドモードのハンドラ) は trap と重ならないので順序の柵だけ。
+  //   in-place の 2 コア (RP2350): 他コアを止めて戻す。止める割り込み (SIO FIFO) は SVC より
+  //     優先度が低いので、他コアが止まった時点でそのコアは svc の外にいる。
+  //     ★設計メモの SIO DOORBELL (ack 付き) はこの置き換えで、後段に回す。
+  //   従来経路 (RP2040): 他コアを止めても svc の外とは限らないので止めない。
+  //     resolve_method_descriptor の読み直しが代わりを務める。
+  void descriptor_grace_period() {
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if constexpr (KERNEL::CORE_COUNT > 1 && KERNEL::THREAD::IN_PLACE) {
+      KERNEL::BOARD::park_other_cores();
+      KERNEL::BOARD::resume_other_cores();
+    }
   }
   // そのオブジェクトを走らせるときの保護指定 (PROTECTION_*)。直接 call (記述子経路) も
   // 通常の CALL と同じく、呼び先オブジェクトの設定を呼び出し時に引く。
@@ -890,6 +994,8 @@ private:
   // 記述子の表: [持ち主][index]。行の外に出した平坦な配列なので、持ち主の行を引かずに
   // (持ち主 × 16 + index) × 16 バイトのシフトだけで項目に届く。
   method_descriptor_entry m_descriptors[OBJECT_COUNT][METHOD_DESCRIPTOR_CAPACITY];
+  // 呼び先ごとの逆リンクの先頭 (項目番号 + 1、0 = 無し)。取り消しが表を総なめしないため。
+  uint16_t m_descriptor_head[OBJECT_COUNT];
   // スレッドごとの「どのオブジェクトのために作ったか」。方針側の台帳なのでここ。
   uint16_t m_thread_object[THREAD_COUNT];
   // 停止要求が出ているスレッド。★要求と回収を分けるための旗 (D55)。

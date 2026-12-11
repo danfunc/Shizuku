@@ -228,12 +228,16 @@ struct mock_kobj {
     uint32_t instance_generation;
   };
 
+  // 状態は kernel_object と同じ符号: 下位 2 bit が FREE(0)/VALID(1)/REVOKED(2)。
+  static constexpr uint8_t DESCRIPTOR_FREE = 0x00;
+  static constexpr uint8_t DESCRIPTOR_VALID = 0x01;
+  static constexpr uint8_t DESCRIPTOR_REVOKED = 0x02;
   struct method_descriptor_entry {
-    uint32_t seq = 0;
+    uint8_t state = DESCRIPTOR_FREE;
     uint8_t callee = DESCRIPTOR_NONE;
     uint32_t target_entry = 0;
     uint32_t owner_generation = 0;
-    uint32_t target_generation = 0;
+    uint32_t instance_generation = 0;
     uint32_t parent_handler_object = 1;
     uintptr_t parent_handler_entry = 0;
     shizuku::object_kind kind = shizuku::object_kind::PLAIN;
@@ -303,16 +307,18 @@ struct mock_kobj {
     callee_view view;
     uintptr_t target_entry;
     uint32_t owner_generation;
-    uint32_t target_generation;
   };
 
-  bool snapshot_descriptor(uint32_t owner, uint32_t index, descriptor_snapshot &out) const {
+  shizuku::object_error snapshot_descriptor(uint32_t owner, uint32_t index,
+                                            descriptor_snapshot &out) const {
     const auto &desc = m_descriptors[owner][index];
-    if (desc.seq & 1u) return false;
+    if (!(desc.state & DESCRIPTOR_VALID))
+      return (desc.state & DESCRIPTOR_REVOKED) ? shizuku::object_error::STALE_DESCRIPTOR
+                                               : shizuku::object_error::BAD_DESCRIPTOR;
     out = {{desc.callee, desc.parent_handler_object, desc.parent_handler_entry, desc.kind,
-            desc.privileged, desc.region_base, desc.region_limit, desc.target_generation},
-           desc.target_entry, desc.owner_generation, desc.target_generation};
-    return true;
+            desc.privileged, desc.region_base, desc.region_limit, desc.instance_generation},
+           desc.target_entry, desc.owner_generation};
+    return shizuku::object_error::OK;
   }
 };
 
@@ -419,11 +425,11 @@ void run_inplace_descriptor_call_success(const char *tag) {
 
   kobj.m_object_versions[6] = 4;
   kobj.m_descriptors[2][3] = {
-      .seq = 2,
+      .state = mock_kobj::DESCRIPTOR_VALID,
       .callee = 6,
       .target_entry = 0x10003000u,
       .owner_generation = 0,
-      .target_generation = 4,
+      .instance_generation = 4,
       .parent_handler_object = 1,
       .parent_handler_entry = 0,
       .kind = shizuku::object_kind::PLAIN,
@@ -564,16 +570,16 @@ void run_inplace_descriptor_failures_ledger_invariant(const char *tag) {
   assert(frame.r0 == (uint32_t)shizuku::object_error::BAD_DESCRIPTOR);
   assert(thread.call_stack.depth == 0);
 
-  // 2. Odd Seq (stale)
-  kobj.m_descriptors[2][1].seq = 1;
+  // 2. Revoked (stale)
+  kobj.m_descriptors[2][1].state = mock_kobj::DESCRIPTOR_REVOKED;
   frame.r0 = 33;
   frame.r1 = 1;
   shizuku::native::call_descriptor_in_place(kernel, thread, ctx, kobj, core);
   assert(frame.r0 == (uint32_t)shizuku::object_error::STALE_DESCRIPTOR);
   assert(thread.call_stack.depth == 0);
 
-  // 3. Callee None
-  kobj.m_descriptors[2][2].seq = 2;
+  // 3. Free (never published)
+  kobj.m_descriptors[2][2].state = mock_kobj::DESCRIPTOR_FREE;
   kobj.m_descriptors[2][2].callee = mock_kobj::DESCRIPTOR_NONE;
   frame.r0 = 33;
   frame.r1 = 2;
@@ -582,7 +588,7 @@ void run_inplace_descriptor_failures_ledger_invariant(const char *tag) {
   assert(thread.call_stack.depth == 0);
 
   // 4. Owner Generation Mismatch
-  kobj.m_descriptors[2][3].seq = 2;
+  kobj.m_descriptors[2][3].state = mock_kobj::DESCRIPTOR_VALID;
   kobj.m_descriptors[2][3].callee = 5;
   kobj.m_descriptors[2][3].owner_generation = 99;
   frame.r0 = 33;
@@ -591,12 +597,10 @@ void run_inplace_descriptor_failures_ledger_invariant(const char *tag) {
   assert(frame.r0 == (uint32_t)shizuku::object_error::STALE_DESCRIPTOR);
   assert(thread.call_stack.depth == 0);
 
-  // 5. Target Version Mismatch
-  kobj.m_descriptors[2][4].seq = 2;
+  // 5. Revoked after the target changed (the writer revokes in place; no version compare)
+  kobj.m_descriptors[2][4].state = mock_kobj::DESCRIPTOR_REVOKED | 0x04u;
   kobj.m_descriptors[2][4].callee = 5;
   kobj.m_descriptors[2][4].owner_generation = 0;
-  kobj.m_descriptors[2][4].target_generation = 1;
-  kobj.m_object_versions[5] = 2;
   frame.r0 = 33;
   frame.r1 = 4;
   shizuku::native::call_descriptor_in_place(kernel, thread, ctx, kobj, core);
@@ -742,11 +746,11 @@ void run_inplace_return_window_current_row(const char *tag) {
   kobj.m_region_limit[6] = 0x20006200u;
   kobj.m_object_versions[5] = 1;
   auto &desc = kobj.m_descriptors[6][1];
-  desc.seq = 2;
+  desc.state = mock_kobj::DESCRIPTOR_VALID;
   desc.callee = 5;
   desc.target_entry = 0x10005000u;
   desc.owner_generation = 1;
-  desc.target_generation = 1;
+  desc.instance_generation = 1;
   desc.parent_handler_object = 1;
   desc.parent_handler_entry = 0;
   desc.kind = shizuku::object_kind::PLAIN;

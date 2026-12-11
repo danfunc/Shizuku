@@ -376,36 +376,42 @@ void rp2350_pico2::launch_core(void (*entry)()) {
 // ★「2 コア構成か」をビルド旗で判定しない。**実際に起きているかを実行時に見る** —
 //   起こす前に呼ばれても、1 コア構成でも、同じコードで正しく振る舞う
 //   (旗で分けると「旗は立っているがまだ起きていない」瞬間に固まる)。
-static bool g_parked = false;
+// ★入れ子と「止めたか」はコアごとに数える (2026-12-11)。共有の 1 語にすると、2 コアが同時に
+//   止めに来たとき後から来た側が相手の数を見て「入れ子」と取り違え、相手を止めないまま
+//   戻ってしまう (flash 操作と記述子の猶予期間が別のコアで重なると起きる)。
+static bool g_parked[2] = {false, false};
 // ★入れ子にできるようにする。「外側で 1 回だけ呼ぶよう気をつける」形にすると、
 //   いつか必ず 1 本落とす (落とすと相手が止まったまま戻らない)。数えておけば、
 //   1 ページごとに呼ぼうが 1 操作でまとめて囲もうが、実際に止まるのは 1 回で済む。
-static uint32_t g_park_depth = 0;
+static uint32_t g_park_depth[2] = {0, 0};
 // ★止める側は同時に 1 コアだけ。**2 コアが互いを止めようとすると即デッドロック**
 //   する (どちらも相手の応答を待つ)。錠を取ってから止めるので、負けた側は
 //   相手に止められて待ち、解放後に自分の番になる — 待ちは相手の操作 1 つぶんで有界。
+//   ★負けた側は割り込みを許したまま錠を待つこと (止める割り込みが届かないと固まる)。
 static volatile uint32_t g_park_lock = 0;
 
 void rp2350_pico2::park_other_cores() {
-  if (g_park_depth++ != 0)
+  const uint32_t self = shizuku::chips::rp2350::chip::core_id();
+  if (g_park_depth[self]++ != 0)
     return; // 既に止めてある (入れ子)
-  const uint32_t other = shizuku::chips::rp2350::chip::core_id() == 0 ? 1u : 0u;
+  const uint32_t other = self == 0 ? 1u : 0u;
   if (!::multicore_lockout_victim_is_initialized(other))
     return; // 相手はまだ居ない = 止めるものが無い
   while (!ARCH_TYPE::cas32(&g_park_lock, 0u, 1u)) {
   }
   ::multicore_lockout_start_blocking();
-  g_parked = true;
+  g_parked[self] = true;
 }
 
 void rp2350_pico2::resume_other_cores() {
-  if (g_park_depth == 0)
+  const uint32_t self = shizuku::chips::rp2350::chip::core_id();
+  if (g_park_depth[self] == 0)
     return; // 対になっていない呼び出し (何もしない)
-  if (--g_park_depth != 0)
+  if (--g_park_depth[self] != 0)
     return; // まだ外側が握っている
-  if (!g_parked)
+  if (!g_parked[self])
     return;
-  g_parked = false;
+  g_parked[self] = false;
   ::multicore_lockout_end_blocking();
   ARCH_TYPE::store_release32(&g_park_lock, 0u);
 }
