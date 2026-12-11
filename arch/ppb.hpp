@@ -19,14 +19,18 @@ inline volatile systick_t *const systick = reinterpret_cast<volatile systick_t *
 
 inline volatile uint32_t *const scb_icsr = reinterpret_cast<volatile uint32_t *>(0xE000ED04u);
 
-struct mpu_t {
-  volatile uint32_t type; // 0x00
-  volatile uint32_t ctrl; // 0x04
-  volatile uint32_t rnr;  // 0x08
-  volatile uint32_t rbar; // 0x0C
-  volatile uint32_t rlar; // 0x10
+struct mpu_region_regs {
+  volatile uint32_t rbar;
+  volatile uint32_t rlar;
 };
-static_assert(sizeof(mpu_t) == 0x14);
+// region_alias[0] は RBAR/RLAR (RNR の region)、[n] は RBAR_An/RLAR_An (region (RNR & ~3) + n)。
+struct mpu_t {
+  volatile uint32_t type;             // 0x00
+  volatile uint32_t ctrl;             // 0x04
+  volatile uint32_t rnr;              // 0x08
+  mpu_region_regs region_alias[4];    // 0x0C..0x28
+};
+static_assert(sizeof(mpu_t) == 0x2C);
 inline volatile mpu_t *const mpu = reinterpret_cast<volatile mpu_t *>(0xE000ED90u);
 inline volatile uint32_t *const mpu_mair0 = reinterpret_cast<volatile uint32_t *>(0xE000EDC0u);
 inline constexpr uint32_t MPU_CTRL_PRIVDEFENA = 0x4u;

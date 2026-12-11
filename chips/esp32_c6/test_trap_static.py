@@ -402,7 +402,10 @@ assert 'static constexpr uint8_t DESCRIPTOR_NONE = 0xFF;' in ko
 view_desc = ko.split('inline object_error snapshot_descriptor(')[1].split('// 呼び先の行から入場の形')[0]
 assert 'm_descriptors[owner][index]' in view_desc and 'm_objects[' not in view_desc
 assert 'desc.seq' not in view_desc and 'read_begin' not in view_desc and 'read_end' not in view_desc
-assert view_desc.index('descriptor_state(desc)') < view_desc.index('copy_descriptor(desc, out)')
+# 状態を 1 回読んでから欄を素の読みで写す (VALID の間は欄を誰も書かない)。
+view_body = view_desc.split('static inline void copy_descriptor(')[0]
+assert view_body.index('descriptor_state(desc)') < view_body.index('desc.callee')
+assert 'load(desc.' not in view_body
 pub = ko.split('bool publish_descriptor(')[1].split('// 呼び先 id を指す VALID の項目を全部取り消す')[0]
 # 写しを書いてから繋ぎ、VALID の公開 (release) は最後。
 assert pub.index('store(desc.target_entry') < pub.index('link_descriptor(desc')

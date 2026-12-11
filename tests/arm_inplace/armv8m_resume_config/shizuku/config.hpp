@@ -78,6 +78,14 @@ struct armv8m_resume_host : armv8m<8, 4> {
   }
 
   static void mpu_sync(core_num) { ++mpu_sync_calls; }
+
+  static void program_unprivileged_resume(core_num core, uint32_t stack_rbar, uint32_t stack_rlar,
+      uint32_t object, uintptr_t grant_base, uintptr_t grant_end) {
+    apply_grant_window(grant_base, grant_end, core);
+    apply_stack_window(stack_rbar, stack_rlar, core);
+    switch_caller_protection(object, core);
+    mpu_sync(core);
+  }
 };
 } // namespace shizuku::archs
 

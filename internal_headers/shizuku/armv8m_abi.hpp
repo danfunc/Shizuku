@@ -13,17 +13,21 @@ namespace shizuku::armv8m_abi {
 // outside a callee's exclusive REGION_STACK upper bound.
 inline constexpr uintptr_t stack_alignment = 32;
 inline constexpr uintptr_t scratch_bytes = 32;
-// [STACK 方式] converter が svc の前に空ける枠は 2 枚: ret_sp から上へ、下の 32B は converter の
-// 退避、上の 32B (ret_sp + record_offset) はカーネルの呼出しの記録。どちらも callee の窓 (上端 = ret_sp) の外。
+// [STACK 方式] converter が svc の前に空ける枠は 3 枚: ret_sp から上へ、converter の退避 32B、
+// カーネルの呼出しの記録 32B (ret_sp + record_offset)、caller の再開の像 32B (ret_sp + resume_image_offset)。
+// どれも callee の窓 (上端 = ret_sp) の外。
 inline constexpr uintptr_t record_bytes = 32;
 inline constexpr uintptr_t record_offset = scratch_bytes;
+inline constexpr uintptr_t resume_image_bytes = 32;
+inline constexpr uintptr_t resume_image_offset = record_offset + record_bytes;
+inline constexpr uintptr_t trap_frame_bytes = resume_image_offset + resume_image_bytes;
 inline constexpr uintptr_t fp_saved_bytes = 16 * sizeof(uint32_t);
 inline constexpr uintptr_t max_reservation_bytes =
-    (fp_saved_bytes + stack_alignment - 1 + scratch_bytes + record_bytes + 7) & ~uintptr_t(7);
+    (fp_saved_bytes + stack_alignment - 1 + trap_frame_bytes + 7) & ~uintptr_t(7);
 
 constexpr uintptr_t trap_sp(uintptr_t original_sp, bool fp_active) {
   return ((original_sp - (fp_active ? fp_saved_bytes : 0)) &
-          ~(stack_alignment - 1)) - scratch_bytes - record_bytes;
+          ~(stack_alignment - 1)) - trap_frame_bytes;
 }
 constexpr uintptr_t fp_saved_begin(uintptr_t original_sp) {
   return original_sp - fp_saved_bytes;
@@ -144,7 +148,7 @@ template <bool Service = false, bool ObserveScratch = false, bool ObserveFP = fa
       ".Lshizuku_no_fp_save_%=:\n"
       "mov lr, sp\n"
       "bic lr, lr, #31\n"
-      "sub lr, lr, #64\n"
+      "sub lr, lr, %[trap_frame]\n"
       "mov sp, lr\n"
       "str r4, [sp, #0]\n"
       "str r5, [sp, #4]\n"
@@ -224,7 +228,7 @@ template <bool Service = false, bool ObserveScratch = false, bool ObserveFP = fa
       ".endif\n"
       : "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3), "+r"(r12)
       : [service] "i" (Service), [observe] "i" (ObserveScratch), [observe_fp] "i" (ObserveFP),
-        [time_reply] "i" (TimeReply)
+        [time_reply] "i" (TimeReply), [trap_frame] "i" (trap_frame_bytes)
       : "r4", "r5", "r6", "r8", "r9", "r10", "r11", "lr",
         "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7",
         "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15",

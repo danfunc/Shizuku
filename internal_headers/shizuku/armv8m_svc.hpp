@@ -57,13 +57,9 @@ template <svc_direct_kind Kind = svc_direct_kind::GET_CURRENT>
 [[gnu::always_inline]] inline void return_resumed(KERNEL::CONTEXT *context, KERNEL::THREAD &thread,
                                                   ARCH::core_num core, uint32_t exc_return, uint32_t api) {
   probe(3, exc_return, api);
-#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
-  armv8m_prepare_resume<Kind == svc_direct_kind::CALL_METHOD ||
-                        Kind == svc_direct_kind::CALL_DESCRIPTOR ||
+  constexpr bool entered_call = Kind == svc_direct_kind::CALL_METHOD || Kind == svc_direct_kind::CALL_DESCRIPTOR;
+  armv8m_prepare_resume<!entered_call, entered_call || Kind == svc_direct_kind::EXIT_METHOD,
                         Kind == svc_direct_kind::EXIT_METHOD>(thread, core, kernel_object_instance);
-#else
-  armv8m_prepare_resume(thread, core, kernel_object_instance);
-#endif
   probe(4, exc_return, api);
   // FPCA/SPSEL remain hardware-owned. Only nPRIV changes on an object switch.
   uint32_t next_control;

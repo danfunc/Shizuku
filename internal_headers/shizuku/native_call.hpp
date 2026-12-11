@@ -37,6 +37,13 @@ template <class A> constexpr bool arch_call_in_place() {
     return false;
 }
 
+template <class A> constexpr bool arch_call_records_out_of_callee_reach() {
+  if constexpr (requires { A::CALL_RECORDS_OUT_OF_CALLEE_REACH; })
+    return A::CALL_RECORDS_OUT_OF_CALLEE_REACH;
+  else
+    return false;
+}
+
 template <class A> constexpr bool arch_object_window_at_resume() {
   if constexpr (requires { A::OBJECT_WINDOW_AT_RESUME; })
     return A::OBJECT_WINDOW_AT_RESUME;
@@ -75,7 +82,7 @@ template <class A, class Thread, class Context, class Frame>
   record->via = via;
   record->unwind_floor = (uint16_t)floor;
   record->depth = (uint16_t)(stack.depth + 1u);
-  record->prev_native_route = thread.native_route ? 1u : 0u;
+  record->prev_native_route = thread.native_route;
   record->generation = 0; // dispatch 段は世代を持たない。call 段は呼び出し側が上書きする。
   stack.top = reinterpret_cast<uintptr_t>(record);
   stack.depth = stack.depth + 1u;
@@ -104,7 +111,10 @@ template <class A, class Thread, class Context, class Frame>
     const uintptr_t return_sp = A::call_return_sp(context);
     if (!A::call_record_room_at(context, return_sp))
       return false;
-    stack_record_push<A>(thread, context, frame, return_sp, via, floor);
+    auto *record = stack_record_push<A>(thread, context, frame, return_sp, via, floor);
+    // dispatch 段は窓の像を残さない。同じ番地に前の像が残っていても exit で使われないようにする。
+    if constexpr (requires { A::clear_resume_image(uintptr_t{}); })
+      A::clear_resume_image(reinterpret_cast<uintptr_t>(record));
     return true;
   } else {
     return false;
@@ -235,6 +245,7 @@ template <class A, bool WithResult, class Context>
 // 前提: depth >= 1 (呼び出し側が戻り先 d と count を検査済み)。CheckCallCount == true のときは
 // call の段なのに call_count == 0 なら何も変えず false (不変条件の破れ)。CheckCallCount == false は
 // 呼び出し側が d == 0 かつ 1 段戻りの call_count != 0 を既に確認済みの経路専用。
+// 記録が callee から届かない ARCH (arch_call_records_out_of_callee_reach) は、鎖・深さ・call_count の照合をしない。
 // scrub は再開フレームの目印 (出口でレジスタを消すか): callee が自分の意思で戻らない巻き戻しのときだけ true。
 template <class K, class KObj, bool CheckCallCount = true, bool WithResult = false,
           bool RefreshGrantOnResume = false>
@@ -247,11 +258,16 @@ template <class K, class KObj, bool CheckCallCount = true, bool WithResult = fal
                 "context_t::CALL_IN_PLACE must agree with ARCH::CALL_IN_PLACE");
   if constexpr (arch_call_in_place<A>()) {
     const uint32_t depth = thread.call_stack.depth;
-    // 先頭の記録は caller の stack 枠にある (callee の窓の外)。カーネルが持つ先頭ポインタ・深さと
-    // 照合してから使う: 深さの食い違い・鎖の切れは何も変えずに false (呼び出し側が panic する)。
+    // 先頭の記録は caller の stack 枠にある (callee の窓の外)。記録が callee から届く ARCH では、カーネルが持つ
+    // 先頭ポインタ・深さと照合してから使う: 深さの食い違い・鎖の切れは何も変えずに false (呼び出し側が panic する)。
     using Record = typename K::THREAD::call_ledger_entry;
-    if (depth == 0 || !stack_record_chain_ok(thread))
+    constexpr bool verify_records = !arch_call_records_out_of_callee_reach<A>();
+    if (depth == 0)
       return false;
+    if constexpr (verify_records) {
+      if (!stack_record_chain_ok(thread))
+        return false;
+    }
     const auto *record = reinterpret_cast<const Record *>(thread.call_stack.top);
     const uintptr_t prev_address = record->prev;
     const auto *prev = reinterpret_cast<const Record *>(prev_address);
@@ -259,7 +275,7 @@ template <class K, class KObj, bool CheckCallCount = true, bool WithResult = fal
     const uint8_t caller_via = prev != nullptr ? prev->via : 0;
     const bool caller_is_dispatch = caller_via == K::LEDGER_DISPATCH;
     const bool is_call = via == K::LEDGER_CALL || via == K::LEDGER_DESCRIPTOR_CALL;
-    if constexpr (CheckCallCount) {
+    if constexpr (CheckCallCount && verify_records) {
       if (is_call && thread.call_stack.call_count == 0)
         return false;
     }
@@ -357,7 +373,7 @@ template <class K, class KObj, bool CheckCallCount = true, bool WithResult = fal
     thread.call_stack.top = prev_address;
     thread.call_stack.depth = depth - 1;
     if (restore) {
-      thread.native_route = record->prev_native_route != 0;
+      thread.native_route = record->prev_native_route;
     }
   }
   return true;
@@ -471,9 +487,9 @@ template <class K, class KObj>
     const uint32_t depth = stack.depth; // 呼び先の unwind floor
     // caller の戻り SP は 1 回だけ求め、stack の余地の検査と記録の書出しで使い回す。
     const uintptr_t return_sp = A::call_return_sp(context);
-    // 記録は caller の stack 枠に置く。深さの上限は stack の大きさで決まり (記録 1 つにつき 64B 以上を使う)、
+    // 記録は caller の stack 枠に置く。深さの上限は stack の大きさで決まり (記録 1 つにつき 96B 以上を使う)、
     // 台帳の枠・MAX_DEPTH・16 bit の検査は要らない。残るのは「枠が caller の天井の内側にあり、PSPLIM との間に
-    // 余白がある」の 1 本だけ。depth / unwind_floor は 16 bit: RP2350 の SRAM 520KiB / 64B < 65535 で溢れない。
+    // 余白がある」の 1 本だけ。depth / unwind_floor は 16 bit: RP2350 の SRAM 520KiB / 96B < 65535 で溢れない。
     if (!A::call_record_room_at(context, return_sp))
       return kernel_error::NO_STACK;
     // U callee の窓を開く (窓を持つのは U callee の段だけ)。全検査の後で状態を変える。
@@ -503,6 +519,11 @@ template <class K, class KObj>
       record->generation = view.instance_generation;
       stack.call_count = stack.call_count + 1;
       stack.call_top_rec = reinterpret_cast<uintptr_t>(record);
+      // 非特権の caller の窓を記録へ写し、exit で丸ごと書き戻す (特権 caller は exit で窓を張らない)。
+      if constexpr (arch_has_core_num<A> && requires { A::save_resume_image(uintptr_t{}, 0u); }) {
+        if (!A::context_privileged(context))
+          A::save_resume_image(reinterpret_cast<uintptr_t>(record), core.index());
+      }
       thread.native_route = callee_native_route(kernel, view);
       set_callee_entry<A>(frame, entry_pc, view.id);
     }

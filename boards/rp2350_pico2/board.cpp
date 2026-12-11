@@ -161,14 +161,13 @@ void rp2350_pico2::protection_init() {
                         false, 0);
 #endif
   // Region 1: SRAM 全域 RW は撤廃。SRAM は PRIVDEFENA (特権 RWX, 非特権 None) に委ね、
-  // 非特権オブジェクトには Region 2(Stack), Region 3(Data), Region 4(MMIO) を動的に張る。
+  // 非特権オブジェクトには Region 4(Stack), 5(Data), 6(MMIO), 7(貸与) を動的に張る。
   for (uint32_t index = 1; index < SOC_TYPE::kMpuRegionCount; ++index)
     ARCH_TYPE::region_disable(index);
 #if PICO_COPY_TO_RAM
   // flash 時と同じ定数の読取り権を維持する。可変データや .time_critical は窓の外。
-  static_assert(SOC_TYPE::kMpuRegionCount > 6);
   if ((uintptr_t)__shizuku_rodata_end__ > (uintptr_t)__shizuku_rodata_start__)
-    ARCH_TYPE::region_set(6, (uintptr_t)__shizuku_rodata_start__,
+    ARCH_TYPE::region_set(ARCH_TYPE::REGION_BOARD_FIXED, (uintptr_t)__shizuku_rodata_start__,
                          (uintptr_t)__shizuku_rodata_end__ - 1u,
                          ARCH_TYPE::ACCESS_RO_ALL, true, 0);
 #endif

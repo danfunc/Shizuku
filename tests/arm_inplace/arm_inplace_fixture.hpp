@@ -258,6 +258,9 @@ struct mock_kobj {
   bool privileged_of(uintptr_t) const { return false; }
   uintptr_t object_region_base(uintptr_t id) const { return m_region_base[id]; }
   uintptr_t object_region_limit(uintptr_t id) const { return m_region_limit[id]; }
+  shizuku::native::return_region_window return_region_in_trap(uintptr_t id) const {
+    return return_region(id);
+  }
   shizuku::native::return_region_window return_region(uintptr_t id) const {
     return id < OBJECT_COUNT ? shizuku::native::return_region_window{m_region_base[id], m_region_limit[id]}
                              : shizuku::native::return_region_window{0, 0};
@@ -335,12 +338,14 @@ auto make_test_core([[maybe_unused]] uint32_t val = 0) {
 // ---------------------------------------------------------------------------
 // 4. Test Suite (ARMv8-M、STACK 方式の記録)
 // ---------------------------------------------------------------------------
-// caller の枠 (例外フレーム) と、その上の記録の枠。記録は [ret_sp + CALL_RECORD_OFFSET, +32) に置かれる。
+// caller の枠 (例外フレーム) と、その上の記録の枠。記録は [ret_sp + CALL_RECORD_OFFSET, +32) に置かれ、
+// ARMv8-M ではその上 32B に caller の再開の像が続く。
 template <typename Adapter>
 struct stack_slot {
   typename mock_kernel<Adapter>::FRAME frame;
   uint8_t gap[Adapter::CALL_RECORD_OFFSET];
   typename mock_kernel<Adapter>::THREAD::call_ledger_entry record;
+  uint8_t resume_image[32];
 };
 
 template <typename Adapter>
@@ -990,46 +995,49 @@ void run_inplace_exit_validation(const char *tag) {
   assert(ctx.sp->r0 == (uint32_t)shizuku::object_error::OK && ctx.sp->r1 == 0xBEEFu);
   slots[0].frame.r12 = 0;
 
-  // 6. General multi-pop unwind (d=0, depth=2, floor=0) still checks call_count at each step
-  r0 = {};
-  r0.object = 1;
-  r0.via = mock_kernel<Adapter>::LEDGER_CALL;
-  r0.unwind_floor = 0;
-  r0.depth = 1;
-  r0.prev = 0;
-  r0.ret_pc = 0x10001000;
-  r1 = {};
-  r1.object = 2;
-  r1.via = mock_kernel<Adapter>::LEDGER_CALL;
-  r1.unwind_floor = 0;
-  r1.depth = 2;
-  r1.prev = reinterpret_cast<uintptr_t>(&r0);
-  r1.prev_call = reinterpret_cast<uintptr_t>(&r0);
-  r1.ret_pc = 0x10002000;
-  thread.call_stack.depth = 2;
-  thread.call_stack.call_count = 1; // Deliberately short for 2 LEDGER_CALL frames
-  thread.call_stack.top = reinterpret_cast<uintptr_t>(&r1);
-  thread.call_stack.call_top_rec = reinterpret_cast<uintptr_t>(&r1);
-  ctx.sp = &slots[1].frame;
-  slots[1].frame.r0 = (uint32_t)shizuku::object_api::EXIT_METHOD;
-  slots[1].frame.r1 = 0;
-  slots[1].frame.r2 = 0;
-  slots[1].frame.r3 = 0;
-  auto st_corrupt_multi = shizuku::native::exit_in_place<mock_kernel<Adapter>, mock_kobj, false>(
-      kernel, kobj, thread, ctx, core);
-  assert(st_corrupt_multi == shizuku::native::status::CORRUPT);
+  // 6・7 は記録の call_count 照合を見る。記録が callee から届かない ARCH は照合しない。
+  if constexpr (!shizuku::arch_call_records_out_of_callee_reach<Adapter>()) {
+    // 6. General multi-pop unwind (d=0, depth=2, floor=0) still checks call_count at each step
+    r0 = {};
+    r0.object = 1;
+    r0.via = mock_kernel<Adapter>::LEDGER_CALL;
+    r0.unwind_floor = 0;
+    r0.depth = 1;
+    r0.prev = 0;
+    r0.ret_pc = 0x10001000;
+    r1 = {};
+    r1.object = 2;
+    r1.via = mock_kernel<Adapter>::LEDGER_CALL;
+    r1.unwind_floor = 0;
+    r1.depth = 2;
+    r1.prev = reinterpret_cast<uintptr_t>(&r0);
+    r1.prev_call = reinterpret_cast<uintptr_t>(&r0);
+    r1.ret_pc = 0x10002000;
+    thread.call_stack.depth = 2;
+    thread.call_stack.call_count = 1; // Deliberately short for 2 LEDGER_CALL frames
+    thread.call_stack.top = reinterpret_cast<uintptr_t>(&r1);
+    thread.call_stack.call_top_rec = reinterpret_cast<uintptr_t>(&r1);
+    ctx.sp = &slots[1].frame;
+    slots[1].frame.r0 = (uint32_t)shizuku::object_api::EXIT_METHOD;
+    slots[1].frame.r1 = 0;
+    slots[1].frame.r2 = 0;
+    slots[1].frame.r3 = 0;
+    auto st_corrupt_multi = shizuku::native::exit_in_place<mock_kernel<Adapter>, mock_kobj, false>(
+        kernel, kobj, thread, ctx, core);
+    assert(st_corrupt_multi == shizuku::native::status::CORRUPT);
 
-  // 7. Nested 1-step return (d=1 != 0) still checks call_count == 0 before decrementing
-  thread.call_stack.depth = 2;
-  thread.call_stack.call_count = 0;
-  thread.call_stack.top = reinterpret_cast<uintptr_t>(&r1);
-  r1.unwind_floor = 1;
-  ctx.sp = &slots[1].frame;
-  slots[1].frame.r0 = (uint32_t)shizuku::object_api::EXIT_METHOD;
-  slots[1].frame.r1 = 1;
-  auto st_corrupt_nested = shizuku::native::exit_in_place<mock_kernel<Adapter>, mock_kobj, false>(
-      kernel, kobj, thread, ctx, core);
-  assert(st_corrupt_nested == shizuku::native::status::CORRUPT);
+    // 7. Nested 1-step return (d=1 != 0) still checks call_count == 0 before decrementing
+    thread.call_stack.depth = 2;
+    thread.call_stack.call_count = 0;
+    thread.call_stack.top = reinterpret_cast<uintptr_t>(&r1);
+    r1.unwind_floor = 1;
+    ctx.sp = &slots[1].frame;
+    slots[1].frame.r0 = (uint32_t)shizuku::object_api::EXIT_METHOD;
+    slots[1].frame.r1 = 1;
+    auto st_corrupt_nested = shizuku::native::exit_in_place<mock_kernel<Adapter>, mock_kobj, false>(
+        kernel, kobj, thread, ctx, core);
+    assert(st_corrupt_nested == shizuku::native::status::CORRUPT);
+  }
 
   printf("  [%s] PASS: exit_validation\n", tag);
 }

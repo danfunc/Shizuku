@@ -403,12 +403,17 @@ public:
   //   猶予期間 (descriptor_grace_period) を取ったあとだけなので、VALID を読んだ trap は書き換えの前に
   //   抜けている。取り消し (REVOKED) は欄を書かないので猶予期間を取らない: 取り消しの瞬間に
   //   他コアの trap が既に VALID を読んでいれば、その 1 回は古い写しで入る (版照合の時代も同じ)。
+  //   書き手と並ばないので欄は素の読みで足り、atomic の読み (番地を毎回組み直す) を使わない。
   [[gnu::always_inline]] inline object_error snapshot_descriptor(
       uint32_t owner, uint32_t index, descriptor_snapshot &out) const {
     const auto &desc = m_descriptors[owner][index];
     const uint8_t state = descriptor_state(desc);
     if (!(state & DESCRIPTOR_VALID)) return descriptor_state_error(state);
-    copy_descriptor(desc, out);
+    out.view = callee_view{desc.callee, object_kind(desc.attributes & DESCRIPTOR_KIND_MASK), desc.parent_handler_object,
+                           desc.parent_handler_entry, desc.instance_generation, (desc.attributes & DESCRIPTOR_PRIVILEGED) != 0,
+                           desc.region_base, desc.region_limit, (desc.attributes & DESCRIPTOR_NATIVE_ROUTE) != 0};
+    out.target_entry = desc.target_entry;
+    out.owner_generation = desc.owner_generation;
     return object_error::OK;
   }
   [[gnu::always_inline]] static inline void copy_descriptor(
@@ -569,9 +574,39 @@ public:
     if (id >= OBJECT_COUNT_T) return true;
     const auto &row = m_objects[id];
     const uint32_t before = sequence_snapshot::read_begin(row.seq);
-    // A stable zero limit disables Region 5 regardless of base or created.
+    // A stable zero limit disables the grant region regardless of base or created.
     return !(before & 1u) && sequence_snapshot::load(row.region_limit) == 0 &&
            sequence_snapshot::read_end(row.seq, before);
+  }
+
+  // return_region_in_trap が seq なしで読める根拠: 書く間、他コアを IPI で止め
+  //   (止まった時点で SVC と割込みを止めた復元の外にいる)、自コアの割込みも止める。
+  //   return_region_in_trap を使わない arch (mask_interrupts を持たない) は従来どおり書くだけ。
+  template <class Arch = ARCH>
+  static void write_region_stopping_trap_readers(object_t &row, uint32_t base, uint32_t limit) {
+    if constexpr (requires { Arch::mask_interrupts(); }) {
+      if constexpr (KERNEL::CORE_COUNT > 1 && KERNEL::THREAD::IN_PLACE)
+        KERNEL::BOARD::park_other_cores();
+      const uint32_t primask = Arch::mask_interrupts();
+      row_store(row.region_base, base);
+      row_store(row.region_limit, limit);
+      if constexpr (requires { Arch::advance_window_epoch(); }) Arch::advance_window_epoch();
+      Arch::restore_interrupts(primask);
+      if constexpr (KERNEL::CORE_COUNT > 1 && KERNEL::THREAD::IN_PLACE)
+        KERNEL::BOARD::resume_other_cores();
+    } else {
+      row_store(row.region_base, base);
+      row_store(row.region_limit, limit);
+    }
+  }
+
+  // 再開の中 (SVC か割込みを止めた復元) だけが使う。窓の 2 欄を書く grant_region は書く間
+  //   他コアを止め自コアの割込みも止めるので、ここでは seq の組なしで読める。
+  //   created は false → true にしか動かず、作られていない行の窓は 0/0。
+  [[gnu::always_inline]] inline region_window return_region_in_trap(uintptr_t id) const {
+    if (id >= OBJECT_COUNT_T) return {0, 0};
+    const object_t &row = m_objects[id];
+    return {row.region_base, row.region_limit};
   }
 
   template <bool ClosedFastPath = false>

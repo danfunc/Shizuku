@@ -30,12 +30,19 @@ extern "C" SHIZUKU_SVC_RAM shizuku_armv8m_context *shizuku_current_context() {
       shizuku::kernel_instance.current_context());
 }
 
+// PendSV・fault の復元は SVC より優先度が低く、窓表の書き手が送る IPI に割り込まれうる。
+// 再開は窓表と貸与窓を seq なしで読むので、読む間だけ割込みを止める。
 extern "C" SHIZUKU_SVC_RAM shizuku_armv8m_context *shizuku_arm_prepare_restore() {
   const shizuku::ARCH::core_num core;
   auto &thread = shizuku::kernel_instance.current_thread_on(core.index());
-  return reinterpret_cast<shizuku_armv8m_context *>(
-      shizuku::armv8m_prepare_resume(thread, core, shizuku::kernel_object_instance));
+  const uint32_t primask = shizuku::ARCH::mask_interrupts();
+  auto *context = shizuku::armv8m_prepare_resume(thread, core, shizuku::kernel_object_instance);
+  shizuku::ARCH::restore_interrupts(primask);
+  return reinterpret_cast<shizuku_armv8m_context *>(context);
 }
+
+extern "C" void shizuku_armv8m_park_other_cores() { shizuku::BOARD::park_other_cores(); }
+extern "C" void shizuku_armv8m_resume_other_cores() { shizuku::BOARD::resume_other_cores(); }
 
 extern "C" SHIZUKU_SVC_RAM void shizuku_svc_dispatch(shizuku_armv8m_context *context) {
   const shizuku::ARCH::core_num core;

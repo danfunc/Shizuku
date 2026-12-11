@@ -637,8 +637,7 @@ uintptr_t KERNEL_OBJECT::grant_region(uintptr_t target, uintptr_t base,
     error = object_error::BAD_OBJECT;
     return 0;
   }
-  row_store(m_objects[target].region_base, (uint32_t)base);
-  row_store(m_objects[target].region_limit, (uint32_t)limit);
+  write_region_stopping_trap_readers(m_objects[target], (uint32_t)base, (uint32_t)limit);
   __atomic_store_n(&m_objects[target].generation, generation + 1u, __ATOMIC_RELEASE);
   revoke_descriptors_of(target); // 記述子は窓の写しを持つ
   row_write_end(m_objects[target]);
