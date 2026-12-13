@@ -11,6 +11,7 @@ namespace shizuku {
 namespace selftest {
 struct compat_probe_access;
 struct dispatcher_test_access;
+struct lifecycle_test_access;
 }
 namespace templates {
 
@@ -769,6 +770,7 @@ private:
   friend struct ::shizuku::selftest::compat_probe_access;
   // dispatcher の host 試験が、オブジェクト表とメソッド表を直接組み立てる。
   friend struct ::shizuku::selftest::dispatcher_test_access;
+  friend struct ::shizuku::selftest::lifecycle_test_access;
 
   // 名前の置き場。**コピーではなくポインタ**を持つ (kobj は文字列を触らない)。
   const char *m_object_name[OBJECT_COUNT_T];

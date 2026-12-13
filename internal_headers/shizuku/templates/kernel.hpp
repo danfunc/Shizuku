@@ -7,6 +7,9 @@
 #include "shizuku/templates/thread.hpp"
 
 namespace shizuku {
+namespace selftest {
+struct lifecycle_test_access;
+}
 namespace templates {
 
 // ===========================================================================
@@ -434,6 +437,8 @@ public:
   void timer_expired();
 
 private:
+  // 終了・回収の不変条件をホストで確かめる試験 (tests/thread_lifecycle_test.cpp)。
+  friend struct ::shizuku::selftest::lifecycle_test_access;
   bool call_frame_push(THREAD &thread, CONTEXT *context, FRAME **frame);
   // restore == false は「caller の再開フレームを作る」を省く (複数段を落とすとき、途中の段は
   // 再開しないので最後の 1 段だけ true にする。ARM のコピー式は常に文脈を戻す)。
