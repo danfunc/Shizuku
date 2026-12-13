@@ -167,15 +167,19 @@ template <> bool KERNEL_OBJECT::arena_release(arena &target, uintptr_t handle) {
 
   // 右と繋げる。消える側を空きリストから O(1) で外せるのが双方向リストの効能。
   block *right = right_of(target, item);
+  // ★吸った側のヘッダは 0 にする。残すと次に貸す範囲の中に配置の名残り
+  //   (大きさ・空きリストのポインタ) が載る。消去済みの範囲を返す意味が薄れる。
   if (right != nullptr && right->used == BLOCK_FREE) {
     free_remove(target, right);
     item->bytes += right->bytes;
+    *right = block{};
   }
   // 左と繋げる。境界タグがあるので探さずに辿れる。
   block *left = left_of(item);
   if (left != nullptr && left->used == BLOCK_FREE) {
     free_remove(target, left);
     left->bytes += item->bytes;
+    *item = block{};
     item = left;
   }
   block *after = right_of(target, item);
