@@ -246,6 +246,9 @@ enum struct object_error : uintptr_t {
   BAD_DESCRIPTOR, // インデックス不正 / 未公開 / 権限なし
   STALE_DESCRIPTOR, // 呼び出し先世代が一致しない (stale)
   TIME_UNAVAILABLE, // bounded board clock read did not complete
+  // 足りる空きは無いが、返された記憶の消去が済めば空くかもしれない。
+  // ★NO_MEMORY と分けるのは、待てば通るかどうかで呼び出し側の扱いが変わるため。
+  MEMORY_BUSY,
 };
 
 static_assert(static_cast<uintptr_t>(object_error::STREAM_BUSY) == 20);
@@ -253,6 +256,7 @@ static_assert(static_cast<uintptr_t>(object_error::NO_DESCRIPTOR) == 21);
 static_assert(static_cast<uintptr_t>(object_error::BAD_DESCRIPTOR) == 22);
 static_assert(static_cast<uintptr_t>(object_error::STALE_DESCRIPTOR) == 23);
 static_assert(static_cast<uintptr_t>(object_error::TIME_UNAVAILABLE) == 24);
+static_assert(static_cast<uintptr_t>(object_error::MEMORY_BUSY) == 25);
 
 } // namespace shizuku
 #endif // SHIZUKU_OBJECT_API_HPP

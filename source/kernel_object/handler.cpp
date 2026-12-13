@@ -123,6 +123,13 @@ template <> void KERNEL_OBJECT::arena_init(arena &, uintptr_t, uintptr_t);
 template <>
 uintptr_t KERNEL_OBJECT::arena_allocate(arena &, uintptr_t, uintptr_t);
 template <> bool KERNEL_OBJECT::arena_release(arena &, uintptr_t);
+template <> bool KERNEL_OBJECT::arena_retire(arena &, uintptr_t);
+template <>
+bool KERNEL_OBJECT::arena_take_retired(arena &, uintptr_t &, uintptr_t &);
+template <> void KERNEL_OBJECT::arena_finish_erase(arena &, uintptr_t, bool);
+template <> void KERNEL_OBJECT::pump_retired();
+template <>
+uintptr_t KERNEL_OBJECT::objects_allocate(uintptr_t, uintptr_t, object_error &);
 
 // カーネルが起こすハンドラの入口。**素の C 関数**でよい。
 // ★番号は a0 に乗り、戻り境界 (unwind floor) は第 5 引数でカーネルが渡す。
@@ -264,6 +271,9 @@ template <> void KERNEL_OBJECT::init() {
     m_connections[index] = {};
   m_connection_count = 0;
   m_pump_lock = 0;
+  m_erase_job.payload = 0;
+  m_erase_job.channel = -1;
+  m_dma_erase_disabled = false;
 }
 
 // ★スレッド 0 のスタックも他と同じく arena から貸す。ここだけカーネルが自分で
@@ -820,17 +830,20 @@ uintptr_t KERNEL_OBJECT::spawn_method(uintptr_t id, uintptr_t method,
   // stack 窓は arch の揃え (STACK_WINDOW_ALIGN) に置く。余分に確保して揃え、解放は元の取っ手で行う。
   constexpr uintptr_t kStackAlign = ARCH::STACK_WINDOW_ALIGN;
   constexpr uintptr_t kStackSlack = kStackAlign > BLOCK_ALIGN ? kStackAlign : 0;
+  object_error shortage = object_error::NO_MEMORY;
   const uintptr_t stack =
-      arena_allocate(m_objects_arena, THREAD_STACK_BYTES + kStackSlack, id);
-  const uintptr_t ledger = arena_allocate(
+      objects_allocate(THREAD_STACK_BYTES + kStackSlack, id, shortage);
+  const uintptr_t ledger = stack == 0 ? 0 : arena_allocate(
       m_bookkeeping, LEDGER_CAPACITY * sizeof(KERNEL::call_ledger_entry), id);
   table_unlock();
   if (stack == 0 || ledger == 0) {
+    // ★まだ誰にも渡していない記憶なので、消去を経ずに直接返してよい
+    //   (借りた時点で消去済み = 前の持ち主の名残りは無い)。
     table_lock();
     if (stack) arena_release(m_objects_arena, stack);
     if (ledger) arena_release(m_bookkeeping, ledger);
     table_unlock();
-    error = object_error::NO_MEMORY;
+    error = stack == 0 ? shortage : object_error::NO_MEMORY;
     return 0;
   }
   KERNEL::spawn_request request{};
@@ -898,6 +911,8 @@ template <> bool KERNEL_OBJECT::schedule(uint32_t self, bool exiting) {
   // ★接続を進めるのはここ。譲るたびに 1 歩進むので、専用スレッドが要らない
   //   (専用スレッドにすると、それ自体が予算を食う口になる)。
   pump_connections();
+  // ★返されたスタックや記憶の消去もここで 1 つずつ進める (確保の側に待ちを見せない)。
+  pump_retired();
   for (uint32_t step = 1; step <= THREAD_COUNT; ++step) {
     const uint32_t candidate = (m_rotor[core] + step) % THREAD_COUNT;
     if (candidate == self)
@@ -946,7 +961,9 @@ template <> bool KERNEL_OBJECT::schedule(uint32_t self, bool exiting) {
           kernel_instance.thread_state(candidate) == state_t::TERMINATED;
       if (mine) {
         if (m_thread_stack[candidate] != 0) {
-          arena_release(m_objects_arena, m_thread_stack[candidate]);
+          // 前の住人の中身が残っているので、消し終えるまで誰にも貸さない。
+          if (!arena_retire(m_objects_arena, m_thread_stack[candidate]))
+            KERNEL::BOARD::panic("thread stack was not a live allocation");
           m_thread_stack[candidate] = 0;
         }
         if (m_thread_ledger[candidate]) {
@@ -977,7 +994,9 @@ template <> bool KERNEL_OBJECT::schedule(uint32_t self, bool exiting) {
         table_unlock();
         continue;
       }
-      arena_release(m_objects_arena, m_thread_stack[candidate]);
+      // 前の住人の中身が残っているので、消し終えるまで誰にも貸さない。
+      if (!arena_retire(m_objects_arena, m_thread_stack[candidate]))
+        KERNEL::BOARD::panic("thread stack was not a live allocation");
       m_thread_stack[candidate] = 0;
       // 台帳も畳む。枠は使い回されるので、前の住人の名残りを残してはいけない
       // (次の住人が他人の identity を継いでしまう)。
@@ -1331,10 +1350,16 @@ uintptr_t KERNEL_OBJECT::stream_create(uintptr_t rec_size, uintptr_t capacity,
   for (uintptr_t i = 0; i < STREAM_COUNT; ++i)
     if (!m_streams[i].active && !m_streams[i].retired) { slot = i; break; }
   if (slot == STREAM_COUNT) { error = object_error::NO_STREAM; return 0; }
-  const uintptr_t allocation = arena_allocate(
-      m_objects_arena, rec_size * capacity, owner);
-  if (!allocation) { error = object_error::NO_MEMORY; return 0; }
   stream_entry &entry = m_streams[slot];
+  // 消去待ちを消す間は錠を手放すので、選んだ枠を先に押さえる。
+  // active = 2 は stream_destroy と同じ「予約中」: 探索で選ばれず、lookup にも出ない。
+  __atomic_store_n(&entry.active, 2u, __ATOMIC_RELEASE);
+  const uintptr_t allocation =
+      objects_allocate(rec_size * capacity, owner, error);
+  if (!allocation) {
+    __atomic_store_n(&entry.active, 0u, __ATOMIC_RELEASE);
+    return 0;
+  }
   entry.base = (uint8_t *)allocation;
   entry.allocation = allocation;
   entry.owner = owner;
@@ -1402,7 +1427,7 @@ uintptr_t KERNEL_OBJECT::stream_destroy(uintptr_t id, object_error &error) {
   }
   const uint32_t slot = (uint32_t)(id & STREAM_SLOT_MASK);
   table_guard guard;
-  if (!arena_release(m_objects_arena, allocation)) {
+  if (!arena_retire(m_objects_arena, allocation)) {
     ARCH::store_release32(&entry->users, 0u);
     __atomic_store_n(&entry->active, 1u, __ATOMIC_RELEASE);
     error = object_error::BAD_MEMORY; return 0;
@@ -1727,6 +1752,131 @@ template <> void KERNEL_OBJECT::pump_connections() {
 #endif
 }
 
+// ---- 返された記憶の消去 -------------------------------------------------------
+// ★返された範囲は、前の持ち主 (別の保護ドメインかもしれない) の中身を抱えたまま。
+//   消し終えるまで空きに戻さない (memory.cpp の BLOCK_RETIRED / BLOCK_ERASING)。
+//   消去は錠の外で行う: その間 ERASING なので、誰も選ばず、誰も併合しない。
+namespace {
+void cpu_erase(uintptr_t payload, uintptr_t bytes) {
+  uint32_t *word = (uint32_t *)payload;
+  for (uintptr_t i = 0; i < bytes / sizeof(uint32_t); ++i)
+    word[i] = 0;
+  // 書き込みを「この後に空きへ出す」より前に確定させる (消さずに公開させない)。
+  __asm__ volatile("" ::: "memory");
+}
+
+// DMA で 0 を書く口。BOARD が持っているときだけ使う。
+//   dma_zero_start(channel, to, bytes) / dma_zero_status(channel) → 0 進行中,
+//   1 完了, 2 異常。★PIO だけでは任意の SRAM に書けないので、ここは DMA に限る。
+template <class Board>
+constexpr bool board_has_dma_zero = requires(int channel, void *to,
+                                             uint32_t bytes) {
+  Board::dma_zero_start(channel, to, bytes);
+  Board::dma_zero_status(channel);
+};
+constexpr int DMA_ZERO_BUSY = 0;
+constexpr int DMA_ZERO_DONE = 1;
+constexpr int DMA_ZERO_FAILED = 2;
+// 口の無い BOARD では呼ばれない (呼び出し側も if constexpr で囲む)。
+// 型に依存させるために関数テンプレートにしてある。
+template <class Board> int dma_zero_status(int channel) {
+  if constexpr (board_has_dma_zero<Board>)
+    return (int)Board::dma_zero_status(channel);
+  else
+    return DMA_ZERO_FAILED;
+}
+template <class Board> void dma_zero_start(int channel, void *to, uint32_t bytes) {
+  if constexpr (board_has_dma_zero<Board>)
+    Board::dma_zero_start(channel, to, bytes);
+}
+} // namespace
+
+// ★錠を持って呼ぶ。足りなければ消去待ちをその場で CPU で消して再試行する
+//   (空きが尽きたときだけ確保の側に消去の時間が見える)。回数に上限を置き、
+//   消去中 (他コアや DMA が進めている) のものが残っていれば MEMORY_BUSY を返す。
+template <>
+uintptr_t KERNEL_OBJECT::objects_allocate(uintptr_t bytes, uintptr_t owner,
+                                          object_error &error) {
+  for (uint32_t round = 0;; ++round) {
+    const uintptr_t handle = arena_allocate(m_objects_arena, bytes, owner);
+    if (handle != 0)
+      return handle;
+    uintptr_t payload = 0;
+    uintptr_t erase_bytes = 0;
+    if (round < ALLOCATE_RECLAIM_ROUNDS &&
+        arena_take_retired(m_objects_arena, payload, erase_bytes)) {
+      table_unlock();
+      cpu_erase(payload, erase_bytes);
+      table_lock();
+      arena_finish_erase(m_objects_arena, payload, true);
+      continue;
+    }
+    // 消去が済めば空くかもしれない (= 待てば足りるかもしれない) なら BUSY。
+    // 何も待っていないなら本当に無い。
+    error = (m_objects_arena.retired_count != 0 ||
+             m_objects_arena.erasing_count != 0)
+                ? object_error::MEMORY_BUSY
+                : object_error::NO_MEMORY;
+    return 0;
+  }
+}
+
+// ★schedule() から呼ぶ。1 回に 1 つだけ進めるので、譲るたびの上乗せは
+//   「消去待ち 1 つ分」で抑えられる。待ちが無ければ錠も取らずに戻る。
+//   見落としは次の周回で拾うだけなので、錠の外の読みに原子性は要らない。
+template <> void KERNEL_OBJECT::pump_retired() {
+  // (RP2040 の __atomic_load は SDK の錠に化けるので、ここは volatile で読む)
+  if (*(volatile const uint32_t *)&m_objects_arena.retired_count == 0 &&
+      *(volatile const int32_t *)&m_erase_job.channel < 0)
+    return;
+  table_lock();
+  if constexpr (board_has_dma_zero<KERNEL::BOARD>) {
+    if (m_erase_job.channel >= 0) {
+      const int status = dma_zero_status<KERNEL::BOARD>(m_erase_job.channel);
+      if (status == DMA_ZERO_BUSY) { // 待たない。次に譲るときにまた見る
+        table_unlock();
+        return;
+      }
+      const bool ok = status == DMA_ZERO_DONE;
+      // 異常なら範囲は RETIRED のまま (公開しない)。以後は CPU で消す。
+      arena_finish_erase(m_objects_arena, m_erase_job.payload, ok);
+      KERNEL::BOARD::dma_release(m_erase_job.channel);
+      m_erase_job.channel = -1;
+      m_erase_job.payload = 0;
+      if (!ok)
+        m_dma_erase_disabled = true;
+      table_unlock();
+      if (!ok)
+        KERNEL::BOARD::diag_printf("[KOBJ] DMA erase failed; erasing with CPU\n");
+      return;
+    }
+  }
+  uintptr_t payload = 0;
+  uintptr_t bytes = 0;
+  if (!arena_take_retired(m_objects_arena, payload, bytes)) {
+    table_unlock();
+    return;
+  }
+  if constexpr (board_has_dma_zero<KERNEL::BOARD>) {
+    if (bytes >= DMA_ERASE_MIN_BYTES && !m_dma_erase_disabled) {
+      const int channel = KERNEL::BOARD::dma_claim();
+      if (channel >= 0) {
+        m_erase_job.payload = payload;
+        m_erase_job.channel = channel;
+        dma_zero_start<KERNEL::BOARD>(channel, (void *)payload,
+                                      (uint32_t)bytes);
+        table_unlock();
+        return;
+      }
+    }
+  }
+  table_unlock();
+  cpu_erase(payload, bytes);
+  table_lock();
+  arena_finish_erase(m_objects_arena, payload, true);
+  table_unlock();
+}
+
 // ---- メモリの授受 -----------------------------------------------------------
 // ★参照実装の「オブジェクトごとに 16 語」は簡易な一形態でしかない。ここでは
 //   大きさを指定して借り、**持ち主を付け替えられる**形にする。持ち主が付いていれば
@@ -1735,10 +1885,7 @@ template <>
 uintptr_t KERNEL_OBJECT::memory_allocate(uintptr_t bytes, object_error &error) {
   const uintptr_t self = current_object(kernel_instance.current_thread_id());
   table_guard guard;
-  const uintptr_t handle = arena_allocate(m_objects_arena, bytes, self);
-  if (handle == 0)
-    error = object_error::NO_MEMORY;
-  return handle;
+  return objects_allocate(bytes, self, error);
 }
 
 template <>
@@ -1756,7 +1903,8 @@ uintptr_t KERNEL_OBJECT::memory_release(uintptr_t handle, object_error &error) {
     error = object_error::NOT_OWNER;
     return 0;
   }
-  if (!arena_release(m_objects_arena, handle)) {
+  // ★返された記憶は消し終えるまで次の誰かに貸さない (他のドメインへ回り得る)。
+  if (!arena_retire(m_objects_arena, handle)) {
     error = object_error::BAD_MEMORY;
     return 0;
   }
@@ -1798,7 +1946,8 @@ uintptr_t KERNEL_OBJECT::owner_of(uintptr_t handle, object_error &error) const {
     return NO_OBJECT;
   }
   const block *header = (const block *)(handle - sizeof(block));
-  if (!header->used) {
+  // 消去待ち・消去中は誰のものでもない (返した側にも、まだ次の誰にも)。
+  if (header->used != BLOCK_USED) {
     error = object_error::BAD_MEMORY;
     return NO_OBJECT;
   }
