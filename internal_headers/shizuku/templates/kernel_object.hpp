@@ -900,6 +900,10 @@ private:
   //   ★錠の外からも読む (schedule の走査) ので volatile。見落としても
   //     次の周回で拾えるだけなので、原子性までは要らない。
   volatile uint8_t m_kill_pending[THREAD_COUNT];
+  // 停止要求を出したときの枠の世代。★枠は使い回されるので、旗だけでは
+  //   「前の住人宛ての停止」が後の住人に当たる。世代が合わない旗は捨てる。
+  //   書くのも読むのも錠の中 (世代が進む release も錠の中でしか呼ばない)。
+  uint32_t m_kill_generation[THREAD_COUNT];
   // ★起床時刻と時限は**方針**なのでカーネルではなくここが持つ (D1)。
   //   カーネルは「渡す機構」しか持たず、誰をいつ走らせるかは知らない。
   uint64_t m_wake_at[THREAD_COUNT];

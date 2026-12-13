@@ -194,6 +194,7 @@ template <> void KERNEL_OBJECT::init() {
   }
   for (uintptr_t thread = 0; thread < THREAD_COUNT; ++thread) {
     m_kill_pending[thread] = 0;
+    m_kill_generation[thread] = 0;
     m_thread_object[thread] = (uint16_t)ROOT_OBJECT;
     m_wake_at[thread] = 0;
     // 既定は量つき。自分から返さないスレッドがいても系が凍らないようにする
@@ -922,31 +923,46 @@ template <> bool KERNEL_OBJECT::schedule(uint32_t self, bool exiting) {
       //   ことがある。CAS は READY からしか取れないので、この枝が無いと
       //   「旗は立っているが二度と READY にならない」相手の記憶が永久に
       //   返らなくなる (旗を見て continue するので、下の回収にも届かない)。
+      // ★★旗と世代の確認と READY→TERMINATED の CAS は**錠の中で**一緒に行う。
+      //   錠の外で CAS すると、旗を見てから CAS するまでに前の住人が回収されて
+      //   枠が新しい住人へ渡り、その新しい住人を TERMINATED にしてしまう
+      //   (錠を取った時には旗は消えていて、TERMINATED だけが残る)。
+      //   世代が進むのは release だけで、release は錠の中でしか呼ばないので、
+      //   錠の中で世代が合っていれば相手は旗を立てた時の住人のまま。
+      table_lock();
+      if (!m_kill_pending[candidate]) { // 別のコアが先に片付けていた
+        table_unlock();
+        continue;
+      }
+      if (m_kill_generation[candidate] !=
+          kernel_instance.thread_generation(candidate)) {
+        // 前の住人宛ての旗。今の住人には当てない。
+        m_kill_pending[candidate] = 0;
+        table_unlock();
+        continue;
+      }
       const bool mine =
           kernel_instance.terminate_if_idle(candidate) ||
           kernel_instance.thread_state(candidate) == state_t::TERMINATED;
       if (mine) {
-        table_lock();
-        if (m_kill_pending[candidate]) { // 別のコアが先に片付けていた
-          if (m_thread_stack[candidate] != 0) {
-            arena_release(m_objects_arena, m_thread_stack[candidate]);
-            m_thread_stack[candidate] = 0;
-          }
-          if (m_thread_ledger[candidate]) {
-            arena_release(m_bookkeeping, m_thread_ledger[candidate]);
-            m_thread_ledger[candidate] = 0;
-          }
-          m_thread_object[candidate] = (uint16_t)ROOT_OBJECT;
-          m_wake_at[candidate] = 0;
-          m_budget[candidate] = DEFAULT_BUDGET_CYCLES;
-          // ★★旗を消してから枠を返す。順を逆にすると、返した枠を他コアの
-          //   spawn が (こちらの錠とは無関係に) CAS で取り、生まれたばかりの
-          //   スレッドが**前の住人宛の停止要求を相続する**。
-          m_kill_pending[candidate] = 0;
-          kernel_instance.release(candidate);
+        if (m_thread_stack[candidate] != 0) {
+          arena_release(m_objects_arena, m_thread_stack[candidate]);
+          m_thread_stack[candidate] = 0;
         }
-        table_unlock();
+        if (m_thread_ledger[candidate]) {
+          arena_release(m_bookkeeping, m_thread_ledger[candidate]);
+          m_thread_ledger[candidate] = 0;
+        }
+        m_thread_object[candidate] = (uint16_t)ROOT_OBJECT;
+        m_wake_at[candidate] = 0;
+        m_budget[candidate] = DEFAULT_BUDGET_CYCLES;
+        // ★★旗を消してから枠を返す。順を逆にすると、返した枠を他コアの
+        //   spawn が (こちらの錠とは無関係に) CAS で取り、生まれたばかりの
+        //   スレッドが**前の住人宛の停止要求を相続する**。
+        m_kill_pending[candidate] = 0;
+        kernel_instance.release(candidate);
       }
+      table_unlock();
       continue; // 取れても取れなくても走らせない
     }
     // ★終わったスレッドの記憶をここで回収する。貸したのはこちらなので、返させるのも
@@ -972,6 +988,8 @@ template <> bool KERNEL_OBJECT::schedule(uint32_t self, bool exiting) {
       m_thread_object[candidate] = (uint16_t)ROOT_OBJECT;
       m_wake_at[candidate] = 0;
       m_budget[candidate] = DEFAULT_BUDGET_CYCLES;
+      // 旗は前の住人のもの。枠と一緒に捨てる (世代でも弾くが、残さない)。
+      m_kill_pending[candidate] = 0;
       kernel_instance.release(candidate); // 枠も返す (再利用できるようにする)
       table_unlock();
       continue;
@@ -1072,15 +1090,23 @@ template <> void KERNEL_OBJECT::exit_thread() {
   // ★★TERMINATED もここでは書かない。書いた瞬間から他コアの schedule() が回収して
   //   よいことになるが、こちらはまだこのスタックの上で schedule() を回している。
   //   終了の公開は EXIT がカーネルの中で、実行権を渡した**後**に行う。
-  if (kernel_instance.grant_active()) {
-    ARCH::syscall((uintptr_t)primitive::EXIT, kernel_instance.grant_lender()); // 貸し手へ返す
-    return;
-  }
-  if (!schedule(self, true)) {
-    // 誰も走れない。終わったスレッドの上で止まるしかないので、そのことを言う。
-    KERNEL::BOARD::diag_printf("[KOBJ] thread %lu exited, nothing runnable\n",
-                               (unsigned long)self);
-    reply(object_error::OK, 0);
+  // ★★終わると決めたスレッドへは**戻らない**。渡せる相手が居ないときに reply で
+  //   戻すと、終了を頼んだ呼び出し元のコードが続きを走る (終わったはずのスレッドの
+  //   再開)。誰も走れないなら、このスレッドの上で次の相手を探し続ける — その間は
+  //   RUNNING のままなので回収されず、相手が READY になれば EXIT で渡って戻らない。
+  bool reported = false;
+  for (;;) {
+    if (kernel_instance.grant_active()) {
+      // 貸し手へ返す (do_exit は貸し手が居れば必ず渡す)。
+      ARCH::syscall((uintptr_t)primitive::EXIT, kernel_instance.grant_lender());
+      continue;
+    }
+    schedule(self, true); // 渡せたら戻らない
+    if (!reported) {
+      KERNEL::BOARD::diag_printf("[KOBJ] thread %lu exiting, nothing runnable yet\n",
+                                 (unsigned long)self);
+      reported = true;
+    }
   }
 }
 
@@ -1130,10 +1156,14 @@ uintptr_t KERNEL_OBJECT::kill_thread(uintptr_t thread, object_error &error) {
     error = object_error::NOT_PRIVILEGED;
     return 0;
   }
+  // ★状態の確認と旗・世代の記録は錠の中で一緒に行う。錠の外で見てから旗を
+  //   立てると、その間に相手が回収されて枠が次の住人へ渡り、旗が次の住人に当たる。
+  //   世代は release (錠の中) でしか進まないので、錠の中で控えた世代は今の住人のもの。
+  table_guard guard;
   const state_t state = kernel_instance.thread_state((uint32_t)thread);
   if (state == state_t::UNINITIALIZED || state == state_t::TERMINATED)
     return 1; // もう居ない (冪等)
-  table_guard guard;
+  m_kill_generation[thread] = kernel_instance.thread_generation((uint32_t)thread);
   m_kill_pending[thread] = 1;
   return 1;
 }

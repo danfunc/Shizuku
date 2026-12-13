@@ -339,6 +339,11 @@ SHIZUKU_SVC_RAM kernel_error KERNEL::do_grant(uint32_t target, uint64_t cycles) 
   }
   if (grants.depth >= grant_stack::MAX_DEPTH)
     return kernel_error::GRANT_DEPTH;
+  // ★終わった (TERMINATED の) スレッドは貸し手にならない。下で WAIT_GRANT を書くと
+  //   終了の印が消え、借り手が返したときに grant_unwind が RUNNING へ戻して
+  //   終わったはずのスレッドが再開する。claim より前に断る (先に取ると戻す後始末が要る)。
+  if (m_threads[current].thread.is_state(THREAD::state_t::TERMINATED))
+    return kernel_error::NOT_READY;
   // ★外側の残りを読む前に、今の刻みで使ったぶんを引いておく。引かずに読むと
   //   「外側はまだ丸ごと残っている」ことになり、又貸しで実質延長できてしまう。
   grant_charge();
