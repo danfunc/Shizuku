@@ -185,15 +185,22 @@ public:
     uintptr_t parent_handler_entry = 0;
     call_ledger_entry *ledger = nullptr;
     uint32_t ledger_capacity = 0;
+    // ★false なら READY を公開せず RESERVED のまま返す。呼ぶ側 (kobj) が自分の台帳
+    //   (スタック・台帳の取っ手) を書き終えてから publish_spawned() で公開する。
+    //   先に READY を出すと、台帳が空のまま走り終わって回収や停止要求の対象になる。
+    bool publish = true;
   };
   spawn_result spawn(const spawn_request &request);
+  // spawn(publish = false) で作った枠を READY として公開する (RESERVED からのみ)。
+  bool publish_spawned(uint32_t thread);
   // 走らせずに枠だけ取る。2 本目以降のコアが「今の実行」を採用するために使う
   // (spawn は入口から走らせる形なので、採用には使えない)。
   spawn_result reserve_thread();
   // 終わったスレッドの枠を返す。記憶を返すのは貸し主 (オブジェクトランド) の仕事。
   void release(uint32_t thread);
-  // スレッドを終了させる (走り終えた / 隔離する)。今のコアが走らせているスレッドを
-  // 終了させた場合は、次に誰かへ切り替わるまでこのコアは何もしない。
+  // スレッドを終了させる。★どのコアも走らせていない枠 (RESERVED のまま採用しなかった
+  //   枠など) にだけ使う。走っているスレッドに使うと、その足場の上にいる間に
+  //   TERMINATED が見えて回収される。自分で終わるのは primitive::EXIT。
   void terminate(uint32_t thread);
   // ★**READY からのみ**終了させる (取れたら true)。「他人を終わらせて記憶を
   //   返してよいか」を一手で決めるための口 (D55)。READY はこの系では
@@ -448,10 +455,18 @@ private:
                        core_arg_t<ARCH> core);
 
   kernel_error do_switch(uint32_t target);
+  // 呼んだスレッドを終えて target (貸し手が居れば貸し手) へ渡す (primitive::EXIT)。
+  // 成功時は TERMINATED を**切替の後**に公開する。失敗時は何も書き換えない。
+  kernel_error do_exit(uint32_t target);
   // cycles == GRANT_UNLIMITED は期限なし (SWITCH)。外側に期限があれば外側の残りでクランプされる。
   kernel_error do_grant(uint32_t target, uint64_t cycles);
   // 貸した実行権を 1 段巻き取って貸し手へ戻す (期限切れ / 早期復帰の共通経路)。
   void grant_unwind(grant_end reason);
+  // 借り手をどう返すか。READY_IF_RUNNING は通常の巻き取り (走っていたなら READY)、
+  // TERMINATE は終わった借り手 (EXIT / 保護違反) を TERMINATED として、
+  // 貸し手へ current を移した**後**に公開する。
+  enum struct borrower_end : uint8_t { READY_IF_RUNNING, TERMINATE };
+  void grant_unwind_as(grant_end reason, borrower_end end);
   // 今の刻みで使ったぶんを全段から引く。**貸し借りに触る前に必ず呼ぶ**。
   void grant_charge();
   void grant_charge_on(uint32_t core);

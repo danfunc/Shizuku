@@ -76,7 +76,7 @@ template <> uintptr_t KERNEL_OBJECT::sleep_us(uintptr_t, object_error &);
 template <> void KERNEL_OBJECT::exit_thread();
 template <>
 uintptr_t KERNEL_OBJECT::kill_thread(uintptr_t thread, object_error &error);
-template <> bool KERNEL_OBJECT::schedule(uint32_t);
+template <> bool KERNEL_OBJECT::schedule(uint32_t, bool);
 template <> void KERNEL_OBJECT::table_lock();
 template <> void KERNEL_OBJECT::table_unlock();
 template <> uintptr_t KERNEL_OBJECT::owner_of(uintptr_t, object_error &) const;
@@ -848,6 +848,11 @@ uintptr_t KERNEL_OBJECT::spawn_method(uintptr_t id, uintptr_t method,
   request.parent_handler_entry = row_load(m_objects[id].parent_handler_entry);
   request.ledger = (KERNEL::call_ledger_entry *)ledger;
   request.ledger_capacity = LEDGER_CAPACITY;
+  // ★READY はこちらの台帳を書き終えてから出す。spawn に出させると、取っ手を
+  //   書く前に走り終わった (TERMINATED になった) 枠を他コアの schedule() が
+  //   「返すスタックが無い」と見て素通りしたり、停止要求で枠だけ返して別の住人に
+  //   渡した後で、こちらが前の取っ手を書き込んだりできる。
+  request.publish = false;
   const auto spawned = kernel_instance.spawn(request);
   if (spawned.error != kernel_error::OK) {
     table_lock();
@@ -861,11 +866,17 @@ uintptr_t KERNEL_OBJECT::spawn_method(uintptr_t id, uintptr_t method,
     table_guard guard;
     m_thread_stack[spawned.thread] = stack;
     m_thread_ledger[spawned.thread] = ledger;
+    // 新しいスレッドは「そのオブジェクトとして」走り始める。台帳の底をそう置く。
+    m_thread_object[spawned.thread] = (uint16_t)id;
+    m_wake_at[spawned.thread] = 0;
+    m_budget[spawned.thread] = DEFAULT_BUDGET_CYCLES;
   }
-  // 新しいスレッドは「そのオブジェクトとして」走り始める。台帳の底をそう置く。
-  m_thread_object[spawned.thread] = (uint16_t)id;
-  m_wake_at[spawned.thread] = 0;
-  m_budget[spawned.thread] = DEFAULT_BUDGET_CYCLES;
+  // 公開は台帳を書き終えた後 (store_release で、ここまでの書き込みが先に見える)。
+  // RESERVED のままでなければ、こちら以外 (デバッガの suspend 等) が状態語を書いた。
+  // 台帳は書き終えているので、どの状態からでも回収の辻褄は合う。黙らずに言うだけ。
+  if (!kernel_instance.publish_spawned(spawned.thread))
+    KERNEL::BOARD::diag_printf("[KOBJ] spawned thread %lu was not RESERVED at publish\n",
+                               (unsigned long)spawned.thread);
   return spawned.thread;
 }
 
@@ -876,7 +887,7 @@ uintptr_t KERNEL_OBJECT::spawn_method(uintptr_t id, uintptr_t method,
 //     時限 0          → 無制限で貸す (SWITCH = GRANT(無制限))。期限では戻らないが、
 //                        借り手の YIELD では戻る。期限で取り上げたくない相手だけに使う
 // ★回転子から順に見る。自分の直後だけを見ると同じ相手ばかり選ばれて飢餓が出る。
-template <> bool KERNEL_OBJECT::schedule(uint32_t self) {
+template <> bool KERNEL_OBJECT::schedule(uint32_t self, bool exiting) {
 #if defined(SHIZUKU_CRASH_RECORD)
   kobj_diag_mark(objects::boot_diag_breadcrumb::KOBJ_SCHEDULE_ENTRY);
 #endif
@@ -973,6 +984,13 @@ template <> bool KERNEL_OBJECT::schedule(uint32_t self) {
       continue;
     if (m_wake_at[candidate] > now)
       continue; // 眠っている相手は起こさない
+    if (exiting) {
+      // 終わるスレッドは貸し手にならない (戻ってこない)。EXIT が通れば戻らず、
+      // 戻ってきたのは相手を取れなかったときだけ (自分は RUNNING のまま) なので次を試す。
+      m_rotor[core] = candidate;
+      (void)ARCH::syscall((uintptr_t)primitive::EXIT, candidate);
+      continue;
+    }
     const uint32_t budget = m_budget[candidate];
     const auto result =
         budget == 0
@@ -1051,12 +1069,14 @@ template <> void KERNEL_OBJECT::exit_thread() {
   //   ので、返した瞬間に他コアの割り当てや spawn がその領域と枠を掴める
   //   (返してから SWITCH を撃つまでの窓で、自分は解放済みの足場を使い続ける)。
   //   回収するのは schedule() — 走っていない相手だけを見て返す (D55)。
-  kernel_instance.terminate(self);
+  // ★★TERMINATED もここでは書かない。書いた瞬間から他コアの schedule() が回収して
+  //   よいことになるが、こちらはまだこのスタックの上で schedule() を回している。
+  //   終了の公開は EXIT がカーネルの中で、実行権を渡した**後**に行う。
   if (kernel_instance.grant_active()) {
-    ARCH::syscall((uintptr_t)primitive::SWITCH, kernel_instance.grant_lender()); // 貸し手へ返す
+    ARCH::syscall((uintptr_t)primitive::EXIT, kernel_instance.grant_lender()); // 貸し手へ返す
     return;
   }
-  if (!schedule(self)) {
+  if (!schedule(self, true)) {
     // 誰も走れない。終わったスレッドの上で止まるしかないので、そのことを言う。
     KERNEL::BOARD::diag_printf("[KOBJ] thread %lu exited, nothing runnable\n",
                                (unsigned long)self);

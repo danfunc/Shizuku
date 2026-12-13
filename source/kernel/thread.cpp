@@ -39,6 +39,7 @@ template <> struct thread_return_storage<true> {
 // 実装より前に使う (do_switch が grant_unwind を、grant_unwind が arm_timer を呼ぶ)
 // ので、特殊化の宣言を先に置く。無いと暗黙の実体化が先に起きる。
 template <> void KERNEL::grant_unwind(grant_end);
+template <> void KERNEL::grant_unwind_as(grant_end, KERNEL::borrower_end);
 template <> void KERNEL::arm_timer();
 template <> void KERNEL::grant_charge();
 template <> void KERNEL::grant_charge_on(uint32_t);
@@ -183,8 +184,22 @@ KERNEL::spawn_result KERNEL::spawn(const KERNEL::spawn_request &request) {
                              request.argument);
   // ★READY は最後に release で公開する。ここまでの初期化が全部見えてから他コアが
   //   claim できるようにするため (先に公開すると途中初期化のまま走り出せる)。
-  ARCH::store_release32(&thread.state, (uint32_t)THREAD::state_t::READY);
+  // ★呼ぶ側にも公開前に書く台帳がある (kobj のスタック・台帳の取っ手) なら、ここでは
+  //   公開せず RESERVED のまま返し、呼ぶ側が書き終えてから publish_spawned で出す。
+  if (request.publish)
+    ARCH::store_release32(&thread.state, (uint32_t)THREAD::state_t::READY);
   return {kernel_error::OK, index};
+}
+
+// RESERVED のまま返した枠を READY として公開する。★RESERVED からの CAS にするのは、
+//   同じ枠番号を二度公開したり、別の状態 (回収後の UNINITIALIZED 等) を READY で
+//   上書きしたりしないため。
+template <> bool KERNEL::publish_spawned(uint32_t thread) {
+  if (thread == 0 || thread >= m_thread_count)
+    return false;
+  return ARCH::cas32(&m_threads[thread].thread.state,
+                     (uint32_t)THREAD::state_t::RESERVED,
+                     (uint32_t)THREAD::state_t::READY);
 }
 
 // 走らせずに枠だけ取る。★spawn と同じ CAS で取るので、他コアと競っても二重取りに
@@ -274,6 +289,36 @@ template <> SHIZUKU_SVC_RAM kernel_error KERNEL::do_switch(uint32_t target) {
   return do_grant(target, GRANT_UNLIMITED);
 }
 
+// 呼んだスレッドを終える (primitive::EXIT)。
+// ★★TERMINATED は**このコアの current を移した後**に公開する。TERMINATED は kobj に
+//   「この足場 (スタック・枠) はもう誰も使っていない、返してよい」と伝える印なので、
+//   まだ current のうちに公開すると、他コアがスタックを返して別のスレッドへ貸し、
+//   枠を release して spawn し直すのと、こちらがその上で走り続けるのとが重なる。
+//   公開の位置は READY の公開 (grant_unwind) と同じで、文脈の退避は呼ばれる前に
+//   済んでいる (RP2350 は PendSV で CTX_SAVE の後に再生してから来る)。
+// ★失敗したときは何も書き換えない。呼び出し元は RUNNING のまま次の候補を試せる。
+template <> SHIZUKU_SVC_RAM kernel_error KERNEL::do_exit(uint32_t target) {
+  const uint32_t core = BOARD::core_num();
+  const uint32_t current = m_current[core];
+  // 借り手として走っていたなら、貸し手へ返すのが唯一の行き先 (終わった借り手は
+  // 又貸しの貸し手になれない = 新しい段を積まない)。
+  if (m_grants[core].depth != 0) {
+    grant_unwind_as(grant_end::YIELDED, borrower_end::TERMINATE);
+    return kernel_error::OK;
+  }
+  if (target == current)
+    return kernel_error::BAD_REQUEST;
+  kernel_error error = kernel_error::OK;
+  if (!claim(target, error))
+    return error;
+  // 貸し借りの段は積まない: 終わるスレッドは貸し手として戻ってこないので、
+  // 渡す先は起点のスレッドとして (期限なしで) 走る。
+  set_current(core, target);
+  ARCH::store_release32(&m_threads[current].thread.state,
+                        (uint32_t)THREAD::state_t::TERMINATED);
+  return kernel_error::OK;
+}
+
 template <>
 SHIZUKU_SVC_RAM kernel_error KERNEL::do_grant(uint32_t target, uint64_t cycles) {
   const uint32_t core = BOARD::core_num();
@@ -322,6 +367,11 @@ SHIZUKU_SVC_RAM kernel_error KERNEL::do_grant(uint32_t target, uint64_t cycles) 
 
 // 貸した実行権を 1 段巻き取る。期限切れ (EXPIRED) と早期復帰 (YIELDED) の共通経路。
 template <> SHIZUKU_SVC_RAM void KERNEL::grant_unwind(grant_end reason) {
+  grant_unwind_as(reason, borrower_end::READY_IF_RUNNING);
+}
+
+template <>
+SHIZUKU_SVC_RAM void KERNEL::grant_unwind_as(grant_end reason, borrower_end end) {
   const uint32_t core = BOARD::core_num();
   grant_stack &grants = m_grants[core];
   if (grants.depth == 0)
@@ -340,10 +390,17 @@ template <> SHIZUKU_SVC_RAM void KERNEL::grant_unwind(grant_end reason) {
   if (!m_threads[lender].thread.is_state(THREAD::state_t::SUSPENDED))
     m_threads[lender].thread.set_state(THREAD::state_t::RUNNING);
   set_current(core, lender);
-  // 借り手を返す。走り終えていたらそのまま (終了させたスレッドを生き返らせない)。
-  if (m_threads[borrower].thread.is_state(THREAD::state_t::RUNNING))
+  // 借り手を返す。★どちらの公開も current を貸し手へ移した後 (= もうこのコアは
+  //   借り手の足場を使わない)。
+  if (end == borrower_end::TERMINATE) {
+    // 終わった借り手 (EXIT / 保護違反)。READY へは戻さない。
+    ARCH::store_release32(&m_threads[borrower].thread.state,
+                          (uint32_t)THREAD::state_t::TERMINATED);
+  } else if (m_threads[borrower].thread.is_state(THREAD::state_t::RUNNING)) {
+    // 走り終えていたらそのまま (終了させたスレッドを生き返らせない)。
     ARCH::store_release32(&m_threads[borrower].thread.state,
                           (uint32_t)THREAD::state_t::READY);
+  }
   // 外側の残量へ張り替える (空なら止める。使い切っていれば即もう一段巻き取らせる)。
   if (grants.depth == 0) {
     ARCH::timer_cancel();
@@ -596,8 +653,8 @@ template <> void KERNEL::fault_dispatch(KERNEL::CONTEXT *context) {
 #endif
 
 
-  ARCH::store_release32(&m_threads[thread].thread.state,
-                        (uint32_t)THREAD::state_t::TERMINATED);
+  // ★TERMINATED はここでは書かない。公開すると他コアの kobj が足場を回収してよく
+  //   なるので、current をこのスレッドから移した後に書く (do_exit と同じ順)。
 #if defined(SHIZUKU_RP2040) && defined(SHIZUKU_SELFTEST_PROGRESS) && SHIZUKU_SELFTEST_PROGRESS > 0
   shizuku_selftest_fault_phase(14, 0);
 #endif
@@ -609,7 +666,7 @@ template <> void KERNEL::fault_dispatch(KERNEL::CONTEXT *context) {
 #if defined(SHIZUKU_RP2040) && defined(SHIZUKU_SELFTEST_PROGRESS) && SHIZUKU_SELFTEST_PROGRESS > 0
     shizuku_selftest_fault_phase(15, 0);
 #endif
-    grant_unwind(grant_end::EXPIRED);
+    grant_unwind_as(grant_end::EXPIRED, borrower_end::TERMINATE);
     return;
   }
   // そうでなければ、あらかじめ教えられている復帰先へ渡す。誰に渡すかは方針なので
@@ -620,8 +677,13 @@ template <> void KERNEL::fault_dispatch(KERNEL::CONTEXT *context) {
 #endif
   if (m_recovery_thread < m_thread_count && claim(m_recovery_thread, error)) {
     set_current(core, m_recovery_thread);
+    ARCH::store_release32(&m_threads[thread].thread.state,
+                          (uint32_t)THREAD::state_t::TERMINATED);
     return;
   }
+  // 渡す先が無い: 系を止める前に、落ちたことだけは状態に残す (この後は走らない)。
+  ARCH::store_release32(&m_threads[thread].thread.state,
+                        (uint32_t)THREAD::state_t::TERMINATED);
 #if defined(SHIZUKU_RP2040) && defined(SHIZUKU_SELFTEST_PROGRESS) && SHIZUKU_SELFTEST_PROGRESS > 0
   shizuku_selftest_fault_phase(17, m_recovery_thread);
 #endif

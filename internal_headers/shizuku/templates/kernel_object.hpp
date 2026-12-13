@@ -98,7 +98,9 @@ public:
 
   // スケジューリングの方針 (どのスレッドを次に走らせるか) はここが持つ。
   // カーネルは「渡す機構」しか持たない (D1)。
-  bool schedule(uint32_t self);
+  // exiting = true は終わるスレッドからの呼び出し: 候補へ EXIT で渡す (自分は貸し手に
+  // ならず、渡せた時点で TERMINATED が公開されて戻らない)。
+  bool schedule(uint32_t self, bool exiting = false);
 
   // 最初の 1 本 (スレッド 0) のスタックを貸す。組み立ての一部で、bootstrap の
   // 直前に 1 回だけ呼ぶ。**他のスレッドと同じ扱いにする**ためにここに置く。
