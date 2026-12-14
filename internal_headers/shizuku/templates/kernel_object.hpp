@@ -11,6 +11,7 @@ namespace shizuku {
 namespace selftest {
 struct compat_probe_access;
 struct dispatcher_test_access;
+struct lifecycle_test_access;
 }
 namespace templates {
 
@@ -98,7 +99,9 @@ public:
 
   // スケジューリングの方針 (どのスレッドを次に走らせるか) はここが持つ。
   // カーネルは「渡す機構」しか持たない (D1)。
-  bool schedule(uint32_t self);
+  // exiting = true は終わるスレッドからの呼び出し: 候補へ EXIT で渡す (自分は貸し手に
+  // ならず、渡せた時点で TERMINATED が公開されて戻らない)。
+  bool schedule(uint32_t self, bool exiting = false);
 
   // 最初の 1 本 (スレッド 0) のスタックを貸す。組み立ての一部で、bootstrap の
   // 直前に 1 回だけ呼ぶ。**他のスレッドと同じ扱いにする**ためにここに置く。
@@ -134,11 +137,22 @@ public:
     block *prev; // ★双方向にするのは、併合のとき**途中の要素**を O(1) で
                  //   外す必要があるため (片方向だと前を探して歩くことになる)
     uint16_t owner; // 借りているオブジェクト (NO_OBJECT = 空き)
-    uint16_t used;
+    uint16_t used;  // block_state
     // ★詰め物。**貸す先頭 (= ヘッダの直後) を BLOCK_ALIGN 境界に乗せる**ために要る。
     //   ここが崩れると、借りた側が 8B 境界を仮定した書き込み (double / LDRD) で
     //   落ちる。memory.cpp の static_assert が実際にこれを捕まえた。
     uint32_t _align;
+  };
+  // ★返された記憶は**消し終えるまで空きに戻さない**。前の持ち主 (別の保護
+  //   ドメインかもしれない) の中身を、次に借りた相手が読めてしまうため。
+  //   USED → RETIRED (返された・未消去) → ERASING (消している最中) → FREE。
+  //   RETIRED / ERASING は空きでも使用中でもない: 併合されず、持ち主も無い。
+  //   消し損ねた (DMA の異常) 範囲は RETIRED へ戻し、空きには出さない。
+  enum block_state : uint16_t {
+    BLOCK_FREE = 0,
+    BLOCK_USED = 1,
+    BLOCK_RETIRED = 2,
+    BLOCK_ERASING = 3,
   };
   static constexpr uintptr_t BLOCK_ALIGN = 8;
   // 階級は 2 冪ごと。24 階級 = 16MB まで。arena がこれを超えないことは
@@ -151,7 +165,17 @@ public:
     // ★空でない階級のビット。「要求以上で最小の空き階級」を、階級を順に舐めずに
     //   **1 命令 (ctz)** で引くために持つ。これが無いと階級の数だけ歩く。
     uint32_t free_map;
+    // 消去待ち (RETIRED) の単方向リスト。block::next で繋ぐ。
+    block *retired;
+    uint32_t retired_count;
+    uint32_t erasing_count; // ERASING の数 (消去が終われば空きが増える見込み)
   };
+  // ★この大きさ以上の消去だけ DMA に回す候補にする (1 KiB = 256 語)。
+  //   CPU と DMA の損益分岐は**実機で測っていない**。仮の値。
+  static constexpr uintptr_t DMA_ERASE_MIN_BYTES = 1024;
+  // 確保に失敗したとき、その場で CPU で消してから再試行する回数の上限。
+  //   無期限には待たない (消去中のものが残れば MEMORY_BUSY で返す)。
+  static constexpr uint32_t ALLOCATE_RECLAIM_ROUNDS = 4;
 
   // 台帳の読み出し (自己テスト・将来のアクセス制御用)。
   uintptr_t current_object(uint32_t thread) const;
@@ -746,6 +770,7 @@ private:
   friend struct ::shizuku::selftest::compat_probe_access;
   // dispatcher の host 試験が、オブジェクト表とメソッド表を直接組み立てる。
   friend struct ::shizuku::selftest::dispatcher_test_access;
+  friend struct ::shizuku::selftest::lifecycle_test_access;
 
   // 名前の置き場。**コピーではなくポインタ**を持つ (kobj は文字列を触らない)。
   const char *m_object_name[OBJECT_COUNT_T];
@@ -834,6 +859,8 @@ private:
   uintptr_t stream_disconnect(uintptr_t slot, object_error &error);
   // 接続を進める。★schedule() から呼ばれる。接続が 0 本なら数語読んで即戻る。
   void pump_connections();
+  // 消去待ちの記憶を 1 つだけ進める。★schedule() から呼ぶ。待ちが無ければ数語読んで戻る。
+  void pump_retired();
   uintptr_t object_name(uintptr_t id, object_error &error);
   uintptr_t spawn_method(uintptr_t id, uintptr_t method, uintptr_t argument,
                          object_error &error);
@@ -876,6 +903,18 @@ private:
   void arena_init(arena &target, uintptr_t base, uintptr_t bytes);
   uintptr_t arena_allocate(arena &target, uintptr_t bytes, uintptr_t owner);
   bool arena_release(arena &target, uintptr_t handle);
+  // ★以下 3 つは錠を持って呼ぶ。消去そのものは錠の外で行う。
+  // 使用中のブロックを消去待ちにする (空きには戻さない)。
+  bool arena_retire(arena &target, uintptr_t handle);
+  // 消去待ちを 1 つ取り出して ERASING にする。payload / bytes = 消す範囲。
+  bool arena_take_retired(arena &target, uintptr_t &payload, uintptr_t &bytes);
+  // 消去の結果を返す。ok なら空きへ、そうでなければ RETIRED へ戻す (公開しない)。
+  void arena_finish_erase(arena &target, uintptr_t payload, bool ok);
+  // オブジェクト用 arena から借りる。足りなければ消去待ちを CPU で消して再試行。
+  // ★錠を持って呼ぶ。消去の間だけ錠を手放すので、呼び出し側は錠の前後で
+  //   読んだ値を持ち越さないこと。
+  uintptr_t objects_allocate(uintptr_t bytes, uintptr_t owner,
+                             object_error &error);
   uintptr_t memory_allocate(uintptr_t bytes, object_error &error);
   uintptr_t memory_release(uintptr_t handle, object_error &error);
   uintptr_t memory_hand_over(uintptr_t handle, uintptr_t receiver,
@@ -898,6 +937,10 @@ private:
   //   ★錠の外からも読む (schedule の走査) ので volatile。見落としても
   //     次の周回で拾えるだけなので、原子性までは要らない。
   volatile uint8_t m_kill_pending[THREAD_COUNT];
+  // 停止要求を出したときの枠の世代。★枠は使い回されるので、旗だけでは
+  //   「前の住人宛ての停止」が後の住人に当たる。世代が合わない旗は捨てる。
+  //   書くのも読むのも錠の中 (世代が進む release も錠の中でしか呼ばない)。
+  uint32_t m_kill_generation[THREAD_COUNT];
   // ★起床時刻と時限は**方針**なのでカーネルではなくここが持つ (D1)。
   //   カーネルは「渡す機構」しか持たず、誰をいつ走らせるかは知らない。
   uint64_t m_wake_at[THREAD_COUNT];
@@ -917,6 +960,14 @@ private:
   volatile uint32_t m_table_lock;
   arena m_bookkeeping; // カーネルの簿記へ貸す (非特権から届かない場所)
   arena m_objects_arena; // オブジェクトが読み書きする (非特権から届く場所)
+  // DMA で消している最中の 1 件 (錠の中で読み書きする)。
+  struct erase_job {
+    uintptr_t payload;
+    int32_t channel; // < 0 = 無し
+  };
+  erase_job m_erase_job;
+  // DMA が一度でも異常を返したら以後は CPU で消す (同じ失敗を繰り返さない)。
+  bool m_dma_erase_disabled;
 };
 
 } // namespace templates

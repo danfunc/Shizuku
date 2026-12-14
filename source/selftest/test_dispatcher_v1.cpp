@@ -281,6 +281,11 @@ bool plic_vector_mode::user_stack_bounds(uint32_t, uintptr_t &base, uintptr_t &l
   limit = g_simulated_stack_limit;
   return base != 0 && limit > base;
 }
+bool plic_vector_mode::thread_stack_bounds(uintptr_t &base, uintptr_t &limit) {
+  base = g_simulated_stack_base;
+  limit = g_simulated_stack_limit;
+  return base != 0 && limit > base;
+}
 template <class Context, class Frame>
 void plic_vector_mode::enter_u_object(Context &, Frame &, uint32_t) {}
 template void plic_vector_mode::enter_u_object<shizuku::archs::rv32_c6::context_t, shizuku::archs::rv32_c6::exception_frame_t>(

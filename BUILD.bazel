@@ -195,6 +195,31 @@ cc_test(
     ],
 )
 
+# スレッドの終了・回収・返された記憶の消去の不変条件 (kobj と kernel の機構を一緒に動かす)。
+cc_test(
+    name = "thread_lifecycle_test",
+    srcs = [
+        "tests/thread_lifecycle_test.cpp",
+        "tests/lifecycle_config/shizuku/config.hpp",
+        "source/kernel/thread.cpp",
+        "source/kernel_object/handler.cpp",
+        "source/kernel_object/memory.cpp",
+        "source/memory_manager/freestanding.cpp",
+    ],
+    copts = [
+        "-std=c++20",
+        "-iquote",
+        "tests/lifecycle_config",
+    ],
+    deps = [
+        ":internal_headers",
+        ":object_ids",
+        "//arch/armv8m:headers",
+        "//chips/rp2350:headers",
+        "//tests/arm_inplace:core_num_test_access",
+    ],
+)
+
 NATIVE_ROUTE_TEST_SRCS = [
     "tests/native_route_test.cpp",
     "tests/native_route_config/shizuku/config.hpp",

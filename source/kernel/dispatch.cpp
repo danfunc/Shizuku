@@ -622,6 +622,15 @@ template <> SHIZUKU_HOT SHIZUKU_SVC_RAM void KERNEL::svc_primitive(KERNEL::CONTE
       ARCH::set_result(*frame, (uintptr_t)error, 0);
     break;
   }
+  case primitive::EXIT: {
+    if (native::defer_thread_switch<ARCH>(core)) return;
+    // ★成功したらフレームに書かない。TERMINATED を公開した後のフレームは、
+    //   他コアが回収して別の住人へ貸しているかもしれない記憶の上にある。
+    const kernel_error error = do_exit((uint32_t)ARCH::arg(*frame, 1));
+    if (error != kernel_error::OK)
+      ARCH::set_result(*frame, (uintptr_t)error, 0);
+    break;
+  }
   default:
     BOARD::panic("unknown kernel primitive");
     break;

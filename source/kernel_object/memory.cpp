@@ -28,6 +28,10 @@ using arena = KERNEL_OBJECT::arena;
 static constexpr uintptr_t BLOCK_ALIGN = KERNEL_OBJECT::BLOCK_ALIGN;
 static constexpr uint32_t FREE_CLASSES = KERNEL_OBJECT::FREE_CLASSES;
 static constexpr uintptr_t NO_OBJECT = KERNEL_OBJECT::NO_OBJECT;
+static constexpr uint16_t BLOCK_FREE = KERNEL_OBJECT::BLOCK_FREE;
+static constexpr uint16_t BLOCK_USED = KERNEL_OBJECT::BLOCK_USED;
+static constexpr uint16_t BLOCK_RETIRED = KERNEL_OBJECT::BLOCK_RETIRED;
+static constexpr uint16_t BLOCK_ERASING = KERNEL_OBJECT::BLOCK_ERASING;
 // これ未満しか余らないなら切り分けない (ヘッダだけの断片を作らない)。
 static constexpr uintptr_t MIN_BLOCK = sizeof(block) + BLOCK_ALIGN;
 
@@ -99,12 +103,15 @@ void KERNEL_OBJECT::arena_init(arena &target, uintptr_t base, uintptr_t bytes) {
   for (uint32_t cls = 0; cls < FREE_CLASSES; ++cls)
     target.free_list[cls] = nullptr;
   target.free_map = 0;
+  target.retired = nullptr;
+  target.retired_count = 0;
+  target.erasing_count = 0;
 
   block *first = (block *)aligned;
   first->bytes = usable;
   first->prev_bytes = 0;
   first->owner = (uint16_t)NO_OBJECT;
-  first->used = 0;
+  first->used = BLOCK_FREE;
   free_push(target, first);
 }
 
@@ -134,7 +141,7 @@ uintptr_t KERNEL_OBJECT::arena_allocate(arena &target, uintptr_t bytes,
     rest->bytes = chosen->bytes - need;
     rest->prev_bytes = need;
     rest->owner = (uint16_t)NO_OBJECT;
-    rest->used = 0;
+    rest->used = BLOCK_FREE;
     chosen->bytes = need;
     // 右隣から見た「左の大きさ」も直す (境界タグは両側で辻褄が合っていないと
     // 併合が別のブロックを踏む)。
@@ -143,7 +150,7 @@ uintptr_t KERNEL_OBJECT::arena_allocate(arena &target, uintptr_t bytes,
       after->prev_bytes = rest->bytes;
     free_push(target, rest);
   }
-  chosen->used = 1;
+  chosen->used = BLOCK_USED;
   chosen->owner = (uint16_t)owner;
   return (uintptr_t)chosen + sizeof(block);
 }
@@ -153,22 +160,26 @@ template <> bool KERNEL_OBJECT::arena_release(arena &target, uintptr_t handle) {
   if (handle <= target.base || handle >= target.base + target.bytes)
     return false;
   block *item = (block *)(handle - sizeof(block));
-  if (!item->used)
-    return false; // 二重解放 / 取っ手が不正
-  item->used = 0;
+  if (item->used != BLOCK_USED)
+    return false; // 二重解放 / 消去待ち / 取っ手が不正
+  item->used = BLOCK_FREE;
   item->owner = (uint16_t)NO_OBJECT;
 
   // 右と繋げる。消える側を空きリストから O(1) で外せるのが双方向リストの効能。
   block *right = right_of(target, item);
-  if (right != nullptr && !right->used) {
+  // ★吸った側のヘッダは 0 にする。残すと次に貸す範囲の中に配置の名残り
+  //   (大きさ・空きリストのポインタ) が載る。消去済みの範囲を返す意味が薄れる。
+  if (right != nullptr && right->used == BLOCK_FREE) {
     free_remove(target, right);
     item->bytes += right->bytes;
+    *right = block{};
   }
   // 左と繋げる。境界タグがあるので探さずに辿れる。
   block *left = left_of(item);
-  if (left != nullptr && !left->used) {
+  if (left != nullptr && left->used == BLOCK_FREE) {
     free_remove(target, left);
     left->bytes += item->bytes;
+    *item = block{};
     item = left;
   }
   block *after = right_of(target, item);
@@ -176,6 +187,61 @@ template <> bool KERNEL_OBJECT::arena_release(arena &target, uintptr_t handle) {
     after->prev_bytes = item->bytes;
   free_push(target, item);
   return true;
+}
+
+// ---- 消去待ち ----------------------------------------------------------------
+// ★返された範囲は空きリストに入れない。空きリストに無ければ arena_allocate は
+//   それを選べず、併合も BLOCK_FREE としか行わないので隣にも吸われない。
+//   つまり「消し終わるまで誰にも貸さない」は状態語 1 つで閉じる。
+template <> bool KERNEL_OBJECT::arena_retire(arena &target, uintptr_t handle) {
+  if (handle <= target.base || handle >= target.base + target.bytes)
+    return false;
+  block *item = (block *)(handle - sizeof(block));
+  if (item->used != BLOCK_USED)
+    return false;
+  item->used = BLOCK_RETIRED;
+  item->owner = (uint16_t)NO_OBJECT; // 返した側はもう触れない (owner_of も弾く)
+  item->prev = nullptr;
+  item->next = target.retired;
+  target.retired = item;
+  ++target.retired_count;
+  return true;
+}
+
+template <>
+bool KERNEL_OBJECT::arena_take_retired(arena &target, uintptr_t &payload,
+                                       uintptr_t &bytes) {
+  block *item = target.retired;
+  if (item == nullptr)
+    return false;
+  target.retired = item->next;
+  --target.retired_count;
+  item->next = nullptr;
+  item->used = BLOCK_ERASING;
+  ++target.erasing_count;
+  payload = (uintptr_t)item + sizeof(block);
+  bytes = item->bytes - sizeof(block);
+  return true;
+}
+
+template <>
+void KERNEL_OBJECT::arena_finish_erase(arena &target, uintptr_t payload,
+                                       bool ok) {
+  block *item = (block *)(payload - sizeof(block));
+  if (item->used != BLOCK_ERASING)
+    KERNEL::BOARD::panic("erase finished for a block that was not erasing");
+  --target.erasing_count;
+  if (!ok) {
+    // 消し終えたと言えない範囲は公開しない。RETIRED へ戻して次は CPU で消す。
+    item->used = BLOCK_RETIRED;
+    item->next = target.retired;
+    target.retired = item;
+    ++target.retired_count;
+    return;
+  }
+  // 通常の解放経路 (隣との併合を含む) に乗せる。
+  item->used = BLOCK_USED;
+  (void)arena_release(target, payload);
 }
 
 } // namespace shizuku

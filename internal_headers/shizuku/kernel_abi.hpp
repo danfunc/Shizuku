@@ -40,6 +40,14 @@ enum struct primitive : uintptr_t {
   // 戻り: a0 = kernel_error, a1 = grant_end (EXPIRED / YIELDED)。
   // ★期限は外側の期限でクランプされる (I-7)。借りた以上は又貸しできない。
   GRANT = 4,
+  // a1 = 次に走らせるスレッド ID。呼んだスレッドを終える。
+  // 貸し手が居るときは a1 を見ず、貸し手へ 1 段返す (貸し手には YIELDED が返る)。
+  // ★TERMINATED は、このスレッドから実行権を移した**後**に公開する。公開した瞬間から
+  //   他コアの kobj が足場 (スタック・枠) を回収してよいので、先に公開すると
+  //   まだその上で走っている間に回収される。
+  // ★成功したら戻らない (呼び出し元のフレームにも書かない。公開後はもう他人の記憶)。
+  //   失敗 (相手が走れない等) なら何も書き換えず、RUNNING のままエラーで戻る。
+  EXIT = 5,
 };
 
 // RETURN stubs mark their trap so KOBJ can translate the single-pop
