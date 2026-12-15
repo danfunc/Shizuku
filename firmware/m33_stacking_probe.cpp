@@ -1,12 +1,15 @@
 // M33 の例外入口が積み先の線 (PSPLIM か MPU) をまたいだとき、何が残るかを記録する
 // 実機プローブ。1 ケースごとに watchdog で再起動し、結果は .uninitialized_data に残す。
 // 全ケースが終わったら USB CDC (と UART0) に表で出す。
+// 進み具合は RAM (.uninitialized_data) に持ち、リセット理由や watchdog scratch に頼らない。
+// LED: ケース中は再起動ごとに点滅、表を出す段階は 1 秒周期、panic は速い点滅。
 
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 
 #include "hardware/exception.h"
+#include "hardware/gpio.h"
 #include "hardware/structs/watchdog.h"
 #include "hardware/watchdog.h"
 #include "pico/stdlib.h"
@@ -118,6 +121,8 @@ struct case_record {
   uint32_t cfsr, hfsr, mmfar, bfar, shcsr, icsr, fpccr, fpcar;
   uint32_t regs_at_entry[5];
   trap_seen trap;
+  uint32_t reset_reason_after;
+  uint32_t scratch_after[4];
   uint32_t window[window_words];
 };
 
@@ -127,20 +132,41 @@ volatile uint32_t running_index;
 
 namespace progress {
 constexpr uint32_t magic = 0x5354414Bu;
-constexpr uint32_t version = 0x00010000u ^ case_count;
-volatile uint32_t &magic_slot() { return watchdog_hw->scratch[0]; }
-volatile uint32_t &next_slot() { return watchdog_hw->scratch[1]; }
-volatile uint32_t &version_slot() { return watchdog_hw->scratch[2]; }
+constexpr uint32_t version = 0x00020000u ^ case_count;
+constexpr uint32_t boot_limit = case_count + 16;
+struct state {
+  uint32_t magic, version, next, boots, check;
+};
+state saved __attribute__((section(".uninitialized_data.m33_stacking_probe_progress")));
+uint32_t check_of(const state &s) { return s.magic ^ s.version ^ s.next ^ s.boots ^ 0xA5A5A5A5u; }
+void seal() { saved.check = check_of(saved); }
 void restart() {
-  magic_slot() = magic;
-  version_slot() = version;
-  next_slot() = 0;
+  saved.magic = magic;
+  saved.version = version;
+  saved.next = 0;
+  saved.boots = 0;
+  seal();
 }
 bool continuing_previous_run() {
-  return watchdog_hw->reason != 0 && magic_slot() == magic && version_slot() == version &&
-         next_slot() <= case_count;
+  return saved.magic == magic && saved.version == version && saved.check == check_of(saved) &&
+         saved.next <= case_count;
 }
 } // namespace progress
+
+namespace led {
+#ifdef PICO_DEFAULT_LED_PIN
+void init() {
+  gpio_init(PICO_DEFAULT_LED_PIN);
+  gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
+}
+void set(bool on) { gpio_put(PICO_DEFAULT_LED_PIN, on); }
+#else
+void init() {}
+void set(bool) {}
+#endif
+} // namespace led
+
+bool reporting = false;
 
 void fill_probe_stack() {
   for (auto &word : probe_stack) word = pattern_at(reinterpret_cast<uintptr_t>(&word));
@@ -211,7 +237,7 @@ void install_handlers() {
   fill_probe_stack();
   reg(scb::cfsr) = reg(scb::cfsr);
   reg(scb::hfsr) = reg(scb::hfsr);
-  watchdog_enable(200, true);
+  watchdog_enable(200, false);
 
   if (c.line == line_kind::psplim) write_psplim(line_address());
   else guard_below_line_with_mpu();
@@ -281,10 +307,12 @@ void print_case(uint32_t index) {
   }
   printf(" ipsr=%u excret=%08x psp=L%+d psplim=%08x msp=%08x control=%x"
          " cfsr=%08x hfsr=%08x mmfar=%08x bfar=%08x shcsr=%08x icsr=%08x"
-         " fpccr=%08x fpcar=L%+d trap=(ipsr=%u psp=L%+d excret=%08x)",
+         " fpccr=%08x fpcar=L%+d trap=(ipsr=%u psp=L%+d excret=%08x)"
+         " next_reset=%08x scratch=%08x,%08x,%08x,%08x",
          r.ipsr, r.exc_return, from_line(r.psp), r.psplim, r.msp, r.control, r.cfsr, r.hfsr,
          r.mmfar, r.bfar, r.shcsr, r.icsr, r.fpccr, from_line(r.fpcar), r.trap.ipsr,
-         from_line(r.trap.psp), r.trap.exc_return);
+         from_line(r.trap.psp), r.trap.exc_return, r.reset_reason_after, r.scratch_after[0],
+         r.scratch_after[1], r.scratch_after[2], r.scratch_after[3]);
   if (r.result == outcome::faulted) {
     const char *reg_names[] = {"r0", "r1", "r2", "r3", "r12"};
     const uint32_t tags[] = {probe_tag_r0, probe_tag_r1, probe_tag_r2, probe_tag_r3, probe_tag_r12};
@@ -335,10 +363,13 @@ void print_report() {
 
 [[noreturn]] void report_forever() {
   watchdog_disable();
+  reporting = true;
   stdio_init_all();
-  for (;;) {
-    printf("m33-stacking-probe: %u cases done. any key = print, 'r' = rerun\n", case_count);
-    const int ch = getchar_timeout_us(3'000'000);
+  for (bool lit = true;; lit = !lit) {
+    led::set(lit);
+    printf("m33-stacking-probe: %u cases done in %u boots. any key = print, 'r' = rerun\n",
+           case_count, progress::saved.boots);
+    const int ch = getchar_timeout_us(1'000'000);
     if (ch == PICO_ERROR_TIMEOUT) continue;
     if (ch == 'r') {
       progress::restart();
@@ -368,18 +399,35 @@ extern "C" [[noreturn]] void probe_fault_record(const uint32_t *saved_on_msp) {
   reboot_into_next_case();
 }
 
-// configs:pico_extra_config が SDK の panic をここへ向ける。プローブでは止まるだけでよい。
+// configs:pico_extra_config が SDK の panic をここへ向ける。ケース中なら次のケースへ進み、
+// 表を出す段階なら速い点滅で止まる。
 extern "C" [[noreturn]] void shizuku_panic_dump(const char *, ...) {
-  for (;;) __asm volatile("nop");
+  if (!reporting) reboot_into_next_case();
+  for (bool lit = true;; lit = !lit) {
+    led::set(lit);
+    busy_wait_us_32(100'000);
+  }
+}
+
+void note_reset_into(uint32_t finished_index) {
+  case_record &r = records[finished_index];
+  r.reset_reason_after = watchdog_hw->reason;
+  for (int i = 0; i < 4; ++i) r.scratch_after[i] = watchdog_hw->scratch[i];
 }
 
 int main() {
   if (!progress::continuing_previous_run()) progress::restart();
+  led::init();
   install_handlers();
-  const uint32_t next = progress::next_slot();
-  if (next < case_count) {
-    progress::next_slot() = next + 1;
+  const uint32_t next = progress::saved.next;
+  if (next > 0 && next <= case_count) note_reset_into(next - 1);
+  progress::saved.boots += 1;
+  if (next < case_count && progress::saved.boots <= progress::boot_limit) {
+    progress::saved.next = next + 1;
+    progress::seal();
+    led::set((next & 1) != 0);
     run_one(next);
   }
+  progress::seal();
   report_forever();
 }
