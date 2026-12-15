@@ -168,5 +168,10 @@ build:bench_opt_o3 --per_file_copt=^source/(kernel|kernel_object|cpu_manager|sel
 test --platforms=@platforms//host
 
 
+# M33 例外入口プローブ (//firmware:m33_stacking_probe_uf2)。カーネルを持たないので SDK の stdio_usb を使う。
+build:m33_stacking_probe --config=rp2350_pico2
+build:m33_stacking_probe --@pico-sdk//bazel/config:PICO_STDIO_USB=True
+build:m33_stacking_probe --@pico-sdk//bazel/config:PICO_TINYUSB_CONFIG=@pico-sdk//src/rp2_common/pico_stdio_usb:tusb_config
+
 # 試験的な遅延退避 (--config=abi_lazy_save、既定は無効)
 try-import %workspace%/tools/abi_lazy_save.bazelrc

@@ -168,3 +168,35 @@ alias(
     actual = "//modules/esp_idf_support/firmware:esp32c6",
     visibility = ["//visibility:public"],
 )
+
+# M33 の例外入口が PSPLIM / MPU の線をまたいだときに何が残るかを調べる実機プローブ。
+# カーネルは繋がない。stdio は USB CDC を使うので専用の config で作る:
+#   bazelisk build --config=m33_stacking_probe //firmware:m33_stacking_probe_uf2
+cc_binary(
+    name = "m33_stacking_probe",
+    srcs = [
+        "m33_stacking_probe.S",
+        "m33_stacking_probe.cpp",
+    ],
+    deps = [
+        "@pico-sdk//src/rp2_common/hardware_exception",
+        "@pico-sdk//src/rp2_common/hardware_watchdog",
+        "@pico-sdk//src/rp2_common/pico_stdlib",
+    ],
+    target_compatible_with = ["@pico-sdk//bazel/constraint:rp2350"],
+)
+
+genrule(
+    name = "m33_stacking_probe_uf2",
+    srcs = [":m33_stacking_probe"],
+    outs = ["m33_stacking_probe.uf2"],
+    cmd = select({
+        ":host_picotool": "/opt/picotool/bin/picotool uf2 convert -t elf $(location :m33_stacking_probe) $@",
+        "//conditions:default": "$(location @picotool//:picotool) uf2 convert -t elf $(location :m33_stacking_probe) $@",
+    }),
+    tags = ["no-sandbox"],
+    tools = select({
+        ":host_picotool": [],
+        "//conditions:default": ["@picotool//:picotool"],
+    }),
+)
