@@ -25,7 +25,7 @@ CATEGORIES = (DESCRIPTOR, RETURN_REGION, OBJECT_WINDOW, GRANT_STACK, USER_SIDE, 
 
 # First match wins; each set is searched in the whole inline chain.
 RULES = (
-    (DESCRIPTOR, {"snapshot_descriptor"}),
+    (DESCRIPTOR, {"snapshot_descriptor", "resolve_method_descriptor", "copy_descriptor"}),
     (RETURN_REGION, {"return_region", "armv8m_refresh_resume_grant"}),
     (OBJECT_WINDOW, {"ensure_object_window", "switch_caller_protection"}),
     (GRANT_STACK, {"apply_grant_window", "apply_stack_window", "mpu_sync"}),

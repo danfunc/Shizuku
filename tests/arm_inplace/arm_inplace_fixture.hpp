@@ -315,8 +315,8 @@ struct mock_kobj {
     return true;
   }
 
-  // 呼出し経路が使う検査の口。実物 (kernel_object) の判定順と同じものを mock の表に掛ける。
-  // 実物の状態語と取消しは tests/descriptor_revoke_test.cpp が確かめる。
+  // 呼出し経路が使う検査の口。この試験が見るのは「検査が落とした呼出しは何も積まない」ことで、
+  // mock は seq と版で STALE を作る。実物の状態語と取消しは tests/descriptor_revoke_test.cpp が確かめる。
   shizuku::object_error resolve_method_descriptor(uint32_t caller_id, uint32_t index,
                                                   uint32_t caller_generation,
                                                   descriptor_snapshot &out) const {

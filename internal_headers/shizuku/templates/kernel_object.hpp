@@ -305,7 +305,7 @@ public:
   //   呼び先の行から前計算して写す:
   //   入口 pc・親ハンドラの入口・種別・親ハンドラ・特権・窓・instance 世代、そして照合用の持ち主と
   //   呼び先の世代 (version)。trap 内の直接 call は「index → 世代照合 → 写しで入る」だけで、行を引かない
-  //   (照合の version の 1 語だけ呼び先の行を読む)。
+  //   (seqlock の構成だけは照合の version の 1 語を呼び先の行から読む)。
   //   ★写しで入る経路を作らないため、写しの元になる値が変わる操作は必ず呼び先の version (generation) を
   //     上げる。上げるのは 4 か所だけで、どれも項目を STALE にする:
   //     (1) CREATE_OBJECT の生成と差し替え (種別・親ハンドラ・特権の旗・instance 世代を書く)、
@@ -413,7 +413,9 @@ public:
   // 順序: index / 持ち主の範囲 (BAD) → seq 奇数 (STALE) → 無効 (BAD) → 持ち主の世代 (STALE) → 呼び先の version (STALE)。
   // 呼び先の行を読むのは version の 1 語だけ (種別・窓などは項目の写しを使う)。
   //   猶予期間のある構成の順序: index / 持ち主の範囲 (BAD) → 状態 (REVOKED は STALE、他は BAD)
-  //   → 持ち主の世代 (STALE) → 呼び先の version (STALE)。seqlock も再試行も無い。
+  //   → 持ち主の世代 (STALE)。呼び先の行は読まず、seqlock も再試行も無い: 呼び先を変える書き手は
+  //   指している項目を REVOKED にして猶予期間を経てから返る (取り消し漏れは書き手側の
+  //   descriptors_consistent が止める)。callee は作成が範囲を確かめた値なので再検査しない。
   [[gnu::always_inline]] inline object_error resolve_method_descriptor(
       uint32_t caller_id, uint32_t index, uint32_t caller_generation,
       descriptor_snapshot &out) const {
@@ -428,10 +430,6 @@ public:
         return state == DESCRIPTOR_REVOKED ? object_error::STALE_DESCRIPTOR
                                            : object_error::BAD_DESCRIPTOR;
       if (desc.owner_generation != caller_generation)
-        return object_error::STALE_DESCRIPTOR;
-      const uint32_t callee = desc.callee;
-      const uint32_t version = object_version(callee);
-      if (version == 0 || desc.target_generation != version)
         return object_error::STALE_DESCRIPTOR;
       copy_descriptor(desc, out);
       return object_error::OK;

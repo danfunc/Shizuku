@@ -140,6 +140,11 @@ struct dispatcher_test_access {
   static void set_version(uint32_t id, uint32_t generation) {
     kernel_object_instance.m_objects[id].generation = generation;
   }
+  // 版を上げる書き手 (GRANT_REGION 等) と同じこと: 版を書き、指している記述子を取り消す。
+  static void bump_version(uint32_t id, uint32_t generation) {
+    set_version(id, generation);
+    kernel_object_instance.revoke_descriptors_of(id);
+  }
   static void set_instance_generation(uint32_t id, uint32_t generation) {
     kernel_object_instance.m_objects[id].instance_generation = generation;
   }
@@ -1222,6 +1227,11 @@ static void run_dispatcher_tests() {
   access::declare_descriptor(ROOT_APP_ID, 11, B_ID, 0, 0, 7);              // 入口が 0
   access::declare_descriptor(ROOT_APP_ID, 12, B_ID, ENTRY_BD, 0, 7);
   access::invalidate_descriptor(ROOT_APP_ID, 12);                           // 無効化済み
+  // 状態語の構成は呼出しが版を照合しない。版の合わない項目は、書き手が取り消した形で作る。
+  if constexpr (KERNEL_OBJECT::DIRECT_DESCRIPTORS) {
+    access::set_seq(ROOT_APP_ID, 7, KERNEL_OBJECT::DESCRIPTOR_REVOKED);
+    access::set_seq(ROOT_APP_ID, 8, KERNEL_OBJECT::DESCRIPTOR_REVOKED);
+  }
   struct descriptor_case {
     uintptr_t index;
     object_error expect;
@@ -1323,7 +1333,7 @@ static void run_dispatcher_tests() {
     assert(ctx->region_base == 0x1000 && ctx->region_limit == 0x2000);
     desc_return(0x32);
     assert(kernel_instance.current_depth() == 0 && ctx->privileged == true && frame->a1 == 0x32);
-    access::set_version(C_ID, 5); // GRANT_REGION 相当 (版を上げる)
+    access::bump_version(C_ID, 5); // GRANT_REGION 相当 (版を上げて取り消す)
     desc_call(ROOT_APP_ID, 4, 0x38);
     assert(frame->a0 == (uintptr_t)object_error::STALE_DESCRIPTOR && kernel_instance.current_depth() == 0);
     access::declare_descriptor(ROOT_APP_ID, 4, C_ID, ENTRY_CD, 0, 5); // 据え直すと行の新しい窓を写す
@@ -1335,11 +1345,18 @@ static void run_dispatcher_tests() {
     access::set_version(C_ID, 4);
     access::declare_descriptor(ROOT_APP_ID, 4, C_ID, ENTRY_CD, 0, 4);
     // (2) 呼び先の version が上がる (差し替え / EXPORT_METHOD / GRANT_REGION が上げる) と STALE。何も積まない。
-    access::set_version(B_ID, 8);
+    access::bump_version(B_ID, 8);
     desc_call(ROOT_APP_ID, 3, 0x33);
     assert(frame->a0 == (uintptr_t)object_error::STALE_DESCRIPTOR && frame->a1 == 0);
     assert(kernel_instance.current_depth() == 0 && ctx->sp == frame && access::lock_word() == 0);
-    access::set_version(B_ID, 7); // 戻せば同じ項目がまた通る (項目は書き換えていない)
+    access::set_version(B_ID, 7);
+    if constexpr (KERNEL_OBJECT::DIRECT_DESCRIPTORS) {
+      // 取り消した項目は版を戻しても生き返らない。据え直すと通る。
+      desc_call(ROOT_APP_ID, 3, 0x34);
+      assert(frame->a0 == (uintptr_t)object_error::STALE_DESCRIPTOR && kernel_instance.current_depth() == 0);
+      access::declare_descriptor(ROOT_APP_ID, 3, B_ID, ENTRY_BD, 0, 7);
+    }
+    // 版番号の構成では、戻せば同じ項目がまた通る (項目は書き換えていない)。
     desc_call(ROOT_APP_ID, 3, 0x34);
     assert(kernel_instance.current_depth() == 1 && record_of(thread, 0).object == B_ID);
     desc_return(0x35);
@@ -1391,7 +1408,7 @@ static void run_dispatcher_tests() {
 
     // (6) 削除直後・差し替え直後の desc call
     // 呼び先の差し替え直後: 呼び先オブジェクトが再生成 (REPLACE) されると version が上がり STALE
-    access::set_version(B_ID, 9);
+    access::bump_version(B_ID, 9);
     desc_call(ROOT_APP_ID, 5, 0x46);
     assert(frame->a0 == (uintptr_t)object_error::STALE_DESCRIPTOR && kernel_instance.current_depth() == 0);
     access::set_version(B_ID, 7); // 戻す
@@ -1404,7 +1421,7 @@ static void run_dispatcher_tests() {
     desc_call(ROOT_APP_ID, 5, 0x48);
     assert(frame->a0 == (uintptr_t)object_error::BAD_DESCRIPTOR && kernel_instance.current_depth() == 0);
   }
-  printf("  8l. descriptor entry = precomputed window (a row window change without a version bump is not seen), version bump -> STALE and nothing pushed, re-declare picks up the new window, restored version passes again, per-owner tables (owner 7 index 13 != root index 13), uncreatable entries stay invalid, seq odd / REVOKED -> STALE, replace/invalidate -> STALE/BAD: PASS\n");
+  printf("  8l. descriptor entry = precomputed window (a row window change without a version bump is not seen), version bump -> STALE and nothing pushed, re-declare picks up the new window, revoked entry stays STALE until re-declared, per-owner tables (owner 7 index 13 != root index 13), uncreatable entries stay invalid, seq odd / REVOKED -> STALE, replace/invalidate -> STALE/BAD: PASS\n");
 
   // 8k. 深さ上限と BAD_REQUEST が同時に成り立つ CALL_METHOD は、従来どおり NO_STACK を先に返す。
   //     (呼び先が root ハンドラの ID を名乗る場合の BAD_REQUEST → BAD_OBJECT より、深さの検査が先)

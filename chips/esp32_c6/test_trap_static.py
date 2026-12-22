@@ -387,7 +387,7 @@ assert 'defined(__riscv)' in entry and '#  define SHIZUKU_ZERO_USED_REGS\n' in e
 
 # 記述子の呼出し経路は「index → 世代照合 → 前計算の写しで入る」だけ。項目 (36 バイト) は呼び先の入口・親の入口・
 # 種別・親・特権・窓・instance 世代と、照合用の持ち主と呼び先の世代を写しで持つ。表は [持ち主][index] の平坦配列で、
-# 行は 128 バイトに揃えて id からシフトで引く。呼出しが行を引くのは世代照合の version の 1 語だけ。
+# 行は 128 バイトに揃えて id からシフトで引く。状態語の構成の呼出しは呼び先の行を引かない。
 ko = (root / 'internal_headers/shizuku/templates/kernel_object.hpp').read_text()
 assert 'static constexpr uintptr_t OBJECT_ROW_ALIGN = 128;' in ko
 assert 'struct alignas(OBJECT_ROW_ALIGN) object_t' in ko
@@ -424,7 +424,8 @@ resolve = ko.split('inline object_error resolve_method_descriptor(')[1].split('i
 direct = resolve.split('if constexpr (DIRECT_DESCRIPTORS) {')[1].split('if (!snapshot_descriptor')[0]
 assert direct.count('__atomic_load_n(&desc.state, __ATOMIC_ACQUIRE)') == 1
 assert direct.index('__atomic_load_n(&desc.state') < direct.index('desc.owner_generation') < direct.index('copy_descriptor(desc, out)')
-assert direct.count('object_version(callee)') == 1 and 'read_begin' not in direct
+# 呼出し経路は呼び先の行を読まない (版照合も seqlock も無い)。
+assert 'object_version' not in direct and 'm_objects' not in direct and 'read_begin' not in direct
 assert 'while' not in resolve and 'for ' not in resolve and 'table_lock' not in resolve
 # trap 内の desc call 経路に表の錠 (table_lock) や LR/SC (cas32)、後方分岐の再試行ループが無いこと
 assert 'table_lock' not in call_desc and 'table_unlock' not in call_desc
