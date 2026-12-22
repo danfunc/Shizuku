@@ -18,7 +18,8 @@ namespace {
 using ARCH = KERNEL::ARCH;
 using BOARD = KERNEL::BOARD;
 
-constexpr uintptr_t OBJECT_PEER = object_id::quiesce_peer;
+// 番号は増やさない: call_cost が riscv でだけ使うもので、この検査を動かす RP2350 では空いている。
+constexpr uintptr_t OBJECT_PEER = object_id::cost_dleaf;
 constexpr uintptr_t METHOD_MAIN = 0;
 constexpr uint32_t ROUNDS = 1000;
 constexpr uint32_t WFI_LIMIT_US = 1000;
@@ -31,7 +32,7 @@ volatile uint32_t g_wfi_stop;
 volatile uint32_t g_wfi_entered;
 
 // ---- 取消しと並走する呼出し ------------------------------------------------
-constexpr uintptr_t OBJECT_TARGET = object_id::quiesce_target;
+constexpr uintptr_t OBJECT_TARGET = object_id::cost_dnest;
 // 1 回ごとに持ち主の項目を 1 つ使い切る (REVOKED は再利用しない) ので、容量 16 より小さく。
 constexpr uint32_t REVOKE_ROUNDS = 12;
 constexpr uint32_t CALLS_BEFORE_REVOKE = 100;
@@ -209,7 +210,7 @@ void quiescence_probe() {
   if (joined != 0b11)
     return;
 
-  // kernel 役は、兄弟の quiesce_target への記述子を作るため。
+  // kernel 役は、兄弟の OBJECT_TARGET への記述子を作るため。
   api(object_api::CREATE_OBJECT, OBJECT_PEER, method_entry<ARCH, &peer>(),
       OBJECT_PRIVILEGED | KERNEL_OBJECT::INTERNAL_FLAG_KERNEL_ROLE);
 

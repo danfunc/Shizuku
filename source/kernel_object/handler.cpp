@@ -182,11 +182,13 @@ static_assert(KERNEL::thread_record_bytes() * KERNEL_OBJECT::THREAD_COUNT +
 template <> void KERNEL_OBJECT::audit_descriptors() const {
   if constexpr (DIRECT_DESCRIPTORS) {
 #if SHIZUKU_DESCRIPTOR_AUDIT
-    const uint32_t start = audit_clock<KERNEL::ARCH>();
-    if (!descriptors_consistent())
-      KERNEL::BOARD::panic("descriptor table: stale VALID entry or broken reverse link");
-    // 取消しの所要を測る側が監査の分を引けるように積む。
-    g_descriptor_audit_cycles = g_descriptor_audit_cycles + (audit_clock<KERNEL::ARCH>() - start);
+    if constexpr (DIRECT_DESCRIPTORS) {
+      const uint32_t start = audit_clock<KERNEL::ARCH>();
+      if (!descriptors_consistent())
+        KERNEL::BOARD::panic("descriptor table: stale VALID entry or broken reverse link");
+      // 取消しの所要を測る側が監査の分を引けるように積む。
+      g_descriptor_audit_cycles = g_descriptor_audit_cycles + (audit_clock<KERNEL::ARCH>() - start);
+    }
 #endif
   }
 }
