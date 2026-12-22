@@ -176,13 +176,14 @@ template <class Window, unsigned Count, class Acquire, class Load, class Apply>
     uint32_t id, uint32_t &programmed, uint32_t &programmed_seq,
     const Window (&windows)[Count], const uint32_t (&seq)[Count],
     Acquire acquire, Load load, Apply apply) {
-  Window copy{};
   uint32_t version;
   if (id < Count) {
     if (programmed == id) {
       version = acquire(seq[id]);
       if (!(version & 1u) && programmed_seq == version) return;
     }
+    // 作業用の image は張り直すときだけ初期化する (何も書かない通り道に memset を置かない)。
+    Window copy{};
     if (snapshot_window<false>(windows[id], seq[id], copy, version, load)) {
       apply(copy);
       programmed = id;

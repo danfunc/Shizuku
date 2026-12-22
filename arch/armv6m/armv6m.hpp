@@ -335,14 +335,16 @@ public:
     bool ok=*p==expected;if(ok)*p=desired;
     Port::atomic_unlock(irq,(uintptr_t)p,caller_pc);atomic_profile_end(start);return ok;
   }
-  static void store_release32(volatile uint32_t *p,uint32_t v){
+  // always_inline (下の load も): 弱い最適化でも切替えの通り道に呼出しを作らない。
+  // 診断用の caller_pc は呼び手の戻り先になる。
+  [[gnu::always_inline]] static inline void store_release32(volatile uint32_t *p,uint32_t v){
     uint32_t start=atomic_profile_begin();
     const uintptr_t caller_pc=(uintptr_t)__builtin_return_address(0);
     uint32_t irq=Port::atomic_lock((uintptr_t)p,caller_pc);
     Port::dmb();*p=v;Port::dmb();
     Port::atomic_unlock(irq,(uintptr_t)p,caller_pc);atomic_profile_end(start);
   }
-  static uint32_t load_acquire32(volatile uint32_t *p){
+  [[gnu::always_inline]] static inline uint32_t load_acquire32(volatile uint32_t *p){
     // All callers pass naturally aligned uint32_t words. RP2040's Cortex-M0+
     // performs an aligned word load as one indivisible bus access; acquire
     // ordering only needs the barrier after the load. Do not take the shared
