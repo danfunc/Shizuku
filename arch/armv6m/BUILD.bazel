@@ -16,6 +16,13 @@ cc_test(
     deps = [":headers"],
 )
 
+# 偽の Port で apply_stack_window の重複書込み抑止とコア間独立性を検証する。
+cc_test(
+    name = "stack_window_port_test",
+    srcs = ["stack_window_port_test.cpp"],
+    deps = [":headers"],
+)
+
 cc_library(
     name = "headers",
     hdrs = ["armv6m.hpp"],

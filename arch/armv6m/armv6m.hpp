@@ -34,9 +34,48 @@ shizuku_armv6m_context *shizuku_current_context();
 }
 
 namespace shizuku::archs {
+// RP2040 / ARMv6-M の既定ハードウェア操作。host 試験が偽の Port を差し込めるよう
+// template 引数に括り出す (全メソッドを always_inline にして生成物を変えない)。
+struct armv6m_hw_port {
+  [[gnu::always_inline]] static inline void mpu_write(uint32_t index, const uint32_t &rbar,
+                                                      const uint32_t &rasr) {
+    volatile uint32_t *m = (volatile uint32_t *)0xE000ED90u;
+    m[2] = index;
+    m[3] = rbar;
+    m[4] = rasr;
+  }
+  [[gnu::always_inline]] static inline void mpu_disable(uint32_t index) {
+    volatile uint32_t *m = (volatile uint32_t *)0xE000ED90u;
+    m[2] = index;
+    m[4] = 0;
+  }
+  [[gnu::always_inline]] static inline void mpu_ctrl_write(uint32_t value) {
+    volatile uint32_t *m = (volatile uint32_t *)0xE000ED90u;
+    m[1] = value;
+  }
+  [[gnu::always_inline]] static inline uint32_t core_slot() {
+    return *(volatile const uint32_t *)0xD0000000u & 1u;
+  }
+  [[gnu::always_inline]] static inline void dsb() {
+    __asm volatile("dsb" ::: "memory");
+  }
+  [[gnu::always_inline]] static inline void dmb() {
+    __asm volatile("dmb" ::: "memory");
+  }
+  [[gnu::always_inline]] static inline void isb() {
+    __asm volatile("isb" ::: "memory");
+  }
+  [[gnu::always_inline]] static inline uint32_t atomic_lock(uintptr_t address, uintptr_t caller_pc) {
+    return shizuku_armv6m_atomic_lock(address, caller_pc);
+  }
+  [[gnu::always_inline]] static inline void atomic_unlock(uint32_t saved_irq, uintptr_t address,
+                                                          uintptr_t caller_pc) {
+    shizuku_armv6m_atomic_unlock(saved_irq, address, caller_pc);
+  }
+};
 // MpuRegionCount: PMSAv6 の region 数 (RP2040 は 8)。
 // PrioBits: NVIC に実装された優先度 bit 数 (RP2040 は 2)。値は chips/ 側が渡す。
-template <unsigned MpuRegionCount, unsigned PrioBits> class armv6m {
+template <unsigned MpuRegionCount, unsigned PrioBits, class Port = armv6m_hw_port> class armv6m {
 public:
   static constexpr unsigned MPU_REGION_COUNT = MpuRegionCount;
   static constexpr unsigned NVIC_PRIORITY_BITS = PrioBits;
@@ -131,15 +170,14 @@ public:
   }
   static bool region_try_set(uint32_t index,uintptr_t base,uintptr_t limit,uint32_t access,bool xn){
     uint32_t rb,ra;if(index>=MPU_REGION_COUNT||!region_encode(base,limit,rb,ra,access,xn))return false;
-    volatile uint32_t *mpu=(volatile uint32_t *)0xE000ED90u;
-    mpu[2]=index;mpu[3]=rb;mpu[4]=ra;__asm volatile("dsb\n\tisb":::"memory");return true;
+    Port::mpu_write(index,rb,ra);Port::dsb();Port::isb();return true;
   }
   static void region_set(uint32_t i,uintptr_t b,uintptr_t e,uint32_t a,bool xn,uint32_t){
     if(!region_try_set(i,b,e,a,xn)) { region_disable(i); }
   }
-  static void region_disable(uint32_t i){volatile uint32_t *m=(volatile uint32_t *)0xE000ED90u;m[2]=i;m[4]=0;}
-  static void protection_enable(){volatile uint32_t *m=(volatile uint32_t *)0xE000ED90u;m[1]=5;__asm volatile("dsb\n\tisb":::"memory");}
-  static void protection_disable(){((volatile uint32_t *)0xE000ED90u)[1]=0;}
+  static void region_disable(uint32_t i){Port::mpu_disable(i);}
+  static void protection_enable(){Port::mpu_ctrl_write(5);Port::dsb();Port::isb();}
+  static void protection_disable(){Port::mpu_ctrl_write(0);}
   static constexpr uint32_t GRANT_REGION_INDEX=5;
   static bool grant_set(context_t &c,uintptr_t b,uintptr_t e){
     uint32_t rb,ra;if(!region_encode(b,e,rb,ra,ACCESS_RO_ALL,true))return false;
@@ -220,7 +258,7 @@ public:
   static constexpr uint32_t kMaxObjectWindows=72;  // OBJECT_COUNT (configs/kit.bzl) 以上にする
   static inline object_protection_window s_object_windows[kMaxObjectWindows]={};
   // MPU は core ごとに持つので、region 3/4 に張ってある窓の持ち主も core ごとに覚える。
-  static uint32_t core_slot(){return *(volatile const uint32_t *)0xD0000000u&1u;}
+  static uint32_t core_slot(){return Port::core_slot();}
   static inline uint32_t s_programmed_object[2]={0xFFFFFFFFu,0xFFFFFFFFu};
   static inline uint32_t s_programmed_stack[2][2]={};
   static void invalidate_active_object(){s_programmed_object[core_slot()]=0xFFFFFFFFu;}
@@ -236,7 +274,7 @@ public:
     return true;
   }
   static void region_write(uint32_t index,uint32_t rbar,uint32_t rasr){
-    volatile uint32_t *m=(volatile uint32_t *)0xE000ED90u;m[2]=index;m[3]=rbar;m[4]=rasr;
+    Port::mpu_write(index,rbar,rasr);
   }
   static void apply_window_region(uint32_t index,const mpu_window_entry &w){
     if(w.rlar!=0)region_write(index,w.rbar,w.rlar);else region_disable(index);
@@ -244,14 +282,14 @@ public:
   // 窓の書込みは例外復帰の前にしか呼ばれない (復帰が文脈同期なので ISB は不要、DSB だけ置く)。
   static void apply_object_window(const object_protection_window &w){
     apply_window_region(REGION_DATA,w.data);apply_window_region(REGION_MMIO,w.mmio);
-    __asm volatile("dsb":::"memory");
+    Port::dsb();
   }
   // 前回張った値と同じなら書かない (同じ thread へ戻る例外復帰は毎回ここを通る)。
   static void apply_stack_window(uint32_t rbar,uint32_t rasr){
     auto &cache=s_programmed_stack[core_slot()];
     if(cache[0]==rbar&&cache[1]==rasr)return;
     apply_window_region(REGION_STACK,mpu_window_entry{rbar,rasr});
-    __asm volatile("dsb":::"memory");
+    Port::dsb();
     cache[0]=rbar;cache[1]=rasr;
   }
   // 非特権の窓 (region 3/4) を id のものにする。すでにそうなら何も書かない。特権は PRIVDEFENA で
@@ -291,16 +329,16 @@ public:
   static bool cas32(volatile uint32_t *p,uint32_t expected,uint32_t desired){
     uint32_t start=atomic_profile_begin();
     const uintptr_t caller_pc=(uintptr_t)__builtin_return_address(0);
-    uint32_t irq=shizuku_armv6m_atomic_lock((uintptr_t)p,caller_pc);
+    uint32_t irq=Port::atomic_lock((uintptr_t)p,caller_pc);
     bool ok=*p==expected;if(ok)*p=desired;
-    shizuku_armv6m_atomic_unlock(irq,(uintptr_t)p,caller_pc);atomic_profile_end(start);return ok;
+    Port::atomic_unlock(irq,(uintptr_t)p,caller_pc);atomic_profile_end(start);return ok;
   }
   static void store_release32(volatile uint32_t *p,uint32_t v){
     uint32_t start=atomic_profile_begin();
     const uintptr_t caller_pc=(uintptr_t)__builtin_return_address(0);
-    uint32_t irq=shizuku_armv6m_atomic_lock((uintptr_t)p,caller_pc);
-    asm volatile("dmb":::"memory");*p=v;asm volatile("dmb":::"memory");
-    shizuku_armv6m_atomic_unlock(irq,(uintptr_t)p,caller_pc);atomic_profile_end(start);
+    uint32_t irq=Port::atomic_lock((uintptr_t)p,caller_pc);
+    Port::dmb();*p=v;Port::dmb();
+    Port::atomic_unlock(irq,(uintptr_t)p,caller_pc);atomic_profile_end(start);
   }
   static uint32_t load_acquire32(volatile uint32_t *p){
     // All callers pass naturally aligned uint32_t words. RP2040's Cortex-M0+
@@ -309,7 +347,7 @@ public:
     // Pico atomic spinlock here: loads are frequent in SVC/IRQ handlers, and a
     // blocked handler with PRIMASK set can starve watchdog and lockout IRQs.
     const uint32_t v=*p;
-    asm volatile("dmb":::"memory");
+    Port::dmb();
     return v;
   }
   static constexpr uint32_t DFSR_HALTED=1,DFSR_BKPT=2;
