@@ -1134,6 +1134,70 @@ void test_unprivileged_resume_metadata_preserved() {
 
 } // namespace
 
+// ---------------------------------------------------------------------------
+// 閉じた窓の特権復帰の素通し: stack 窓 (region 2) と貸与窓 (region 5) がどちらも無効で、
+// 戻り先にも貸与が無いときだけ何もしない。
+// ---------------------------------------------------------------------------
+void test_closed_privileged_resume() {
+  window_test_kobj kobj;
+  configure_objects(kobj);
+  stack_arena arena;
+  const auto core = make_test_core<NewArch>(0);
+  const uint32_t c = core.index();
+  const auto region = [&](uint32_t index) { return BaseArch::s_fake_mpu_hw[c][index]; };
+  const auto closed = [&](uint32_t index) {
+    return region(index).rlar == 0 && BaseArch::s_programmed_region[c][index].rlar == 0;
+  };
+  const auto same = [](BaseArch::region_shadow a, uintptr_t base, uintptr_t limit) {
+    const auto want = BaseArch::grant_window_entry(base, limit);
+    return a.rbar == want.rbar && a.rlar == want.rlar;
+  };
+
+  mock_kernel<NewArch>::THREAD u, u_nogrant, p_plain, p_grant;
+  BaseArch::context_t u_ctx{}, u3_ctx{}, p1_ctx{}, p2_ctx{};
+  stack_arena a2, a3, a4;
+  init_thread_at(u, u_ctx, arena, kObjU1, false, kobj, core);
+  init_thread_at(u_nogrant, u3_ctx, a2, kObjU3, false, kobj, core);
+  init_thread_at(p_plain, p1_ctx, a3, kObjP1, true, kobj, core);
+  init_thread_at(p_grant, p2_ctx, a4, kObjP2, true, kobj, core);
+
+  // U (貸与あり) → 特権: region 2 と 5 が無効になる。
+  drive_prepare_resume(u, core, kobj, arena);
+  assert(!closed(BaseArch::REGION_STACK) && !closed(BaseArch::GRANT_REGION_INDEX));
+  drive_prepare_resume(p_plain, core, kobj, a3);
+  assert(closed(BaseArch::REGION_STACK) && closed(BaseArch::GRANT_REGION_INDEX));
+  assert(!BaseArch::s_mpu_dirty[c]);
+
+  // U (貸与なし) → 特権: 開いているのは stack 窓だけでも必ず閉じる。
+  drive_prepare_resume(u_nogrant, core, kobj, a2);
+  assert(!closed(BaseArch::REGION_STACK) && closed(BaseArch::GRANT_REGION_INDEX));
+  drive_prepare_resume(p_plain, core, kobj, a3);
+  assert(closed(BaseArch::REGION_STACK));
+
+  // 貸与を持つ特権 object: region 5 は今までと同じ値。
+  drive_prepare_resume(p_grant, core, kobj, a4);
+  assert(same(region(BaseArch::GRANT_REGION_INDEX), kobj.m_region_base[kObjP2],
+              kobj.m_region_limit[kObjP2]));
+  assert(closed(BaseArch::REGION_STACK));
+
+  // 特権 (貸与あり) → 特権 (貸与なし): stack 窓が閉じていても region 5 は閉じる。
+  drive_prepare_resume(p_plain, core, kobj, a3);
+  assert(closed(BaseArch::GRANT_REGION_INDEX));
+
+  // 特権 → 特権で全部閉じている: MPU 書込みも DSB も無く、窓の経路に入らない。
+  const unsigned dsb = BaseArch::s_dsb_calls[c];
+  const unsigned sync = BaseArch::s_mpu_sync_calls[c];
+  drive_prepare_resume(p_plain, core, kobj, a3);
+  assert(closed(BaseArch::REGION_STACK) && closed(BaseArch::GRANT_REGION_INDEX));
+  assert(BaseArch::s_dsb_calls[c] == dsb && BaseArch::s_mpu_sync_calls[c] == sync);
+
+  // 素通しの後でも、U の復帰は窓を張り直す。
+  drive_prepare_resume(u, core, kobj, arena);
+  assert(!closed(BaseArch::REGION_STACK) && !closed(BaseArch::GRANT_REGION_INDEX));
+  assert(BaseArch::s_mpu_sync_calls[c] == sync + 1);
+  printf("  closed privileged resume: PASS\n");
+}
+
 int main() {
   printf("Starting armv8m_object_window_resume_test...\n");
   test_four_privilege_transitions();
@@ -1146,6 +1210,7 @@ int main() {
   test_error_paths();
   test_multicore_isolation();
   test_unprivileged_resume_metadata_preserved();
+  test_closed_privileged_resume();
   printf("All armv8m_object_window_resume_test checks PASSED!\n");
   return 0;
 }

@@ -37,6 +37,11 @@ template <class Objects>
   // 従来どおり thread の窓 (呼び先なら shrink 済み) を張る — 非特権が絡む遷移は必ず影と比べて張り直す。
   // ★判定は context の特権だけで、前回の再開を覚える状態は持たない (非特権の経路に費用を足さない)。
   //   遷移ごとの Region 2 の扱いは m2m-switch-20261117/report1.md の「4 回目 (W1 の採用)」の表。
+  // 閉じた窓の特権復帰は素通しする: stack 窓 (Region 2) と貸与窓 (Region 5) がどちらも無効で、
+  // 戻り先にも貸与が無ければ、書く値は影と同じで、待つ書込みも無い (直前の復帰が dsb を済ませて
+  // いる)。直前が U だった復帰は Region 2 が有効なので、必ず下の経路を通る。
+  // Region 2 を先に見る (U → 特権で増えるのはこの 1 語の判定だけになる)。
+  bool sync = true;
   if (ARCH::context_unprivileged(*context)) {
     // Dispatch activations always resume privileged.
     const uint32_t object = thread.identity_object();
@@ -53,12 +58,17 @@ template <class Objects>
     }
     ARCH::apply_stack_window(thread.stack_rbar, stack_limit, core);
     ARCH::switch_caller_protection(object, core);
+  } else if (ARCH::s_programmed_region[core.index()][ARCH::REGION_STACK].rlar == 0 &&
+             ARCH::s_programmed_region[core.index()][ARCH::GRANT_REGION_INDEX].rlar == 0 &&
+             context->region_limit == 0) {
+    sync = false;
   } else {
     ARCH::apply_grant_window(context->region_base, context->region_limit, core);
     ARCH::apply_stack_window(ARCH::PRIVILEGED_STACK_RBAR, ARCH::PRIVILEGED_STACK_RLAR, core);
   }
   // 入場・復帰で張った窓と、ここまでの貸与窓・stack 窓の書込みを、例外復帰の前に 1 度で待つ。
-  ARCH::mpu_sync(core);
+  if (sync)
+    ARCH::mpu_sync(core);
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
   if constexpr (Measure) svc_inline_cnt::end_mpu(core.index());
 #endif
