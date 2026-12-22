@@ -60,7 +60,8 @@ policy::Window window_of(uint64_t base, uint64_t limit) {
 
 policy::Window stack_window_of_running_thread() {
   const auto& thread = shizuku::kernel_instance.current_thread();
-  return window_of(thread.stack_rbar, thread.stack_rlar);
+  /* [stack_lo, top of the running activation): callers' records stay closed. */
+  return window_of(thread.stk.cur_win_lo, thread.stk.cur_win_hi);
 }
 
 /* The thread's own stack and the running object's registered windows. Only for

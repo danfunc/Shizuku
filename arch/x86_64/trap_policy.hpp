@@ -161,6 +161,12 @@ constexpr void scrub_user_entry(TrapFrame& f) {
     if ((keep & kKeepR9) == 0) f.r9 = 0;
 }
 
+/* Top of an unprivileged callee's stack: the caller's records and frames start
+ * at `return_sp`, so only pages wholly below it may be opened. */
+constexpr uint64_t stack_window_top(uint64_t return_sp) {
+    return return_sp & ~(kUserPageBytes - 1);
+}
+
 /* [base, limit) in whole pages. An empty window has limit == 0. */
 struct Window {
     uint64_t base = 0;

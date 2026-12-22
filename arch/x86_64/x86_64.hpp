@@ -55,7 +55,7 @@ public:
   struct context_t {
     static constexpr bool CALL_HEADER_ON_STACK = true;
     static constexpr bool CALL_IN_PLACE = true;
-    static constexpr bool HAS_STACK_WINDOW = false;
+    static constexpr bool HAS_STACK_WINDOW = true;
 
     exception_frame_t frame{};
     exception_frame_t* sp = nullptr;
@@ -63,6 +63,8 @@ public:
     /* Top of the thread's stack (exclusive). Set by prepare_thread_entry from
      * kernel data only; never derived from a user rsp. 0 refuses every CALL. */
     uintptr_t stack_ceiling = 0;
+    /* End of the stack the running unprivileged activation may use. */
+    uintptr_t window_top = 0;
     bool privileged = true;
     uintptr_t region_base = 0;
     uintptr_t region_limit = 0;
@@ -85,7 +87,7 @@ public:
   static constexpr shizuku::grant_access GRANT_ACCESS = shizuku::grant_access::READ_ONLY;
   static constexpr bool GRANT_ROUNDS_OUTWARD = false;
   static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
-  static constexpr bool HAS_STACK_WINDOW = false;
+  static constexpr bool HAS_STACK_WINDOW = true;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = true;
   static constexpr bool CHECKS_USER_POINTERS = true;
   static constexpr bool HAS_KERNEL_SERVICE_PORT = false;
@@ -105,6 +107,16 @@ public:
   static constexpr uint32_t TIMER_MAX_CYCLES = 0xFFFFFFFFu;
   static constexpr uint32_t TIMER_MIN_CYCLES = 100u;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 4096;
+  static constexpr bool STACK_WINDOW_FIXED_BOTTOM = true;
+  static constexpr uintptr_t stack_window_top(uintptr_t return_sp) {
+    return shizuku::arch::x86_64::policy::stack_window_top(return_sp);
+  }
+  static void set_window_top(context_t& context, uintptr_t top) {
+    context.window_top = top;
+  }
+  static void lower_callee_stack(exception_frame_t& frame, uintptr_t top) {
+    frame.rsp = top;
+  }
   static constexpr uintptr_t kMaxObjectWindows = 72;
 
   struct stack_window {
@@ -273,14 +285,30 @@ public:
     return record - CALL_RECORD_OFFSET;
   }
 
+  /* What a callee needs under its entry sp. */
+  static constexpr uintptr_t callee_reserve_bytes() {
+    return 2u * sizeof(exception_frame_t) + EXC_FRAME_MAX_BYTES +
+           FAULT_CONTEXT_BYTES + CALL_HEADROOM;
+  }
+
+  /* An unprivileged activation must not make the kernel write above its window:
+   * the records of its callers are there. */
+  static uintptr_t record_ceiling(const context_t& context) {
+    return context.privileged ? context.stack_ceiling : context.window_top;
+  }
+
   static bool call_record_room_at(const context_t& context,
                                   uintptr_t return_sp) {
-    constexpr uintptr_t kRequired = 2u * sizeof(exception_frame_t) +
-                                    EXC_FRAME_MAX_BYTES + FAULT_CONTEXT_BYTES +
-                                    CALL_HEADROOM;
     return shizuku::arch::x86_64::policy::call_record_fits(
-        return_sp, stack_limit(context), context.stack_ceiling,
-        CALL_RECORD_BYTES, kRequired);
+        return_sp, stack_limit(context), record_ceiling(context),
+        CALL_RECORD_BYTES, callee_reserve_bytes());
+  }
+
+  static bool user_callee_room_at(const context_t& context,
+                                  uintptr_t return_sp) {
+    return shizuku::arch::x86_64::policy::call_record_fits(
+        stack_window_top(return_sp), stack_limit(context), context.stack_ceiling,
+        0, callee_reserve_bytes());
   }
 
   static bool call_entry_has_return_room(const context_t& context,
@@ -297,7 +325,7 @@ public:
                                        FAULT_CONTEXT_BYTES + CALL_HEADROOM;
     const uintptr_t sp = context.sp->rsp;
     return shizuku::arch::x86_64::policy::call_record_fits(
-        sp, limit, context.stack_ceiling, 0, 2u * total + dispatch_reserve);
+        sp, limit, record_ceiling(context), 0, 2u * total + dispatch_reserve);
   }
 
   [[gnu::always_inline]] static exception_frame_t* call_resume_at(
@@ -430,6 +458,7 @@ public:
     context.frame = {};
     context.sp = &context.frame;
     context.stack_ceiling = stack_top;
+    context.window_top = stack_top;
     const uintptr_t rsp = (stack_top & ~static_cast<uintptr_t>(15)) - 8u;
     *reinterpret_cast<uintptr_t*>(rsp) = return_pc;
     context.frame.rsp = rsp;

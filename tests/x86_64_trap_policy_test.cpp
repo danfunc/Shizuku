@@ -185,6 +185,12 @@ int main() {
     CHECK(policy::grant_window(0x40F000, 0x40FFFF, stack) == policy::Window{});
     CHECK(policy::grant_window(0x1000, 0, stack) == policy::Window{});
   }
+  {  // an unprivileged callee stack ends on the page below the caller's sp
+    CHECK(policy::stack_window_top(0x405000) == 0x405000);
+    CHECK(policy::stack_window_top(0x405001) == 0x405000);
+    CHECK(policy::stack_window_top(0x405FF8) == 0x405000);
+    CHECK(policy::stack_window_top(0x404FFF) == 0x404000);
+  }
   {  // what the kernel may touch for CPL3
     constexpr policy::Window shared{0x200000, 0x220000, false};
     policy::WindowSet set;

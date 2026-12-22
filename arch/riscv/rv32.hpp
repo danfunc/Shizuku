@@ -404,6 +404,7 @@ public:
   static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
   static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
   static constexpr bool HAS_STACK_WINDOW = context_t::HAS_STACK_WINDOW;
+  static constexpr bool STACK_WINDOW_FIXED_BOTTOM = false;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = IntMode::RESTRICT_UNPRIVILEGED_CREATE;
   static constexpr bool CHECKS_USER_POINTERS = false;
   static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;

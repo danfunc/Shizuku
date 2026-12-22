@@ -132,6 +132,59 @@ template <class Thread, class Entry, class Request>
   thread.call_stack.call_top_rec = thread.call_stack.top;
 }
 
+// ---- 下端固定の stack 窓 (ARCH::STACK_WINDOW_FIXED_BOTTOM) ----
+// 窓は [stack_lo, 上端)。非特権の活動の上端は、入場の記録の戻り SP を粒度へ切り下げた番地なので、caller の
+// 記録と frame は窓の外になる。特権の活動は窓に制限されない (上端は stack の天井)。
+template <class A, class Thread, class Context>
+[[gnu::always_inline]] inline void set_fixed_window(Thread &thread, Context &context, bool privileged,
+                                                     uintptr_t entry_record) {
+  uintptr_t top = thread.stk.stack_hi;
+  if (!privileged && entry_record != 0)
+    top = A::stack_window_top(A::record_return_sp(entry_record));
+  thread.stk.cur_win_lo = thread.stk.stack_lo;
+  thread.stk.cur_win_hi = top;
+  A::set_window_top(context, top);
+}
+
+// 非特権の呼び先を入れられるか (状態を変える前に呼ぶ)。上端への切下げで失う分も余白に数える。
+template <class A, class Thread, class Context>
+[[gnu::always_inline]] inline bool fixed_window_callee_fits(Thread &thread, Context &context,
+                                                             bool privileged) {
+  if constexpr (Thread::HAS_STACK_WINDOW) {
+    if constexpr (A::STACK_WINDOW_FIXED_BOTTOM) {
+      if (privileged)
+        return true;
+      const uintptr_t return_sp = A::call_return_sp(context);
+      return thread.stk.stack_lo != 0 && return_sp <= thread.stk.stack_hi &&
+             A::stack_window_top(return_sp) > thread.stk.stack_lo &&
+             A::user_callee_room_at(context, return_sp);
+    }
+  }
+  (void)thread;
+  (void)context;
+  (void)privileged;
+  return true;
+}
+
+// call 段を積んだ後、入口の frame を作る前に呼ぶ。非特権の呼び先は上端から下で走り出す。
+template <class A, class Thread, class Context, class Frame>
+[[gnu::always_inline]] inline void enter_fixed_window(Thread &thread, Context &context, Frame &frame,
+                                                       bool privileged) {
+  if constexpr (Thread::HAS_STACK_WINDOW) {
+    if constexpr (A::STACK_WINDOW_FIXED_BOTTOM) {
+      if (!privileged) {
+        set_fixed_window<A>(thread, context, false, thread.call_stack.call_top_rec);
+        A::lower_callee_stack(frame, thread.stk.cur_win_hi);
+      }
+      return;
+    }
+  }
+  (void)thread;
+  (void)context;
+  (void)frame;
+  (void)privileged;
+}
+
 template <class A>
 [[gnu::always_inline]] inline bool defer_thread_switch(core_arg_t<A> core) {
   if constexpr (arch_has_core_num<A>) {
@@ -283,23 +336,28 @@ template <class K, class KObj, bool CheckCallCount = true, bool WithResult = fal
     // ゼロ化は [cur_win_lo, cur_win_hi) だけ。記録 (ret_sp の上 32B) は窓の上端 (ret_sp & ~15) より上なので壊れない。
     // 外側に U の窓が無ければ全域、あれば外側の U callee の窓 = [戻り先 SP - K, その callee の入場の ret_sp)。
     if constexpr (K::THREAD::HAS_STACK_WINDOW) {
-      if (is_call && !kobj.privileged_of(record->object)) {
-        if (!caller_privileged)
-          zero_window_of<A>(shizuku::stack_window{thread.stk.cur_win_lo, thread.stk.cur_win_hi});
-        const uint32_t remaining = thread.stk.u_depth - 1u;
-        thread.stk.u_depth = remaining;
-        if (remaining == 0 || prev_address == 0) {
-          thread.stk.u_depth = 0;
-          thread.stk.cur_win_lo = thread.stk.stack_lo;
-          thread.stk.cur_win_hi = thread.stk.stack_hi;
-        } else {
-          const uintptr_t hi = A::record_return_sp(prev_address) & ~uintptr_t(15);
-          const uintptr_t sp = ret_sp & ~uintptr_t(15);
-          const uintptr_t lo = sp > thread.stk.stack_lo + kStackWindowStep
-                                   ? sp - kStackWindowStep
-                                   : thread.stk.stack_lo;
-          thread.stk.cur_win_lo = lo;
-          thread.stk.cur_win_hi = hi;
+      if constexpr (A::STACK_WINDOW_FIXED_BOTTOM) {
+        // dispatch 段の戻りでも引き直す (handler が挟んだ呼出しの戻りは上端を天井にしている)。
+        set_fixed_window<A>(thread, context, caller_privileged, prev_call_address);
+      } else {
+        if (is_call && !kobj.privileged_of(record->object)) {
+          if (!caller_privileged)
+            zero_window_of<A>(shizuku::stack_window{thread.stk.cur_win_lo, thread.stk.cur_win_hi});
+          const uint32_t remaining = thread.stk.u_depth - 1u;
+          thread.stk.u_depth = remaining;
+          if (remaining == 0 || prev_address == 0) {
+            thread.stk.u_depth = 0;
+            thread.stk.cur_win_lo = thread.stk.stack_lo;
+            thread.stk.cur_win_hi = thread.stk.stack_hi;
+          } else {
+            const uintptr_t hi = A::record_return_sp(prev_address) & ~uintptr_t(15);
+            const uintptr_t sp = ret_sp & ~uintptr_t(15);
+            const uintptr_t lo = sp > thread.stk.stack_lo + kStackWindowStep
+                                     ? sp - kStackWindowStep
+                                     : thread.stk.stack_lo;
+            thread.stk.cur_win_lo = lo;
+            thread.stk.cur_win_hi = hi;
+          }
         }
       }
     }
@@ -478,18 +536,23 @@ template <class K, class KObj>
     // U callee の窓を開く (窓を持つのは U callee の段だけ)。全検査の後で状態を変える。
     // 特権 caller が外側の U 窓の中にいる (depth != 0 かつ u_depth != 0) なら、戻りで外側の窓を復元できないので断る。
     if constexpr (K::THREAD::HAS_STACK_WINDOW) {
-      if (!view.privileged) {
-        if (A::context_privileged(context) && stack.depth != 0 && thread.stk.u_depth != 0)
+      if constexpr (A::STACK_WINDOW_FIXED_BOTTOM) {
+        if (!fixed_window_callee_fits<A>(thread, context, view.privileged))
           return kernel_error::NO_STACK;
-        if ((thread.stk.stack_lo != 0 || thread.stk.stack_hi != 0) &&
-            (return_sp < thread.stk.stack_lo || return_sp > thread.stk.stack_hi))
-          return kernel_error::NO_STACK;
-        const auto win = open_window(return_sp, thread.stk.stack_lo);
-        if (!win.is_valid())
-          return kernel_error::NO_STACK;
-        thread.stk.cur_win_lo = win.lo;
-        thread.stk.cur_win_hi = win.hi;
-        thread.stk.u_depth = thread.stk.u_depth + 1;
+      } else {
+        if (!view.privileged) {
+          if (A::context_privileged(context) && stack.depth != 0 && thread.stk.u_depth != 0)
+            return kernel_error::NO_STACK;
+          if ((thread.stk.stack_lo != 0 || thread.stk.stack_hi != 0) &&
+              (return_sp < thread.stk.stack_lo || return_sp > thread.stk.stack_hi))
+            return kernel_error::NO_STACK;
+          const auto win = open_window(return_sp, thread.stk.stack_lo);
+          if (!win.is_valid())
+            return kernel_error::NO_STACK;
+          thread.stk.cur_win_lo = win.lo;
+          thread.stk.cur_win_hi = win.hi;
+          thread.stk.u_depth = thread.stk.u_depth + 1;
+        }
       }
     }
     typename K::FRAME &frame = *context.sp;
@@ -503,6 +566,7 @@ template <class K, class KObj>
       stack.call_count = stack.call_count + 1;
       stack.call_top_rec = reinterpret_cast<uintptr_t>(record);
       thread.native_route = callee_native_route(kernel, view);
+      enter_fixed_window<A>(thread, context, frame, view.privileged);
       set_callee_entry<A>(frame, entry_pc, view.id);
     }
     A::set_priv(context, view.privileged);

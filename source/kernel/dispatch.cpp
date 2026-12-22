@@ -517,9 +517,13 @@ SHIZUKU_SVC_RAM kernel_error KERNEL::do_call(KERNEL::THREAD &thread, KERNEL::CON
 #if defined(SHIZUKU_DEEP_DIAG)
   shizuku_push_diag_kind = 1; // do_call 経由の push
 #endif
+  const bool callee_privileged = (request.protection & PROTECTION_UNPRIVILEGED) == 0;
+  if (!native::fixed_window_callee_fits<ARCH>(thread, *context, callee_privileged))
+    return kernel_error::NO_STACK;
   const kernel_error error = enter_call(thread, context, frame, request, LEDGER_CALL, core);
   if (error != kernel_error::OK)
     return error;
+  native::enter_fixed_window<ARCH>(thread, *context, **frame, callee_privileged);
   // 戻り口は常にカーネルの 1 本。撃つ svc は同じでも、そこから出たときの**種別**で
   // 「プリミティブとしての巻き戻し」か「メソッドが戻った知らせ」かが決まる
   // (発行側が戻り口を選ぶ必要は無い)。

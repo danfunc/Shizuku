@@ -127,6 +127,7 @@ struct valid_protected : fake_image_ops {
   static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
   static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
   static constexpr bool HAS_STACK_WINDOW = true;
+  static constexpr bool STACK_WINDOW_FIXED_BOTTOM = false;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
   static constexpr bool CHECKS_USER_POINTERS = false;
@@ -166,6 +167,14 @@ static_assert(protection_config_ok<valid_unprotected, false>);
 static_assert(!protection_config_ok<valid_unprotected, true>);
 
 // CHECKS_USER_POINTERS は必須の宣言で、true なら判定の 2 口も必須。
+struct window_without_shape : valid_unprotected {
+  static constexpr bool HAS_STACK_WINDOW = true;
+};
+static_assert(!shizuku::stack_window_shape_declared<window_without_shape>);
+struct window_with_shape : window_without_shape {
+  static constexpr bool STACK_WINDOW_FIXED_BOTTOM = true;
+};
+static_assert(shizuku::stack_window_shape_declared<window_with_shape>);
 struct checks_without_functions : valid_unprotected {
   static constexpr bool CHECKS_USER_POINTERS = true;
 };

@@ -27,6 +27,13 @@ struct object_bounds {
 };
 enum class bounds_error : uint8_t { OK, BAD_ID, BUSY, EXHAUSTED, NOT_REPRESENTABLE, NOT_PERMITTED };
 
+// stack 窓を持つ arch は窓の形を宣言する。true: 下端は stack の底に固定し、上端を入場の記録から引く
+// (fault で伸ばさない)。false: caller SP の下の刻みで開き、fault で下へ伸ばす。
+template <class A>
+concept stack_window_shape_declared = !A::HAS_STACK_WINDOW || requires {
+  requires std::same_as<decltype(A::STACK_WINDOW_FIXED_BOTTOM), const bool>;
+};
+
 template <class A>
 concept protection_capabilities_declared = requires {
   requires std::same_as<decltype(A::HAS_OBJECT_PROTECTION), const bool>;
@@ -173,6 +180,8 @@ struct protection_check {
                 "HAS_OBJECT_CODE_RANGE は HAS_OBJECT_PROTECTION が必要");
   static_assert(protection_detail::stack_window_valid<A>(),
                 "HAS_STACK_WINDOW は HAS_OBJECT_PROTECTION が必要");
+  static_assert(stack_window_shape_declared<A>,
+                "stack 窓を持つ arch は STACK_WINDOW_FIXED_BOTTOM を宣言すること");
   static_assert(protection_detail::window_at_resume_valid<A>(),
                 "OBJECT_WINDOW_AT_RESUME は HAS_OBJECT_PROTECTION が必要");
   static_assert(protection_detail::grant_access_valid<A>(),
