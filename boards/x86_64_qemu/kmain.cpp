@@ -2,18 +2,34 @@
 #include <stdint.h>
 
 #include "arch/x86_64/boot_info.h"
+#include "arch/x86_64/cpu.hpp"
+#include "arch/x86_64/frame_allocator.hpp"
 #include "arch/x86_64/gdt.hpp"
 #include "arch/x86_64/idt.hpp"
+#include "arch/x86_64/paging.hpp"
 #include "arch/x86_64/serial_com1.hpp"
 #include "boards/x86_64_qemu/isa_debug_exit.hpp"
 
-extern "C" uint8_t _shizuku_boot_stack_top[];
+extern "C" {
+extern uint8_t _shizuku_boot_stack_top[];
+extern uint8_t __text_start[];
+extern uint8_t __text_end[];
+extern uint8_t __rodata_start[];
+extern uint8_t __rodata_end[];
+extern uint8_t __data_start[];
+extern uint8_t __data_end[];
+extern uint8_t __bss_start[];
+extern uint8_t __bss_end[];
+}
 
 namespace {
 
 namespace com1 = shizuku::arch::x86_64::com1;
+namespace cpu = shizuku::arch::x86_64::cpu;
+namespace frames = shizuku::arch::x86_64::frames;
 namespace gdt = shizuku::arch::x86_64::gdt;
 namespace idt = shizuku::arch::x86_64::idt;
+namespace paging = shizuku::arch::x86_64::paging;
 namespace qemu = shizuku::boards::x86_64_qemu;
 
 [[noreturn]] void on_fatal_exception() {
@@ -144,6 +160,48 @@ extern "C" [[noreturn]] void shizuku_x86_64_kmain(
     com1::write_str("idt: ready bp_count=");
     com1::write_dec64(idt::breakpoint_count());
     com1::write_str("\n");
+
+    uint64_t current_rsp = 0;
+    asm volatile("mov %%rsp, %0" : "=r"(current_rsp));
+    if (!frames::init(boot_info, current_rsp)) {
+        fail_boot("frame allocator init failed");
+    }
+
+    const paging::KernelSections sections{
+        .text_start = reinterpret_cast<uint64_t>(__text_start),
+        .text_end = reinterpret_cast<uint64_t>(__text_end),
+        .rodata_start = reinterpret_cast<uint64_t>(__rodata_start),
+        .rodata_end = reinterpret_cast<uint64_t>(__rodata_end),
+        .data_start = reinterpret_cast<uint64_t>(__data_start),
+        .data_end = reinterpret_cast<uint64_t>(__data_end),
+        .bss_start = reinterpret_cast<uint64_t>(__bss_start),
+        .bss_end = reinterpret_cast<uint64_t>(__bss_end),
+    };
+    const uint64_t lapic_base = cpu::rdmsr(cpu::kMsrIa32ApicBase) & UINT64_C(0xFFFFF000);
+    const paging::InitResult pg = paging::init_identity(boot_info, sections, lapic_base);
+    if (!pg.nx_supported) {
+        fail_boot("CPUID NX bit not supported");
+    }
+    if (!pg.ok) {
+        fail_boot("paging init_identity failed");
+    }
+
+    com1::write_str("paging: cr3=");
+    com1::write_hex64(pg.cr3);
+    com1::write_str(" mapped_pages=");
+    com1::write_dec64(pg.mapped_pages);
+    com1::write_str(" wx_pages=");
+    com1::write_dec64(pg.wx_pages);
+    com1::write_str(" nx=1 wp=1 smep=");
+    com1::write_dec64(pg.smep_enabled ? 1 : 0);
+    com1::write_str(" smap=");
+    com1::write_dec64(pg.smap_enabled ? 1 : 0);
+    com1::write_str(" free_frames=");
+    com1::write_dec64(frames::free_count());
+    com1::write_str("\n");
+    if (!pg.smep_enabled || !pg.smap_enabled) {
+        com1::write_str("paging: SMEP/SMAP not fully supported on this CPU; left disabled where absent\n");
+    }
 
     com1::write_str("SHIZUKU_STAGE_A_PASS\n");
     qemu::exit_qemu(qemu::kQemuExitSuccessCode);
