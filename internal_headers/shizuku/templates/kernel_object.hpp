@@ -476,8 +476,13 @@ public:
         copy_descriptor(found.view.entry, out);
       return found.error;
     }
-    if (!snapshot_descriptor(caller_id, index, out))
+    if (!snapshot_descriptor(caller_id, index, out)) {
+      // 書換え中の項目は呼び直せる。版が尽きた項目と 1 コアの構成は STALE のまま。
+      if constexpr (KERNEL::CORE_COUNT != 1)
+        if (sequence_snapshot::load(m_descriptors[caller_id][index].seq) != UINT32_MAX)
+          return object_error::RETRY;
       return object_error::STALE_DESCRIPTOR;
+    }
     const uint32_t callee = out.view.id;
     if (callee >= OBJECT_COUNT_T)
       return object_error::BAD_DESCRIPTOR;
@@ -971,6 +976,11 @@ public:
     error = object_error::OK;
     return row;
   }
+  // seq が奇数の行を読んだときのエラー。書換え中なら呼び直せる。版が尽きた seq は UINT32_MAX
+  // (奇数) のまま戻らない (sequence_snapshot::write_begin) ので、再試行させない。
+  static object_error rewriting_error(uint32_t seq) {
+    return seq == UINT32_MAX ? object_error::BAD_OBJECT : object_error::RETRY;
+  }
   struct method_resolution { bool found; callee_view view; };
   [[gnu::always_inline]] inline bool resolve_method_view_into(
       uintptr_t id, uintptr_t method, uintptr_t caller_id,
@@ -991,7 +1001,7 @@ public:
       const object_t &trow = m_objects[id];
       const uint32_t tseq = sequence_snapshot::read_begin(trow.seq);
       if (tseq & 1u) {
-        error = object_error::BAD_OBJECT;
+        error = rewriting_error(tseq);
         return false;
       }
       using sequence_snapshot::load;
@@ -1009,7 +1019,9 @@ public:
       const bool tnative_route = load(trow.native_route);
       const uint8_t tnative_call_flags = load(trow.native_call_flags);
       if (!tcreated) {
-        error = object_error::BAD_OBJECT;
+        // 読む間に書換えが始まった行は「無い」と言い切れない。
+        error = sequence_snapshot::read_end(trow.seq, tseq) ? object_error::BAD_OBJECT
+                                                            : object_error::RETRY;
         return false;
       }
       if (caller_id >= OBJECT_COUNT_T) {
@@ -1019,13 +1031,13 @@ public:
       const object_t &crow = m_objects[caller_id];
       const uint32_t cseq = sequence_snapshot::read_begin(crow.seq);
       if (cseq & 1u) {
-        error = object_error::BAD_OBJECT;
+        error = rewriting_error(cseq);
         return false;
       }
       const bool ccreated = load(crow.created);
       const uint32_t ccreator = load(crow.creator_object);
       if (!sequence_snapshot::read_end_pair(crow.seq, cseq, trow.seq, tseq)) {
-        error = object_error::BAD_OBJECT;
+        error = object_error::RETRY;
         return false;
       }
       if (!ccreated || !(ccreator == id || tcreator == caller_id)) {

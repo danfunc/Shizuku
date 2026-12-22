@@ -12,6 +12,10 @@ template <class T>
   using Value = std::remove_cv_t<T>;
   static_assert(std::is_trivially_copyable_v<Value>);
   Value value;
+  // host 試験が「読んでいる途中の書換え」を決まった欄の直前に差し込む口。製品では定義しない。
+#ifdef SHIZUKU_SEQUENCE_SNAPSHOT_TEST_HOOK
+  SHIZUKU_SEQUENCE_SNAPSHOT_TEST_HOOK(static_cast<const volatile void *>(&word));
+#endif
   __atomic_load(&word, &value, __ATOMIC_RELAXED);
   return value;
 }

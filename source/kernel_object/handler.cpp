@@ -823,6 +823,12 @@ uintptr_t KERNEL_OBJECT::create_method_descriptor(uintptr_t target_id,
   }
   if (free_slot < 0) {
     error = object_error::NO_DESCRIPTOR; // 21
+    // 猶予期間が終わっていない DRAINING の枠は後で空くので、満杯ではなく一時的。
+    // (1 コアの構成は猶予期間が常に終わっていて、DRAINING はここまで残らない。)
+    if constexpr (DIRECT_DESCRIPTORS)
+      for (const auto &d : m_descriptors[caller_id])
+        if (sequence_snapshot::load(d.state) == DESCRIPTOR_DRAINING)
+          error = object_error::RETRY;
     return 0;
   }
   // 呼び先の前計算を写して公開する。ここまでに target_id が created で
