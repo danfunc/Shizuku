@@ -170,3 +170,12 @@ test --platforms=@platforms//host
 
 # 試験的な遅延退避 (--config=abi_lazy_save、既定は無効)
 try-import %workspace%/tools/abi_lazy_save.bazelrc
+
+# ---------------------------------------------------------------------------
+# x86_64 / UEFI (QEMU) — Stage A minimal bring-up
+#   bazel build --config=x86_64_qemu //boards/x86_64_qemu:images
+# ---------------------------------------------------------------------------
+build:x86_64_qemu --platforms=//toolchains/x86_64:x86_64_elf
+build:x86_64_qemu --//configs:board=x86_64_qemu
+build:x86_64_qemu --action_env=SHIZUKU_X86_64_LLVM_BIN
+build:x86_64_qemu --action_env=SHIZUKU_X86_64_LLD_BIN

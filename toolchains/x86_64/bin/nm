@@ -1,0 +1,2 @@
+#!/bin/bash
+exec external/*x86_64_llvm_host/bin/llvm-nm "$@"
