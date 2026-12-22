@@ -46,6 +46,8 @@ extern "C" bool shizuku_x86_64_run_kernel_selftests() {
 
   shizuku::selftest::call_ladder();
   shizuku::selftest::handler_binding_probe();
+  shizuku::selftest::memory_ladder();
+  shizuku::selftest::stream_ladder();
 
   uint32_t skipped = 0;
   for (const char* name : kSkippedArmMpuChecks) {

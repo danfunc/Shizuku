@@ -486,6 +486,8 @@ cc_library(
     srcs = KERNEL_SRCS + KERNEL_OBJECT_SRCS + [
         "source/selftest/call_ladder.cpp",
         "source/selftest/handler_binding.cpp",
+        "source/selftest/memory_ladder.cpp",
+        "source/selftest/stream_ladder.cpp",
         "//arch/x86_64:trap.cpp",
         "//arch/x86_64:trap.S",
         "//boards/x86_64_qemu:board.cpp",
