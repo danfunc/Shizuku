@@ -2,9 +2,6 @@
 #include <cstdint>
 
 #include "arch/armv6m/armv6m.hpp"
-#if defined(__ARM_ARCH_8M_MAIN__) || !defined(__APPLE__)
-#include "arch/armv8m/armv8m.hpp"
-#endif
 #define SHIZUKU_C5_SKELETON_PERMITTED 1
 #include "chips/esp32_c5/rv32_c5.hpp"
 #define SHIZUKU_C6_SKELETON_PERMITTED 1
@@ -20,25 +17,8 @@ using shizuku::protection_config_ok;
 // ---------------------------------------------------------------------------
 // 1. 4 arch の全 12 能力値を設計案 3 節の表どおり static_assert で固定する
 // ---------------------------------------------------------------------------
-#if defined(__ARM_ARCH_8M_MAIN__) || !defined(__APPLE__)
-using v8m = shizuku::archs::armv8m_rp2350;
-static_assert(protection_backend<v8m>);
-static_assert(protection_config_ok<v8m, true>);
-static_assert(!protection_config_ok<v8m, false>);
-static_assert(v8m::HAS_OBJECT_PROTECTION == true);
-static_assert(v8m::PROTECTION_GRANULE_BYTES == 32u);
-static_assert(v8m::HAS_OBJECT_CODE_RANGE == false);
-static_assert(v8m::HAS_OBJECT_USER_ENTRY == true);
-static_assert(v8m::GRANT_ACCESS == grant_access::READ_ONLY);
-static_assert(v8m::GRANT_ROUNDS_OUTWARD == true);
-static_assert(v8m::GRANT_CLEARED_BY_RESUME_FRAME == true);
-static_assert(v8m::OBJECT_WINDOW_AT_RESUME == true);
-static_assert(v8m::REBUILDS_UNPRIVILEGED_RESUME_FRAME == false);
-static_assert(v8m::HAS_STACK_WINDOW == false);
-static_assert(v8m::context_t::HAS_STACK_WINDOW == false);
-static_assert(v8m::STACK_WINDOW_ALIGN == 32u);
-static_assert(v8m::RESTRICT_UNPRIVILEGED_CREATE == false);
-#endif
+// armv8m の値は protection_backend_armv8m_test.cpp (別の翻訳単位: armv6m.hpp と armv8m.hpp は
+// 同じ名前の extern "C" 関数を別の型で宣言するので、同じ翻訳単位に置けない)。
 
 using v6m = shizuku::archs::armv6m_rp2040;
 static_assert(protection_backend<v6m>);

@@ -28,10 +28,12 @@ using A = shizuku::archs::armv8m<8, 4>;
 
 struct plain_arch {  // 専用 stub を持たない ARCH (set_entry だけ)
   struct frame_t { uint32_t pc = 0, lr = 0; };
+  static constexpr bool HAS_OBJECT_USER_ENTRY = false;
   static uintptr_t return_stub() { return 0x1000; }
   static void set_entry(frame_t &f, uintptr_t pc, uintptr_t lr) { f.pc = (uint32_t)pc; f.lr = (uint32_t)lr; }
 };
 struct per_object_arch : plain_arch {  // 専用 stub を持つ ARCH
+  static constexpr bool HAS_OBJECT_USER_ENTRY = true;
   static inline uint32_t seen_id = 0;
   static void set_entry_for_object(frame_t &f, uintptr_t pc, uint32_t id) {
     seen_id = id;
