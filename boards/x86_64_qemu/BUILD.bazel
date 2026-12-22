@@ -7,6 +7,7 @@ exports_files([
     "early_boot.cpp",
     "freestanding_heap.cpp",
     "selftest_d1.cpp",
+    "selftest_d2.cpp",
     "selftest_runner.cpp",
 ])
 
