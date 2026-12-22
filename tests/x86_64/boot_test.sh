@@ -22,9 +22,10 @@ KERNEL_PATH=""
 EXPECTED_PASS_LINE="${EXPECTED_PASS_LINE:-SHIZUKU_STAGE_A_PASS}"
 EXPECTED_EXIT_CODE="${EXPECTED_EXIT_CODE:-33}"
 EXPECTED_ST_TOTAL="${EXPECTED_ST_TOTAL:-11}"
-EXPECTED_KST_PASSED="${EXPECTED_KST_PASSED:-243}"
+EXPECTED_KST_PASSED="${EXPECTED_KST_PASSED:-274}"
 EXPECTED_KST_SKIPPED="${EXPECTED_KST_SKIPPED:-11}"
 EXPECTED_D1_PASSED="${EXPECTED_D1_PASSED:-22}"
+EXPECTED_D2_PASSED="${EXPECTED_D2_PASSED:-20}"
 QEMU_CPU="${QEMU_CPU:-qemu64}"
 QEMU_ICOUNT="${QEMU_ICOUNT:-shift=0}"
 OMIT_KERNEL="${OMIT_KERNEL:-0}"
@@ -291,6 +292,20 @@ if [[ -f "${SERIAL_LOG}" ]]; then
 fi
 if [[ "${D1_PASS_COUNT}" -ne "${EXPECTED_D1_PASSED}" ]]; then
     echo "FAIL: [D1] PASS count mismatch (got ${D1_PASS_COUNT}, expected ${EXPECTED_D1_PASSED})" >&2
+    FAILED=1
+fi
+
+if [[ -f "${SERIAL_LOG}" ]] && grep -Fq -- "[D2] FAIL " "${SERIAL_LOG}"; then
+    echo "FAIL: found [D2] FAIL line in serial log" >&2
+    FAILED=1
+fi
+
+D2_PASS_COUNT=0
+if [[ -f "${SERIAL_LOG}" ]]; then
+    D2_PASS_COUNT="$(grep -Fc -- "[D2] PASS " "${SERIAL_LOG}" || true)"
+fi
+if [[ "${D2_PASS_COUNT}" -ne "${EXPECTED_D2_PASSED}" ]]; then
+    echo "FAIL: [D2] PASS count mismatch (got ${D2_PASS_COUNT}, expected ${EXPECTED_D2_PASSED})" >&2
     FAILED=1
 fi
 
