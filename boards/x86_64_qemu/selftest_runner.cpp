@@ -17,6 +17,7 @@ uint64_t shizuku_x86_64_preempt_callee_probe(volatile uint32_t* state);
 bool shizuku_x86_64_run_d1_selftests();
 bool shizuku_x86_64_run_d2_selftests();
 bool shizuku_x86_64_run_d3_selftests();
+bool shizuku_x86_64_run_d4_selftests();
 }
 
 namespace shizuku::selftest {
@@ -136,6 +137,7 @@ extern "C" bool shizuku_x86_64_run_kernel_selftests() {
   shizuku::selftest::unprivileged_probe();
   const bool d2_ok = shizuku_x86_64_run_d2_selftests();
   const bool d3_ok = shizuku_x86_64_run_d3_selftests();
+  const bool d4_ok = shizuku_x86_64_run_d4_selftests();
 
   uint32_t skipped = 0;
   for (const char* name : kSkippedArmMpuChecks) {
@@ -163,5 +165,5 @@ extern "C" bool shizuku_x86_64_run_kernel_selftests() {
                      static_cast<unsigned long>(skipped));
 
   return shizuku::selftest::passed > 0 && shizuku::selftest::failed == 0 &&
-         desc_ok && preempt_ok && d1_ok && d2_ok && d3_ok;
+         desc_ok && preempt_ok && d1_ok && d2_ok && d3_ok && d4_ok;
 }
