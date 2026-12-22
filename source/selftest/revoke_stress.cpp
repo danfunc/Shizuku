@@ -89,6 +89,7 @@ struct mail_t {
   volatile uint32_t stale_expected, stale_seen, nest_expired, nest_loops;
   volatile uint32_t in_revoke, revokes, revoke_errors;
   volatile uint32_t stage, returns[2], nest_no_time;
+  volatile uint32_t nest_bad_object[2]; // 既知の挙動: [0] = 内側 (K -> C), [1] = 外側 (C -> K)
   site_t site[AT_SITES]; // 場所ごとの最後の 1 件と回数
 };
 constexpr uint32_t WORDS = 8;
@@ -145,6 +146,13 @@ constexpr uint32_t pattern(uint32_t sel) { return sel == 0 ? 0xA5A50000u : 0x5A5
 
 [[gnu::always_inline]] inline void unexpected(uint32_t at, object_api api, uint32_t error,
                                               uint32_t round) {
+  // 行の書き直し中の CALL_METHOD は再試行せず BAD_OBJECT を返す (resolve_method_view_into、既知)。
+  // 入れ子の段のこの 1 通りだけを専用の判定へ分ける。ほかは共通の判定で落とす。
+  if ((at == AT_NEST_INNER || at == AT_NEST_OUTER) && api == object_api::CALL_METHOD &&
+      error == (uint32_t)object_error::BAD_OBJECT) {
+    bump(MAIL.nest_bad_object[at == AT_NEST_OUTER]);
+    return;
+  }
   bump(MAIL.unexpected);
   MAIL.last_error = error;
   site_t &site = MAIL.site[at];
@@ -317,6 +325,9 @@ void window_rounds(uint32_t first) {
     touch_current_grant();
     touch_current_data();
     MAIL.finished = round;
+  }
+  // 最後の回の後も user で待つ。ここで終わると driver は特権の agent に戻った後の影を比べる。
+  for (uint32_t w = 0; !MAIL.stop && w <= 40'000'000u; ++w) {
   }
 }
 
@@ -836,7 +847,8 @@ void both_stage(uint64_t until) {
 // ---- 項目 4: 呼び先の中に居る間に caller の窓を変える ------------------------
 void window_stage(uint64_t until) {
   stage(4, "window-under-call");
-  uint32_t changed = 0, unchanged = 0, closed = 0, faults_seen = 0, errors = 0, shadow_bad = 0;
+  uint32_t changed = 0, unchanged = 0, closed = 0, faults_seen = 0, errors = 0, shadow_bad = 0,
+           compared = 0;
   uint32_t round = 1;
   for (uint32_t batch = 0; BOARD::time_us() < until; ++batch) {
     if (!prepare((batch & 1u) != 0)) { ++g_total.setup; break; }
@@ -879,6 +891,7 @@ void window_stage(uint64_t until) {
       if (data.rlar != table::image_of(OBJECT_C).data.rlar || lent.rlar != want.rlar ||
           lent.rbar != want.rbar)
         ++shadow_bad;
+      ++compared;
       ++g_total.rounds;
     }
     const bool alive = finish_caller();
@@ -893,6 +906,7 @@ void window_stage(uint64_t until) {
   hit("window: windows left unchanged (restore path)", unchanged);
   hit("window: closed grant then touched", closed);
   check("window: touching a revoked grant faults", faults_seen == closed, faults_seen, closed);
+  hit("window: core1 shadow compared after EXIT", compared);
   zero("window: core1 shadow differs from published after EXIT", shadow_bad);
   zero("window: revoke errors", errors);
 }
@@ -970,6 +984,8 @@ void nest_stage(uint64_t until) {
   hit("nest: revoke issued before the nested call reached the leaf", early);
   zero("nest: caller died reading the published grant (stale window restored)", dead);
   zero("nest: revoke errors", errors);
+  zero("nest: CALL_METHOD returned BAD_OBJECT while the row was being rewritten (known issue)",
+       MAIL.nest_bad_object[0] + MAIL.nest_bad_object[1]);
 }
 
 // ---- 項目 5・6・8: 期限切れ -------------------------------------------------
@@ -1297,6 +1313,8 @@ void print_report() {
   REPORT("[STRESS] rounds=%lu calls_ok=%lu calls_stale=%lu iterations=%lu returns=%lu/%lu\n",
          (ul)g_total.rounds, (ul)MAIL.calls_ok, (ul)MAIL.calls_stale, (ul)MAIL.iterations,
          (ul)MAIL.returns[0], (ul)MAIL.returns[1]);
+  REPORT("[STRESS] nest BAD_OBJECT (known) inner=%lu outer=%lu\n", (ul)MAIL.nest_bad_object[0],
+         (ul)MAIL.nest_bad_object[1]);
   const auto &e = g_expiry;
   REPORT("[STRESS] expiry lends=%lu expired=%lu pre=%lu callee=%lu exit=%lu after=%lu\n",
          (ul)e.lends, (ul)e.expired, (ul)e.at[1], (ul)e.at[2], (ul)e.at[3], (ul)e.at[4]);
