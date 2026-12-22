@@ -4,7 +4,7 @@
 
 #include <array>
 #include <cassert>
-#include "object_window.hpp"
+#include "shizuku/object_bounds.hpp"
 
 namespace {
 
@@ -112,7 +112,7 @@ struct Fixture {
 
   void trimmed(unsigned core, uint32_t id) {
     auto &state = mpu[core];
-    shizuku::archs::armv8m_detail::ensure_window(
+    shizuku::object_bounds_detail::ensure_window(
         id, state.programmed, state.programmed_seq, windows, seq,
         [this](const uint32_t &word) { return acquire(word); },
         [this](const uint32_t &word) { return load(word); },
@@ -165,7 +165,7 @@ int main() {
   assert(trimmed.mpu[0].hw[3].rlar == 0);
   Window copy{};
   uint32_t version = 0;
-  assert(shizuku::archs::armv8m_detail::snapshot_window<true>(
+  assert(shizuku::object_bounds_detail::snapshot_window<true>(
       trimmed.windows[1], trimmed.seq[1], copy, version,
       [&trimmed](const uint32_t &word) { return trimmed.load(word); }));
   assert(copy.owner_id == 1 && version == 8 && trimmed.owner_reads == 1);

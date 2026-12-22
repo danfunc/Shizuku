@@ -11,7 +11,7 @@
 #include "shizuku/armv8m_abi.hpp"
 #include "shizuku/core_num.hpp"
 #include "shizuku/svc_inline_cnt.hpp"
-#include "object_window.hpp"
+#include "shizuku/object_bounds.hpp"
 
 // ARMv8-M mainline (Cortex-M33 / RP2350) の arch バックエンド。
 // 文脈退避・復帰・戻り口・スレッドモード移行の実体は armv8m_ctx.S。
@@ -784,7 +784,7 @@ public:
   static bool snapshot_object_window(uint32_t id, object_protection_window &copy,
                                      uint32_t &version) {
     if (id >= kMaxObjectWindows) return false;
-    return armv8m_detail::snapshot_window<true>(
+    return object_bounds_detail::snapshot_window<true>(
         s_object_windows[id], s_object_window_seq[id], copy, version,
         [](const uint32_t &word) { return __atomic_load_n(&word, __ATOMIC_SEQ_CST); });
   }
@@ -982,7 +982,7 @@ private:
   }
 
   static void ensure_object_window(uint32_t id, uint32_t core) {
-    armv8m_detail::ensure_window(
+    object_bounds_detail::ensure_window(
         id, s_programmed_object[core], s_programmed_object_seq[core],
         s_object_windows, s_object_window_seq,
         [](const uint32_t &word) { return __atomic_load_n(&word, __ATOMIC_ACQUIRE); },
