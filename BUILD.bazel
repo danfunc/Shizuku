@@ -488,6 +488,8 @@ cc_library(
         "source/selftest/handler_binding.cpp",
         "source/selftest/memory_ladder.cpp",
         "source/selftest/stream_ladder.cpp",
+        "source/selftest/thread_ladder.cpp",
+        "source/selftest/mailbox_switch.cpp",
         "//arch/x86_64:trap.cpp",
         "//arch/x86_64:trap.S",
         "//boards/x86_64_qemu:board.cpp",

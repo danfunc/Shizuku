@@ -20,7 +20,7 @@ constexpr uint32_t kRegDivConfig = 0x3E0;
 constexpr uint32_t kSvrEnable = 1U << 8;
 constexpr uint32_t kLvtMasked = 1U << 16;
 constexpr uint32_t kLvtPeriodic = 1U << 17;
-constexpr uint32_t kDivBy16 = 0x03U;
+constexpr uint32_t kDivBy1 = 0x0BU;  // Intel SDM Vol 3A 10.5.4: bits [3,1,0]=1,1,1
 
 /* 8254 PIT Channel 2 constants for calibration and bounded IRQ-independent waits. */
 constexpr uint16_t kPitCmd = 0x43;
@@ -31,6 +31,8 @@ constexpr uint16_t kPitReload10ms = 11932U;  // 1,193,182 Hz * 0.010 s
 uint64_t g_lapic_base = 0;
 volatile uint64_t g_ticks = 0;
 TickCallback g_tick_cb = nullptr;
+bool g_oneshot_armed = false;
+uint32_t g_oneshot_initial = 0;
 
 inline void write_reg(uint32_t offset, uint32_t value) {
     *reinterpret_cast<volatile uint32_t*>(static_cast<uintptr_t>(g_lapic_base + offset)) = value;
@@ -80,7 +82,7 @@ bool init() {
     write_reg(kRegTpr, 0);
     write_reg(kRegLvtTimer, kLvtMasked);
     write_reg(kRegInitCount, 0);
-    write_reg(kRegDivConfig, kDivBy16);
+    write_reg(kRegDivConfig, kDivBy1);
     write_reg(kRegSvr, kSvrEnable | kSpuriousVector);
     return true;
 }
@@ -106,18 +108,31 @@ bool wait_pit_10ms() {
     return false;
 }
 
-uint32_t calibrate_pit_10ms() {
+uint32_t calibrate_pit_10ms(uint64_t* out_tsc_ticks) {
     if (g_lapic_base == 0) {
+        if (out_tsc_ticks != nullptr) {
+            *out_tsc_ticks = 0;
+        }
         return 0;
     }
+    g_oneshot_armed = false;
+    g_oneshot_initial = 0;
     write_reg(kRegLvtTimer, kLvtMasked);
-    write_reg(kRegDivConfig, kDivBy16);
+    write_reg(kRegDivConfig, kDivBy1);
     write_reg(kRegInitCount, 0xFFFFFFFFU);
+    const uint64_t tsc_start = out_tsc_ticks != nullptr ? cpu::rdtsc() : 0;
     const bool waited = wait_pit_10ms();
     const uint32_t remaining = read_reg(kRegCurrCount);
+    const uint64_t tsc_end = out_tsc_ticks != nullptr ? cpu::rdtsc() : 0;
     write_reg(kRegInitCount, 0);
     if (!waited) {
+        if (out_tsc_ticks != nullptr) {
+            *out_tsc_ticks = 0;
+        }
         return 0;
+    }
+    if (out_tsc_ticks != nullptr) {
+        *out_tsc_ticks = tsc_end >= tsc_start ? (tsc_end - tsc_start) : 0;
     }
     return 0xFFFFFFFFU - remaining;
 }
@@ -126,16 +141,47 @@ bool start_periodic(uint32_t initial_count) {
     if (g_lapic_base == 0 || initial_count == 0) {
         return false;
     }
-    write_reg(kRegDivConfig, kDivBy16);
+    g_oneshot_armed = false;
+    g_oneshot_initial = 0;
+    write_reg(kRegDivConfig, kDivBy1);
     write_reg(kRegLvtTimer, kLvtPeriodic | kTimerVector);
     write_reg(kRegInitCount, initial_count);
     return true;
+}
+
+bool start_oneshot(uint32_t initial_count) {
+    if (g_lapic_base == 0 || initial_count == 0) {
+        return false;
+    }
+    g_oneshot_initial = initial_count;
+    g_oneshot_armed = true;
+    write_reg(kRegDivConfig, kDivBy1);
+    write_reg(kRegLvtTimer, kTimerVector);
+    write_reg(kRegInitCount, initial_count);
+    return true;
+}
+
+uint32_t current_count() {
+    if (g_lapic_base == 0) {
+        return 0;
+    }
+    return read_reg(kRegCurrCount);
+}
+
+bool is_oneshot_armed() {
+    return g_oneshot_armed;
+}
+
+uint32_t oneshot_initial_count() {
+    return g_oneshot_initial;
 }
 
 void stop_timer() {
     if (g_lapic_base == 0) {
         return;
     }
+    g_oneshot_armed = false;
+    g_oneshot_initial = 0;
     write_reg(kRegLvtTimer, kLvtMasked);
     write_reg(kRegInitCount, 0);
 }

@@ -8,8 +8,9 @@ Usage: boot_test.sh [options]
   --kernel <path>      Path to kernel.elf
   --expect <line>           Required pass line in COM1 log (default: SHIZUKU_STAGE_A_PASS)
   --cpu <model>             QEMU CPU model (default: qemu64)
+  --icount <spec>           QEMU -icount spec (default: shift=0)
   --expect-st-total <N>     Expected self-test count in [ST] summary (default: 11)
-  --expect-kst-passed <N>   Expected kernel self-test count in [KST] summary (default: 177)
+  --expect-kst-passed <N>   Expected kernel self-test count in [KST] summary (default: 243)
   --expect-kst-skipped <N>  Expected skipped kernel self-test count in [KST] summary (default: 11)
   --omit-kernel             Do not copy kernel.elf into the ESP (negative test)
   --log-file <path>         Write QEMU serial output to this path
@@ -21,11 +22,12 @@ KERNEL_PATH=""
 EXPECTED_PASS_LINE="${EXPECTED_PASS_LINE:-SHIZUKU_STAGE_A_PASS}"
 EXPECTED_EXIT_CODE="${EXPECTED_EXIT_CODE:-33}"
 EXPECTED_ST_TOTAL="${EXPECTED_ST_TOTAL:-11}"
-EXPECTED_KST_PASSED="${EXPECTED_KST_PASSED:-177}"
+EXPECTED_KST_PASSED="${EXPECTED_KST_PASSED:-243}"
 EXPECTED_KST_SKIPPED="${EXPECTED_KST_SKIPPED:-11}"
 QEMU_CPU="${QEMU_CPU:-qemu64}"
+QEMU_ICOUNT="${QEMU_ICOUNT:-shift=0}"
 OMIT_KERNEL="${OMIT_KERNEL:-0}"
-QEMU_TIMEOUT="${QEMU_TIMEOUT:-20}"
+QEMU_TIMEOUT="${QEMU_TIMEOUT:-30}"
 SERIAL_LOG="${SERIAL_LOG_OUT:-}"
 
 while [[ $# -gt 0 ]]; do
@@ -44,6 +46,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --cpu)
             QEMU_CPU="$2"
+            shift 2
+            ;;
+        --icount)
+            QEMU_ICOUNT="$2"
             shift 2
             ;;
         --expect-st-total)
@@ -187,11 +193,12 @@ if [[ "${OMIT_KERNEL}" != "1" ]]; then
     cp "${KERNEL_PATH}" "${ESP_DIR}/kernel.elf"
 fi
 
-echo "Running QEMU boot test (cpu=${QEMU_CPU}, timeout=${QEMU_TIMEOUT}s, log=${SERIAL_LOG}, omit_kernel=${OMIT_KERNEL})"
+echo "Running QEMU boot test (cpu=${QEMU_CPU}, icount=${QEMU_ICOUNT}, timeout=${QEMU_TIMEOUT}s, log=${SERIAL_LOG}, omit_kernel=${OMIT_KERNEL})"
 set +e
 "${TIMEOUT_BIN}" "${QEMU_TIMEOUT}" "${QEMU_BIN}" \
     -machine q35 \
     -cpu "${QEMU_CPU}" \
+    -icount "${QEMU_ICOUNT}" \
     -m 256M \
     -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}" \
     -drive "format=raw,file=fat:rw:${ESP_DIR}" \
@@ -254,6 +261,7 @@ fi
 
 check_regex "paging: .*nx=1 wp=1 smep=0 smap=0" "WP=1 NXE=1 SMEP=0 SMAP=0 policy"
 check_fixed "[C3] PASS get_current_object err=0 val=1"
+check_fixed "[C8] PASS preempt_callee_saved mismatch=0"
 check_fixed "SHIZUKU_STAGE_C_PASS"
 check_fixed "[KST] passed=${EXPECTED_KST_PASSED} failed=0 skipped=${EXPECTED_KST_SKIPPED}"
 

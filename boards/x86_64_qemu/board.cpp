@@ -236,6 +236,7 @@ void x86_64_qemu::init(uint32_t core) {
     panic("x86_64_qemu supports only core 0");
   }
   shizuku::archs::x86_64::install_syscall_gate();
+  shizuku::archs::x86_64::install_timer_gate();
 }
 
 void x86_64_qemu::init_clock(uint32_t lapic_ticks_per_10ms,

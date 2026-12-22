@@ -1,6 +1,11 @@
 #include <cstdint>
 
 #include "boards/x86_64_qemu/x86_64_qemu.hpp"
+#include "shizuku/kernel.hpp"
+#include "shizuku/kernel_object.hpp"
+#include "shizuku/method_entry.hpp"
+#include "shizuku/object_api.hpp"
+#include "shizuku/object_ids.hpp"
 #include "shizuku/selftest.hpp"
 
 extern "C" {
@@ -8,6 +13,7 @@ extern "C" {
  *   [0]=magic (0x44535452), [1]=version, [2]=executed_count,
  *   [3]=completed, [4]=passed_count, [5]=failed_count. */
 extern volatile uint32_t shizuku_descriptor_test_record[];
+uint64_t shizuku_x86_64_preempt_callee_probe(volatile uint32_t* state);
 }
 
 namespace shizuku::selftest {
@@ -36,6 +42,78 @@ constexpr const char* kSkippedArmMpuChecks[] = {
     "stack ledger: chain is consistent again after the record is restored",
 };
 
+volatile uint32_t g_preempt_state[2] = {};
+volatile uint64_t g_preempt_mismatch = UINT64_MAX;
+
+uintptr_t preempt_probe_worker(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
+  g_preempt_mismatch = shizuku_x86_64_preempt_callee_probe(g_preempt_state);
+  return 0;
+}
+
+bool run_preempt_callee_saved_check() {
+  using ARCH = shizuku::ARCH;
+  using BOARD = shizuku::boards::x86_64_qemu;
+
+  g_preempt_state[0] = 0;
+  g_preempt_state[1] = 0;
+  g_preempt_mismatch = UINT64_MAX;
+
+  const auto created = ARCH::syscall(
+      static_cast<uintptr_t>(shizuku::object_api::CREATE_OBJECT),
+      shizuku::object_id::worker,
+      shizuku::method_entry<ARCH, &preempt_probe_worker>(),
+      shizuku::OBJECT_REPLACE);
+  if (created.error != static_cast<uintptr_t>(shizuku::object_error::OK)) {
+    BOARD::diag_printf(
+        "[C8] FAIL preempt_callee_saved create_err=%lu\n",
+        static_cast<unsigned long>(created.error));
+    return false;
+  }
+
+  const auto spawned = ARCH::syscall(
+      static_cast<uintptr_t>(shizuku::object_api::SPAWN),
+      shizuku::object_id::worker, 0, 0);
+  if (spawned.error != static_cast<uintptr_t>(shizuku::object_error::OK)) {
+    BOARD::diag_printf(
+        "[C8] FAIL preempt_callee_saved spawn_err=%lu\n",
+        static_cast<unsigned long>(spawned.error));
+    return false;
+  }
+
+  const uint32_t lend_2ms = 2000u * BOARD::cycles_per_us();
+  const auto g1 = ARCH::syscall(
+      static_cast<uintptr_t>(shizuku::object_api::RUN_FOR),
+      spawned.value, lend_2ms);
+  const bool entered_and_expired =
+      g1.error == static_cast<uintptr_t>(shizuku::object_error::OK) &&
+      g1.value == 0 && g_preempt_state[0] == 1;
+
+  g_preempt_state[1] = 1;
+  const uint32_t lend_10ms = 10000u * BOARD::cycles_per_us();
+  const auto g2 = ARCH::syscall(
+      static_cast<uintptr_t>(shizuku::object_api::RUN_FOR),
+      spawned.value, lend_10ms);
+  const bool resumed_and_clean =
+      g2.error == static_cast<uintptr_t>(shizuku::object_error::OK) &&
+      g2.value == 1 && g_preempt_mismatch == 0;
+
+  const bool ok = entered_and_expired && resumed_and_clean;
+  if (ok) {
+    BOARD::diag_printf("[C8] PASS preempt_callee_saved mismatch=0\n");
+  } else {
+    BOARD::diag_printf(
+        "[C8] FAIL preempt_callee_saved g1_err=%lu g1_val=%lu entered=%u "
+        "g2_err=%lu g2_val=%lu mismatch=0x%lx\n",
+        static_cast<unsigned long>(g1.error),
+        static_cast<unsigned long>(g1.value),
+        static_cast<unsigned>(g_preempt_state[0]),
+        static_cast<unsigned long>(g2.error),
+        static_cast<unsigned long>(g2.value),
+        static_cast<unsigned long>(g_preempt_mismatch));
+  }
+  return ok;
+}
+
 }  // namespace
 
 extern "C" bool shizuku_x86_64_run_kernel_selftests() {
@@ -48,6 +126,9 @@ extern "C" bool shizuku_x86_64_run_kernel_selftests() {
   shizuku::selftest::handler_binding_probe();
   shizuku::selftest::memory_ladder();
   shizuku::selftest::stream_ladder();
+  shizuku::selftest::thread_ladder();
+  shizuku::selftest::mailbox_switch();
+  const bool preempt_ok = run_preempt_callee_saved_check();
 
   uint32_t skipped = 0;
   for (const char* name : kSkippedArmMpuChecks) {
@@ -75,5 +156,5 @@ extern "C" bool shizuku_x86_64_run_kernel_selftests() {
                      static_cast<unsigned long>(skipped));
 
   return shizuku::selftest::passed > 0 && shizuku::selftest::failed == 0 &&
-         desc_ok;
+         desc_ok && preempt_ok;
 }
