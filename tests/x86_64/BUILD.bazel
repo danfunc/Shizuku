@@ -1,0 +1,23 @@
+package(default_visibility = ["//visibility:public"])
+
+# Tagged manual and local because this test invokes host qemu-system-x86_64 and
+# OVMF firmware outside Bazel's sandbox, and its data images must be built with
+# --config=x86_64_qemu rather than the repository default test host platform.
+# Reproducible standalone command:
+#   bazel build --config=x86_64_qemu //boards/x86_64_qemu:images
+#   ./tests/x86_64/boot_test.sh
+sh_test(
+    name = "qemu_boot_test",
+    srcs = ["boot_test.sh"],
+    args = [
+        "--efi",
+        "$(location //boards/x86_64_qemu/uefi:bootx64_efi)",
+        "--kernel",
+        "$(location //boards/x86_64_qemu:kernel.elf)",
+    ],
+    data = ["//boards/x86_64_qemu:images"],
+    tags = [
+        "local",
+        "manual",
+    ],
+)
