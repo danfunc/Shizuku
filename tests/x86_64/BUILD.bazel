@@ -15,7 +15,10 @@ sh_test(
         "--kernel",
         "$(location //boards/x86_64_qemu:kernel.elf)",
     ],
-    data = ["//boards/x86_64_qemu:images"],
+    data = [
+        "//boards/x86_64_qemu:kernel.elf",
+        "//boards/x86_64_qemu/uefi:bootx64_efi",
+    ],
     tags = [
         "local",
         "manual",
