@@ -779,7 +779,8 @@ void race_stage(uint64_t until) {
         break;
       }
       case REV_BOUNDS_SET:
-        revoke_errors += set_bounds(OBJECT_K, (round & 1u) ? end_z() : end_y());
+        // round の偶奇は記述子で呼ぶかどうか。範囲をそれで選ぶと組が固定するので乱数にする。
+        revoke_errors += set_bounds(OBJECT_K, random_below(2) ? end_z() : end_y());
         break;
       case REV_BOUNDS_REVOKE:
         // 走っている U の窓を消すと正当に fault する。U->P の回は K (特権は窓を使わない)、
@@ -902,7 +903,8 @@ void window_stage(uint64_t until) {
       MAIL.go = round;
       if (!await(MAIL.ready, round)) break;
       const uint32_t what = random_below(4); // 0 = 何も変えない (書き戻しが効く回)
-      const bool close = i == 63 && (batch & 3u) == 3u;
+      // 8 組に 2 組 (batch 3, 6)。(batch & 3) == 3 だと batch の偶奇 (呼び先の特権) が固定する。
+      const bool close = i == 63 && ((batch & 7u) == 3u || (batch & 7u) == 6u);
       if (close) {
         errors += grant(OBJECT_C, 2);
         MAIL.grant_sel = 2;
@@ -1038,26 +1040,39 @@ uint32_t restores_during_revoke() {
   return 0;
 #endif
 }
+uint32_t stale_restores_during_revoke() {
+#if SHIZUKU_REVOKE_STRESS_MARKS
+  return revoke_stress_marks::g[0].restore_stale_during +
+         revoke_stress_marks::g[1].restore_stale_during;
+#else
+  return 0;
+#endif
+}
 void persist_stage(uint64_t until) {
   stage(12, "grant-under-leaf-loop");
   uint32_t issued = 0, errors = 0, dead = 0, round = 1;
   [[maybe_unused]] const uint32_t restores_before = restores_during_revoke();
+  [[maybe_unused]] const uint32_t stale_before = stale_restores_during_revoke();
   while (BOARD::time_us() < until) {
     if (!prepare(false)) { ++g_total.setup; break; }
     if (!start_caller(C_PERSIST, round)) { ++g_total.setup; break; }
     for (uint32_t i = 0; i < 2000 && BOARD::time_us() < until; ++i, ++round) {
       mark(round);
-      MAIL.delay_call = 0;
+      MAIL.delay_call = random_below(1200); // K の入口 (貸与窓を読んで世代を読むまで) に取消しを重ねる
       MAIL.leaf_spin = random_below(64);
       const uint32_t next = (MAIL.grant_sel & 1u) ^ 1u;
       __atomic_thread_fence(__ATOMIC_SEQ_CST);
       MAIL.go = round;
-      spin(1000 + random_below(2000)); // K が leaf を呼び始める
+      spin(400 + random_below(64));
       errors += grant(OBJECT_K, next);
       spin(random_below(4000));
       errors += grant(OBJECT_C, next);
       spin(random_below(4000));
-      errors += set_bounds((i & 1u) ? OBJECT_K : OBJECT_C, (i & 2u) ? end_z() : end_y());
+      // 相手・範囲・有無は乱数で選ぶ。回番号のビットで選ぶと貸与窓の向き (毎回反転) と組が固定し、
+      // 当たる組み合わせが抜ける。
+      if (random_below(4) != 0)
+        errors += set_bounds(random_below(2) ? OBJECT_K : OBJECT_C,
+                             random_below(2) ? end_z() : end_y());
       MAIL.grant_sel = next;
       __atomic_thread_fence(__ATOMIC_SEQ_CST);
       MAIL.done = round; // ここから次の回まで取消しは無い。K はこの後も呼び続ける
@@ -1074,6 +1089,9 @@ void persist_stage(uint64_t until) {
 #if SHIZUKU_REVOKE_STRESS_MARKS
   hit("persist: EXIT wrote back a saved image while a revoke was in flight",
       restores_during_revoke() - restores_before);
+  // 上は古くない窓の書き戻しも数える。これが 0 なら、この段は狙った競合を一度も作っていない。
+  hit("persist: EXIT wrote back a stale window before the revoke returned",
+      stale_restores_during_revoke() - stale_before);
 #endif
   zero("persist: caller died", dead);
   zero("persist: revoke errors", errors);
@@ -1499,12 +1517,12 @@ void revoke_stress() {
     const auto at = [&](uint32_t percent) {
       return start + (uint64_t)seconds * 10'000u * percent;
     };
-    race_stage(at(30));
+    race_stage(at(26));
     grace_stage();
-    both_stage(at(40));
-    window_stage(at(48));
-    return_stage(at(52));
-    nest_stage(at(59));
+    both_stage(at(34));
+    window_stage(at(41));
+    return_stage(at(45));
+    nest_stage(at(51));
     persist_stage(at(65));
     expiry_stage(at(74), false);
     expiry_stage(at(82), true);
