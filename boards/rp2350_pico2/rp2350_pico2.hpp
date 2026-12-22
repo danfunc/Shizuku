@@ -14,6 +14,10 @@ public:
   static constexpr auto QUIESCE_MODE = shizuku::quiescence::mode::DOORBELL;
   // 全コアが SVC / PendSV の外に出るまで待つ。thread mode・割込み可・表の錠の外で呼ぶ。
   static bool quiesce();
+  // quiesce() を分けた口。番号は表の錠の中で採ってよい。待つのは錠の外。
+  static uint32_t quiesce_request();
+  static bool quiesce_done(uint32_t ticket);
+  static bool quiesce_wait(uint32_t ticket);
   // join したコアの bit (初期化と selftest の確認用)。
   static uint32_t quiesce_joined();
   // 呼んだコアの doorbell IRQ の優先度を読み返し、PendSV と同じか。

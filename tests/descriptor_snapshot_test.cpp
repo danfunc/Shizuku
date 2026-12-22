@@ -12,6 +12,10 @@
 namespace {
 struct test_kernel {
   struct ARCH {};
+  // この試験は seqlock の経路 (猶予期間の無い構成) を対象にする。
+  struct BOARD {
+    static constexpr auto QUIESCE_MODE = shizuku::quiescence::mode::NONE;
+  };
   struct call_ledger_entry {};
   static constexpr unsigned CORE_COUNT = 2;
 };
@@ -78,7 +82,7 @@ int main() {
     assert(access::publish(table, 2));
     while (!reader_observed_writer.load(std::memory_order_acquire)) std::this_thread::yield();
     for (uint32_t publication = 3; publication <= publications; ++publication) {
-      if (publication % 8 == 0) objects::invalidate_descriptor(access::slot(table));
+      if (publication % 8 == 0) table.invalidate_descriptor(access::slot(table));
       assert(access::publish(table, publication));
     }
     writer_done.store(true, std::memory_order_release);
@@ -103,7 +107,7 @@ int main() {
   assert(table.snapshot_descriptor(1, 0, desc));
   check(desc);
   assert(desc.owner_generation == publications && desc.view.id == target_for(publications));
-  objects::invalidate_descriptor(access::slot(table));
+  table.invalidate_descriptor(access::slot(table));
   assert(table.snapshot_descriptor(1, 0, desc) && desc.view.id == objects::DESCRIPTOR_NONE);
   check(desc);
 
@@ -111,7 +115,7 @@ int main() {
   slot.seq = UINT32_MAX - 3u;
   assert(access::publish(table, 1) && slot.seq == UINT32_MAX - 1u);
   assert(table.snapshot_descriptor(1, 0, desc) && desc.owner_generation == 1);
-  objects::invalidate_descriptor(slot);
+  table.invalidate_descriptor(slot);
   assert(slot.seq == UINT32_MAX && !table.snapshot_descriptor(1, 0, desc));
   assert(!access::publish(table, 2) && slot.seq == UINT32_MAX);
 

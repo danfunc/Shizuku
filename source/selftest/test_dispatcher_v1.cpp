@@ -112,15 +112,17 @@ struct dispatcher_test_access {
                            kernel_object_instance.m_objects[target].kind != object_kind::KERNEL_OBJECT &&
                            target != kernel_instance.svc_handler_object();
     if (!creatable) {
-      KERNEL_OBJECT::invalidate_descriptor(desc);
+      kernel_object_instance.invalidate_descriptor(desc);
       return;
     }
+    // 据え直しは一度無効にしてから (作成は VALID / REVOKED の項目へ書かない)。
+    kernel_object_instance.invalidate_descriptor(desc);
     assert(kernel_object_instance.publish_descriptor(desc, target, target_entry, owner_generation));
     // 試験は呼び先の version を任意の値に据えて STALE を作るので、写した版を書き換える。
     desc.target_generation = target_generation;
   }
   static void invalidate_descriptor(uint32_t owner, uint32_t index) {
-    KERNEL_OBJECT::invalidate_descriptor(kernel_object_instance.m_descriptors[owner][index]);
+    kernel_object_instance.invalidate_descriptor(kernel_object_instance.m_descriptors[owner][index]);
   }
   static void set_seq(uint32_t owner, uint32_t index, uint32_t seq) {
     kernel_object_instance.m_descriptors[owner][index].seq = seq;
@@ -1366,18 +1368,22 @@ static void run_dispatcher_tests() {
     access::invalidate_descriptor(ROOT_APP_ID, 14);
     access::invalidate_descriptor(ROOT_APP_ID, 15);
 
-    // (5) seq が奇数の項目を読むと STALE (書込み中の検出)。偶数に戻すと正常に通る。
+    // (5) 版番号 (seqlock) の構成では seq が奇数の項目、状態語の構成では REVOKED の項目が STALE。
+    //     戻すと正常に通る。
+    constexpr bool direct = KERNEL_OBJECT::DIRECT_DESCRIPTORS;
+    constexpr uint32_t stale_word = direct ? KERNEL_OBJECT::DESCRIPTOR_REVOKED : 1u;
+    constexpr uint32_t live_word = direct ? KERNEL_OBJECT::DESCRIPTOR_VALID : 2u;
     access::declare_descriptor(ROOT_APP_ID, 5, B_ID, ENTRY_BD, 0, 7);
     desc_call(ROOT_APP_ID, 5, 0x41);
     assert(kernel_instance.current_depth() == 1 && record_of(thread, 0).object == B_ID);
     desc_return(0x42);
     assert(kernel_instance.current_depth() == 0 && frame->a1 == 0x42);
-    // seq を奇数に据える -> STALE_DESCRIPTOR (項目は有効な呼び先を持つが、書き込み中と判定)
-    access::set_seq(ROOT_APP_ID, 5, 1);
+    // STALE の語を据える -> STALE_DESCRIPTOR (項目は有効な呼び先を持ったまま)
+    access::set_seq(ROOT_APP_ID, 5, stale_word);
     desc_call(ROOT_APP_ID, 5, 0x43);
     assert(frame->a0 == (uintptr_t)object_error::STALE_DESCRIPTOR && kernel_instance.current_depth() == 0);
-    // seq を偶数に戻す -> 通る
-    access::set_seq(ROOT_APP_ID, 5, 2);
+    // 戻す -> 通る
+    access::set_seq(ROOT_APP_ID, 5, live_word);
     desc_call(ROOT_APP_ID, 5, 0x44);
     assert(kernel_instance.current_depth() == 1 && record_of(thread, 0).object == B_ID);
     desc_return(0x45);
@@ -1398,7 +1404,7 @@ static void run_dispatcher_tests() {
     desc_call(ROOT_APP_ID, 5, 0x48);
     assert(frame->a0 == (uintptr_t)object_error::BAD_DESCRIPTOR && kernel_instance.current_depth() == 0);
   }
-  printf("  8l. descriptor entry = precomputed window (a row window change without a version bump is not seen), version bump -> STALE and nothing pushed, re-declare picks up the new window, restored version passes again, per-owner tables (owner 7 index 13 != root index 13), uncreatable entries stay invalid, seq odd -> STALE, replace/invalidate -> STALE/BAD: PASS\n");
+  printf("  8l. descriptor entry = precomputed window (a row window change without a version bump is not seen), version bump -> STALE and nothing pushed, re-declare picks up the new window, restored version passes again, per-owner tables (owner 7 index 13 != root index 13), uncreatable entries stay invalid, seq odd / REVOKED -> STALE, replace/invalidate -> STALE/BAD: PASS\n");
 
   // 8k. 深さ上限と BAD_REQUEST が同時に成り立つ CALL_METHOD は、従来どおり NO_STACK を先に返す。
   //     (呼び先が root ハンドラの ID を名乗る場合の BAD_REQUEST → BAD_OBJECT より、深さの検査が先)

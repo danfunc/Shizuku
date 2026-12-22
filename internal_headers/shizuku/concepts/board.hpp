@@ -35,13 +35,19 @@ namespace concepts {
 //   board が面倒を見ること (PORT §2.3)。上位はクロックを直接触らない。
 // - QUIESCE_MODE   : 猶予期間の作り方 (shizuku/quiescence.hpp)。宣言は必須で、
 //                    無い board は concept を満たさない。コア数と合わない値も同じ。
-//                    DOORBELL の board は quiesce() (全コアの静止を待つ) も持つ
+//                    DOORBELL の board は quiesce() (全コアの静止を待つ) と、
+//                    それを分けた quiesce_request / done / wait も持つ
 template <typename BOARD>
 concept board_quiescence =
     requires { requires std::same_as<decltype(BOARD::QUIESCE_MODE), const quiescence::mode>; } &&
     (BOARD::QUIESCE_MODE != quiescence::mode::SINGLE_CORE || BOARD::CORE_COUNT == 1) &&
     (BOARD::QUIESCE_MODE != quiescence::mode::DOORBELL ||
-     (BOARD::CORE_COUNT > 1 && requires { { BOARD::quiesce() } -> std::same_as<bool>; }));
+     (BOARD::CORE_COUNT > 1 && requires(uint32_t ticket) {
+       { BOARD::quiesce() } -> std::same_as<bool>;
+       { BOARD::quiesce_request() } -> std::same_as<uint32_t>;
+       { BOARD::quiesce_done(ticket) } -> std::same_as<bool>;
+       { BOARD::quiesce_wait(ticket) } -> std::same_as<bool>;
+     }));
 
 template <typename BOARD>
 concept board_requires = board_quiescence<BOARD> && requires(uint32_t core, const char *text, uint64_t time) {

@@ -314,6 +314,25 @@ struct mock_kobj {
            desc.target_entry, desc.owner_generation, desc.target_generation};
     return true;
   }
+
+  // 呼出し経路が使う検査の口。実物 (kernel_object) の判定順と同じものを mock の表に掛ける。
+  // 実物の状態語と取消しは tests/descriptor_revoke_test.cpp が確かめる。
+  shizuku::object_error resolve_method_descriptor(uint32_t caller_id, uint32_t index,
+                                                  uint32_t caller_generation,
+                                                  descriptor_snapshot &out) const {
+    if (index >= METHOD_DESCRIPTOR_CAPACITY || caller_id >= OBJECT_COUNT)
+      return shizuku::object_error::BAD_DESCRIPTOR;
+    if (!snapshot_descriptor(caller_id, index, out))
+      return shizuku::object_error::STALE_DESCRIPTOR;
+    if (out.view.id == DESCRIPTOR_NONE || out.view.id >= OBJECT_COUNT)
+      return shizuku::object_error::BAD_DESCRIPTOR;
+    if (out.owner_generation != caller_generation)
+      return shizuku::object_error::STALE_DESCRIPTOR;
+    const uint32_t version = object_version(out.view.id);
+    if (version == 0 || out.target_generation != version)
+      return shizuku::object_error::STALE_DESCRIPTOR;
+    return shizuku::object_error::OK;
+  }
 };
 
 template <typename Adapter>

@@ -112,6 +112,9 @@ void quiesce_init(uint32_t core) {
 } // namespace
 
 bool rp2350_pico2::quiesce() { return g_quiescence.synchronize(); }
+uint32_t rp2350_pico2::quiesce_request() { return g_quiescence.request(); }
+bool rp2350_pico2::quiesce_done(uint32_t ticket) { return g_quiescence.done(ticket); }
+bool rp2350_pico2::quiesce_wait(uint32_t ticket) { return g_quiescence.wait(ticket); }
 uint32_t rp2350_pico2::quiesce_joined() { return g_quiescence.joined(); }
 bool rp2350_pico2::quiesce_priority_ok() {
   return irq_get_priority(SIO_IRQ_BELL) == exception_get_priority(PENDSV_EXCEPTION);

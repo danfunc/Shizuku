@@ -174,7 +174,22 @@ static_assert(KERNEL::thread_record_bytes() * KERNEL_OBJECT::THREAD_COUNT +
               sizeof(g_bookkeeping_storage),
               "bookkeeping arena must fit thread table and all per-thread ledgers");
 
+// 版が不一致なのに VALID な記述子と、逆リンクの壊れを見つけたら止まる。自己テストを
+// 同じ像に積むので既定で有効 (管理側の操作だけが払う)。-DSHIZUKU_DESCRIPTOR_AUDIT=0 で外す。
+#if !defined(SHIZUKU_DESCRIPTOR_AUDIT)
+#define SHIZUKU_DESCRIPTOR_AUDIT 1
+#endif
+template <> void KERNEL_OBJECT::audit_descriptors() const {
+  if constexpr (DIRECT_DESCRIPTORS) {
+#if SHIZUKU_DESCRIPTOR_AUDIT
+    if (!descriptors_consistent())
+      KERNEL::BOARD::panic("descriptor table: stale VALID entry or broken reverse link");
+#endif
+  }
+}
+
 template <> void KERNEL_OBJECT::init() {
+  reset_descriptor_links();
   for (uintptr_t id = 0; id < OBJECT_COUNT; ++id) {
     m_objects[id].seq = 0;
     m_objects[id].created = false;
@@ -441,6 +456,7 @@ uintptr_t KERNEL_OBJECT::create_object(uintptr_t id, uintptr_t entry,
   const bool replace = (flags & OBJECT_REPLACE) != 0;
   const char *taken_by = nullptr;
   {
+    grace_period<DIRECT_DESCRIPTORS> grace; // guard より先 = 錠を外してから待つ
     table_guard guard;
 #if defined(SHIZUKU_RP2040) && defined(SHIZUKU_BOOT_STAGE_TRACE) && SHIZUKU_BOOT_STAGE_TRACE > 0
     shizuku_boot_trace_phase(422);
@@ -490,6 +506,8 @@ uintptr_t KERNEL_OBJECT::create_object(uintptr_t id, uintptr_t entry,
         // 呼び先の version (generation) が上がるので、世代照合で STALE になる。
         for (auto &d : m_descriptors[id])
           invalidate_descriptor(d);
+        // 呼び先として指されている項目は REVOKED (STALE)。
+        revoke_descriptors_of(static_cast<uint32_t>(id));
       }
       for (uintptr_t method = 1; method < METHOD_COUNT; ++method)
         row_store(m_objects[id].methods[method], method_t{});
@@ -525,6 +543,11 @@ uintptr_t KERNEL_OBJECT::create_object(uintptr_t id, uintptr_t entry,
         }
       }
       row_write_end(m_objects[id]);
+      if (replace) {
+        audit_descriptors();
+        const uint32_t ticket = grace.arm();
+        set_retired_ticket(id, ticket); // 持ち主の DRAINING はこの番号の後で再利用
+      }
       return id;
     }
     taken_by = m_object_name[id];
@@ -615,6 +638,7 @@ uintptr_t KERNEL_OBJECT::grant_region(uintptr_t target, uintptr_t base,
     error = object_error::BAD_MEMORY;
     return 0;
   }
+  grace_period<DIRECT_DESCRIPTORS> grace; // guard より先 = 錠を外してから待つ
   table_guard guard;
   if (!m_objects[target].created) {
     error = object_error::BAD_OBJECT;
@@ -633,6 +657,9 @@ uintptr_t KERNEL_OBJECT::grant_region(uintptr_t target, uintptr_t base,
   row_store(m_objects[target].region_limit, limit);
   __atomic_store_n(&m_objects[target].generation, generation + 1u, __ATOMIC_RELEASE);
   row_write_end(m_objects[target]);
+  revoke_descriptors_of(static_cast<uint32_t>(target));
+  audit_descriptors();
+  grace.arm();
   return 1;
 }
 
@@ -646,6 +673,7 @@ uintptr_t KERNEL_OBJECT::export_method(uintptr_t method, uintptr_t entry,
     error = object_error::BAD_METHOD;
     return 0;
   }
+  grace_period<DIRECT_DESCRIPTORS> grace; // guard より先 = 錠を外してから待つ
   table_guard guard;
   if (self >= OBJECT_COUNT || !m_objects[self].created ||
       kernel_instance.current_object_generation() != object_generation(self)) {
@@ -665,6 +693,9 @@ uintptr_t KERNEL_OBJECT::export_method(uintptr_t method, uintptr_t entry,
   row_store(m_objects[self].methods[method], (method_t)entry);
   __atomic_store_n(&m_objects[self].generation, generation + 1u, __ATOMIC_RELEASE);
   row_write_end(m_objects[self]);
+  revoke_descriptors_of(static_cast<uint32_t>(self));
+  audit_descriptors();
+  grace.arm();
   return self;
 }
 
@@ -672,6 +703,19 @@ template <>
 uintptr_t KERNEL_OBJECT::create_method_descriptor(uintptr_t target_id,
                                                    uintptr_t method_index,
                                                    object_error &error) {
+  // 自分が差し替えられた直後は、前の持ち主の項目が猶予期間中のことがある。錠の前に待つ。
+  if constexpr (DIRECT_DESCRIPTORS) {
+    const uintptr_t owner = current_object(kernel_instance.current_thread_id());
+    bool draining = false;
+    if (owner < OBJECT_COUNT)
+      for (const auto &d : m_descriptors[owner])
+        draining |= sequence_snapshot::load(d.state) == DESCRIPTOR_DRAINING;
+    if (draining) {
+      const uint32_t ticket = retired_ticket(owner);
+      if (!grace_period<DIRECT_DESCRIPTORS>::done(ticket))
+        grace_period<DIRECT_DESCRIPTORS>::wait_for(ticket);
+    }
+  }
   table_guard guard;
   if (target_id >= OBJECT_COUNT || !m_objects[target_id].created) {
     error = object_error::BAD_OBJECT;
@@ -692,6 +736,13 @@ uintptr_t KERNEL_OBJECT::create_method_descriptor(uintptr_t target_id,
   if (m_objects[target_id].methods[method_index] == nullptr) {
     error = object_error::UNDECLARED_METHOD;
     return 0;
+  }
+  // handler の付替えは猶予期間の間だけ「拒否の旗は立ったが ID は旧いまま」になる。
+  if constexpr (DIRECT_DESCRIPTORS) {
+    if ((m_objects[target_id].native_call_flags & ROW_FLAG_NATIVE_CALL_DENIED) != 0) {
+      error = object_error::BAD_OBJECT;
+      return 0;
+    }
   }
   const uint32_t target_generation = row_version(m_objects[target_id]);
   if (target_generation == 0) {
@@ -718,9 +769,29 @@ uintptr_t KERNEL_OBJECT::create_method_descriptor(uintptr_t target_id,
     error = object_error::NOT_PRIVILEGED;
     return 0;
   }
+  // 猶予期間が終わった DRAINING は空きへ戻す (古い番号を後で見直さない)。
+  if constexpr (DIRECT_DESCRIPTORS) {
+    bool drained = false;
+    for (auto &d : m_descriptors[caller_id]) {
+      if (d.state != DESCRIPTOR_DRAINING) continue;
+      if (!drained && !grace_period<DIRECT_DESCRIPTORS>::done(retired_ticket(caller_id)))
+        break;
+      drained = true;
+      sequence_snapshot::store(d.callee, DESCRIPTOR_NONE);
+      sequence_snapshot::store(d.state, DESCRIPTOR_EMPTY);
+    }
+  }
   int free_slot = -1;
   for (int i = 0; i < (int)METHOD_DESCRIPTOR_CAPACITY; ++i) {
     auto &candidate = m_descriptors[caller_id][i];
+    if constexpr (DIRECT_DESCRIPTORS) {
+      // REVOKED は持ち主の世代の中で再利用しない。DRAINING は上で空きに戻るまで使わない。
+      if (sequence_snapshot::load(candidate.state) == DESCRIPTOR_EMPTY) {
+        free_slot = i;
+        break;
+      }
+      continue;
+    }
     const uint32_t seq = sequence_snapshot::load(candidate.seq);
     // Stale indices are never recycled within this owner generation: API 33
     // carries only the index, so reuse would turn an old handle into a new call.
@@ -1134,6 +1205,10 @@ template <> void KERNEL_OBJECT::set_native_handler_denial(uint32_t id, bool regi
     __atomic_store_n(&row.generation, generation + 1u, __ATOMIC_RELEASE);
   row_store(row.native_call_flags, next);
   row_write_end(row);
+  if (registered) {
+    revoke_descriptors_of(id); // 猶予期間は呼び手 (set_object_handler) が錠の外で待つ
+    audit_descriptors();
+  }
 }
 
 template <> SHIZUKU_HOT void KERNEL_OBJECT::table_lock() {

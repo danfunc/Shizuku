@@ -186,8 +186,15 @@ template <> void KERNEL::set_object_handler(uintptr_t entry_pc,
   // afterwards. Lock-free CALL_METHOD can see both rows denied during the switch.
   kernel_object_instance.table_lock();
   const uint32_t previous_object = m_object_svc_handler_object;
-  if (previous_object != object_id)
+  if (previous_object != object_id) {
     kernel_object_instance.set_native_handler_denial(object_id, true);
+    // 新しい handler を公開する前に、取り消した記述子の呼出しが抜けるのを待つ (錠の外で)。
+    if constexpr (KERNEL_OBJECT::DIRECT_DESCRIPTORS) {
+      kernel_object_instance.table_unlock();
+      KERNEL_OBJECT::grace_period<KERNEL_OBJECT::DIRECT_DESCRIPTORS>::synchronize();
+      kernel_object_instance.table_lock();
+    }
+  }
   m_object_svc_handler = entry_pc;
   m_object_svc_handler_object = object_id;
   if (previous_object != object_id)

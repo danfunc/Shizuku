@@ -10,6 +10,9 @@ struct mock_arch {
 };
 struct mock_kernel {
   using ARCH = mock_arch;
+  struct BOARD {
+    static constexpr auto QUIESCE_MODE = shizuku::quiescence::mode::NONE;
+  };
   struct call_ledger_entry {};
   static constexpr unsigned CORE_COUNT = 2;
 };

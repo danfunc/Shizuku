@@ -409,17 +409,28 @@ assert view_desc.index('load(desc.target_generation)') < view_desc.index('read_e
 pub = ko.split('bool publish_descriptor(')[1].split('// 項目を無効にする')[0]
 assert pub.index('write_begin(desc.seq)') < pub.index('store(desc.target_entry')
 assert pub.index('store(desc.callee') < pub.index('write_end(desc.seq)')
+# 状態語の構成: 中身を書き終えてから VALID を release で公開し、逆リンクにつなぐ。
+assert pub.index('store(desc.callee') < pub.index('__atomic_store_n(&desc.state, DESCRIPTOR_VALID, __ATOMIC_RELEASE)')
+assert pub.index('DESCRIPTOR_VALID, __ATOMIC_RELEASE') < pub.index('link_descriptor(')
 nc = (root / 'internal_headers/shizuku/native_call.hpp').read_text()
 call_desc = nc.split('inline bool try_call_descriptor_in_place(')[1].split('inline void call_descriptor_in_place(')[0]
 call_desc_wrapper = nc.split('inline void call_descriptor_in_place(')[1].split('template <class K, class KObj>')[0]
 assert 'try_call_descriptor_in_place<K, KObj>(kernel, thread, context, kobj, core)' in call_desc_wrapper
 assert 'row' not in call_desc and 'kobj.row_id' not in call_desc and 'callee_row' not in call_desc
-assert 'enter_in_place<K, KObj>(' in call_desc and 'kobj.snapshot_descriptor(caller_id, index, desc)' in call_desc
+assert 'enter_in_place<K, KObj>(' in call_desc
+assert 'kobj.resolve_method_descriptor(caller_id, index, caller_generation, desc)' in call_desc
+# 猶予期間のある構成の引きは状態語の acquire を 1 回だけ行い、VALID を確かめてから中身を読む。
+resolve = ko.split('inline object_error resolve_method_descriptor(')[1].split('inline bool snapshot_descriptor(')[0]
+direct = resolve.split('if constexpr (DIRECT_DESCRIPTORS) {')[1].split('if (!snapshot_descriptor')[0]
+assert direct.count('__atomic_load_n(&desc.state, __ATOMIC_ACQUIRE)') == 1
+assert direct.index('__atomic_load_n(&desc.state') < direct.index('desc.owner_generation') < direct.index('copy_descriptor(desc, out)')
+assert direct.count('object_version(callee)') == 1 and 'read_begin' not in direct
+assert 'while' not in resolve and 'for ' not in resolve and 'table_lock' not in resolve
 # trap 内の desc call 経路に表の錠 (table_lock) や LR/SC (cas32)、後方分岐の再試行ループが無いこと
 assert 'table_lock' not in call_desc and 'table_unlock' not in call_desc
 assert 'cas32' not in call_desc and 'lr.w' not in call_desc and 'sc.w' not in call_desc
 assert 'while' not in call_desc and 'for ' not in call_desc and 'goto' not in call_desc
-assert call_desc.count('kobj.object_version(callee)') == 1
+assert 'object_version' not in call_desc  # 版照合は resolve_method_descriptor にある
 enter_body = nc.split('inline kernel_error enter_in_place(')[1].split('// CALL_METHOD (4)')[0]
 assert 'row.' not in enter_body and 'kobj.' not in enter_body  # 入場は形 (view) だけを読む
 
@@ -435,6 +446,11 @@ assert 'm_objects[id].generation,\n                             current_generati
 aff = hd.split('uintptr_t KERNEL_OBJECT::set_object_affinity(uintptr_t id, uintptr_t cores,')[1].split(
     'template <> SHIZUKU_HOT SHIZUKU_SVC_RAM uintptr_t KERNEL_OBJECT::object_region_base')[0]
 assert 'generation' not in aff  # アフィニティの書き換えは版を上げない
+# 版を上げる書き手 (init 以外) は記述子を取り消し、錠の外で猶予期間を待つ。
+assert hd.count('revoke_descriptors_of(') == 4  # 差し替え・GRANT_REGION・EXPORT_METHOD・handler の付替え
+assert hd.count('grace_period<DIRECT_DESCRIPTORS> grace;') == 3
+for chunk in hd.split('grace_period<DIRECT_DESCRIPTORS> grace;')[1:]:
+    assert chunk.lstrip().split('\n')[1].strip() == 'table_guard guard;'  # 破棄は錠を外した後
 
 boot_src = (root / 'modules/esp_idf_support/c6/early_boot.cpp').read_text()
 assert 'shizuku_c6_thread1_diag' in boot_src

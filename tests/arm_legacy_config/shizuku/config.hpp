@@ -22,6 +22,9 @@ class arm_legacy_host_board {
   // この試験は猶予期間を使わないので、呼ばれたら他の未対応の口と同じく落とす。
   static constexpr auto QUIESCE_MODE = shizuku::quiescence::mode::DOORBELL;
   static bool quiesce() { std::abort(); }
+  static uint32_t quiesce_request() { std::abort(); }
+  static bool quiesce_done(uint32_t) { std::abort(); }
+  static bool quiesce_wait(uint32_t) { std::abort(); }
   static void init(uint32_t) {}
   static uint32_t core_num() { return 0; }
   static void launch_core(void (*)()) {}

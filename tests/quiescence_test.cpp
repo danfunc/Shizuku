@@ -342,6 +342,9 @@ struct BoardDoorbellOk {
   static constexpr q::mode QUIESCE_MODE = q::mode::DOORBELL;
   static constexpr uint32_t CORE_COUNT = 2;
   static inline int quiesce_calls = 0;
+  static uint32_t quiesce_request() { return 0; }
+  static bool quiesce_done(uint32_t) { return true; }
+  static bool quiesce_wait(uint32_t) { return true; }
   static bool quiesce() {
     ++quiesce_calls;
     return true;

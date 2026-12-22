@@ -149,6 +149,39 @@ private:
 };
 
 // 共通側の呼び口。BOARD::QUIESCE_MODE は board concept が必須にしている。
+// 管理側は「状態を書く → request() (表の錠の中でよい) → 錠を外す → wait()」の順で使う。
+// SINGLE_CORE は待つ相手が居ないので、番号は使わず compiler の順序だけを固定する。
+template <class BOARD>
+inline uint32_t request()
+  requires(BOARD::QUIESCE_MODE != mode::NONE)
+{
+  if constexpr (BOARD::QUIESCE_MODE == mode::DOORBELL) {
+    return BOARD::quiesce_request();
+  } else {
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    return 0;
+  }
+}
+template <class BOARD>
+inline bool done(uint32_t ticket)
+  requires(BOARD::QUIESCE_MODE != mode::NONE)
+{
+  if constexpr (BOARD::QUIESCE_MODE == mode::DOORBELL)
+    return BOARD::quiesce_done(ticket);
+  else
+    return true;
+}
+template <class BOARD>
+inline bool wait(uint32_t ticket)
+  requires(BOARD::QUIESCE_MODE != mode::NONE)
+{
+  if constexpr (BOARD::QUIESCE_MODE == mode::DOORBELL) {
+    return BOARD::quiesce_wait(ticket);
+  } else {
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    return true;
+  }
+}
 template <class BOARD>
 inline bool synchronize()
   requires(BOARD::QUIESCE_MODE != mode::NONE)

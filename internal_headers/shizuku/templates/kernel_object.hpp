@@ -1,6 +1,7 @@
 #ifndef SHIZUKU_TEMPLATES_KERNEL_OBJECT_HPP
 #define SHIZUKU_TEMPLATES_KERNEL_OBJECT_HPP
 #include <cstdint>
+#include "shizuku/quiescence.hpp"
 #include "shizuku/hot.hpp"
 #include "shizuku/kernel_abi.hpp"
 #include "shizuku/object_api.hpp"
@@ -318,6 +319,9 @@ public:
   //   ★持ち主 (owner_object) は持たない: 表が持ち主ごとなので、項目の位置が持ち主を決める。
   //   ★created / 入口 0 の検査は呼出し側に残さない: 作成 (create_method_descriptor) が
   //     「呼び先が created、かつ methods[index] != nullptr」を確かめてから項目を公開する。
+  // ★猶予期間のある構成 (QUIESCE_MODE != NONE) は seqlock を使わない。状態語 state が VALID の
+  //   間だけ中身を読み、中身は「誰も VALID を見ていないと分かった項目」にしか書かない。
+  //   NONE (RP2040) は従来の seqlock (seq) と版照合のまま。
   struct method_descriptor_entry {
     uintptr_t target_entry;
     uintptr_t parent_handler_entry;
@@ -329,7 +333,59 @@ public:
     uint8_t callee;
     uint8_t parent_handler_object;
     uint8_t attributes;
-    uint32_t seq;
+    union {
+      uint32_t seq;
+      uint32_t state; // DESCRIPTOR_EMPTY / VALID / REVOKED / DRAINING
+    };
+  };
+  static constexpr bool DIRECT_DESCRIPTORS =
+      KERNEL::BOARD::QUIESCE_MODE != shizuku::quiescence::mode::NONE;
+  // EMPTY: 一度も使っていない (BAD)。VALID: 呼べる。REVOKED: 呼び先が変わった (STALE)。
+  // この番号は持ち主の世代の中では再利用しない。DRAINING: 持ち主の差し替えで無効 (BAD)。
+  // 猶予期間が終わるまで再利用しない。
+  static constexpr uint32_t DESCRIPTOR_EMPTY = 0;
+  static constexpr uint32_t DESCRIPTOR_VALID = 1;
+  static constexpr uint32_t DESCRIPTOR_REVOKED = 2;
+  static constexpr uint32_t DESCRIPTOR_DRAINING = 3;
+  // 逆リンク: 呼び先 → それを指す VALID な項目の双方向リスト。リンクの値は
+  //   項目番号 (持ち主 × 容量 + index) + 1。0 が「無し」なので、0 初期化のままで空の表になる。
+  static constexpr uint16_t NO_LINK = 0;
+  static_assert(OBJECT_COUNT_T * METHOD_DESCRIPTOR_CAPACITY < 0xFFFF);
+  template <bool ENABLED, class = void> struct descriptor_links {
+    uint16_t head[OBJECT_COUNT_T];
+    uint16_t next[OBJECT_COUNT_T * METHOD_DESCRIPTOR_CAPACITY];
+    uint16_t prev[OBJECT_COUNT_T * METHOD_DESCRIPTOR_CAPACITY];
+    uint32_t retired[OBJECT_COUNT_T]; // 持ち主ごとの、DRAINING を再利用してよくなる番号
+  };
+  template <class UNUSED> struct descriptor_links<false, UNUSED> {};
+  // 表を書き換えたメソッドが返る前の猶予期間。table_guard より先に宣言すると、
+  // 破棄は錠を外した後になる (= 錠を持たずに待つ)。NONE では何もしない。
+  template <bool ENABLED, class = void> struct grace_period {
+    uint32_t ticket = 0;
+    bool armed = false;
+    grace_period() = default;
+    grace_period(const grace_period &) = delete;
+    // 状態を書いた後に呼ぶ。自分で何も取り消さなかった場合も呼ぶ (先に取り消した
+    // 別の管理側の猶予期間が、まだ終わっていないかもしれない)。
+    uint32_t arm() {
+      ticket = shizuku::quiescence::request<typename KERNEL::BOARD>();
+      armed = true;
+      return ticket;
+    }
+    // handler.cpp / dispatch.cpp の明示的特殊化 (非テンプレート文脈) からも呼べる口。
+    static bool done(uint32_t t) { return shizuku::quiescence::done<typename KERNEL::BOARD>(t); }
+    static void wait_for(uint32_t t) { shizuku::quiescence::wait<typename KERNEL::BOARD>(t); }
+    static void synchronize() { shizuku::quiescence::synchronize<typename KERNEL::BOARD>(); }
+    ~grace_period() {
+      if (armed)
+        shizuku::quiescence::wait<typename KERNEL::BOARD>(ticket);
+    }
+  };
+  template <class UNUSED> struct grace_period<false, UNUSED> {
+    uint32_t arm() { return 0; }
+    static bool done(uint32_t) { return true; }
+    static void wait_for(uint32_t) {}
+    static void synchronize() {}
   };
   static constexpr uint8_t DESCRIPTOR_NONE = 0xFF;
   static_assert(OBJECT_COUNT_T < DESCRIPTOR_NONE,
@@ -356,11 +412,30 @@ public:
   // 記述子の引きと検査 (index・持ち主の世代・呼び先の version)。
   // 順序: index / 持ち主の範囲 (BAD) → seq 奇数 (STALE) → 無効 (BAD) → 持ち主の世代 (STALE) → 呼び先の version (STALE)。
   // 呼び先の行を読むのは version の 1 語だけ (種別・窓などは項目の写しを使う)。
+  //   猶予期間のある構成の順序: index / 持ち主の範囲 (BAD) → 状態 (REVOKED は STALE、他は BAD)
+  //   → 持ち主の世代 (STALE) → 呼び先の version (STALE)。seqlock も再試行も無い。
   [[gnu::always_inline]] inline object_error resolve_method_descriptor(
       uint32_t caller_id, uint32_t index, uint32_t caller_generation,
       descriptor_snapshot &out) const {
     if (index >= METHOD_DESCRIPTOR_CAPACITY || caller_id >= OBJECT_COUNT_T)
       return object_error::BAD_DESCRIPTOR;
+    if constexpr (DIRECT_DESCRIPTORS) {
+      const auto &desc = m_descriptors[caller_id][index];
+      // acquire: 対は publish_descriptor の release store。VALID を見たら中身も揃っている。
+      // 中身の書換えは猶予期間の後だけなので、この例外を抜けるまで変わらない。
+      const uint32_t state = __atomic_load_n(&desc.state, __ATOMIC_ACQUIRE);
+      if (state != DESCRIPTOR_VALID)
+        return state == DESCRIPTOR_REVOKED ? object_error::STALE_DESCRIPTOR
+                                           : object_error::BAD_DESCRIPTOR;
+      if (desc.owner_generation != caller_generation)
+        return object_error::STALE_DESCRIPTOR;
+      const uint32_t callee = desc.callee;
+      const uint32_t version = object_version(callee);
+      if (version == 0 || desc.target_generation != version)
+        return object_error::STALE_DESCRIPTOR;
+      copy_descriptor(desc, out);
+      return object_error::OK;
+    }
     if (!snapshot_descriptor(caller_id, index, out))
       return object_error::STALE_DESCRIPTOR;
     const uint32_t callee = out.view.id;
@@ -376,6 +451,13 @@ public:
   [[gnu::always_inline]] inline bool snapshot_descriptor(
       uint32_t owner, uint32_t index, descriptor_snapshot &out) const {
     const auto &desc = m_descriptors[owner][index];
+    if constexpr (DIRECT_DESCRIPTORS) {
+      // 診断と試験用 (呼出し経路は resolve_method_descriptor)。VALID の項目だけ写す。
+      if (__atomic_load_n(&desc.state, __ATOMIC_ACQUIRE) != DESCRIPTOR_VALID)
+        return false;
+      copy_descriptor(desc, out);
+      return true;
+    }
     using namespace sequence_snapshot;
     const uint32_t before = read_begin(desc.seq);
     if (before & 1u) return false;
@@ -392,6 +474,22 @@ public:
     out.owner_generation = load(desc.owner_generation);
     out.target_generation = load(desc.target_generation);
     return read_end(desc.seq, before);
+  }
+  // VALID を確かめた項目の中身を写す (素の load。書き手と重ならないことは状態と猶予期間が保証する)。
+  [[gnu::always_inline]] inline static void copy_descriptor(
+      const method_descriptor_entry &desc, descriptor_snapshot &out) {
+    const uint8_t attributes = desc.attributes;
+    out.view = callee_view{desc.callee,
+                           object_kind(attributes & DESCRIPTOR_KIND_MASK),
+                           desc.parent_handler_object,
+                           desc.parent_handler_entry,
+                           desc.instance_generation,
+                           (attributes & DESCRIPTOR_PRIVILEGED) != 0,
+                           desc.region_base, desc.region_limit,
+                           (attributes & DESCRIPTOR_NATIVE_ROUTE) != 0};
+    out.target_entry = desc.target_entry;
+    out.owner_generation = desc.owner_generation;
+    out.target_generation = desc.target_generation;
   }
   // 呼び先の行から入場の形を作る (CALL_METHOD と、作成時の写しの元)。
   template <class Row> callee_view view_of_row(uint32_t id, const Row &row) const {
@@ -416,7 +514,13 @@ public:
                           uintptr_t target_entry, uint32_t owner_generation) {
     const object_t &row = m_objects[callee_id];
     using namespace sequence_snapshot;
-    if (!write_begin(desc.seq)) return false;
+    if constexpr (DIRECT_DESCRIPTORS) {
+      // 空きの項目にだけ書く。DRAINING の猶予期間が終わったことは呼出し側が確かめる。
+      const uint32_t state = load(desc.state);
+      if (state != DESCRIPTOR_EMPTY && state != DESCRIPTOR_DRAINING) return false;
+    } else {
+      if (!write_begin(desc.seq)) return false;
+    }
     store(desc.target_entry, target_entry);
     store(desc.parent_handler_entry, row.parent_handler_entry);
     store(desc.owner_generation, owner_generation);
@@ -430,17 +534,128 @@ public:
     store(desc.attributes, attributes);
     store(desc.parent_handler_object, static_cast<uint8_t>(row.parent_handler_object));
     store(desc.callee, static_cast<uint8_t>(callee_id));
-    write_end(desc.seq);
+    if constexpr (DIRECT_DESCRIPTORS) {
+      __atomic_store_n(&desc.state, DESCRIPTOR_VALID, __ATOMIC_RELEASE);
+      link_descriptor(descriptor_number(desc), static_cast<uint32_t>(callee_id));
+    } else {
+      write_end(desc.seq);
+    }
     return true;
   }
   // 項目を無効にする (持ち主の差し替え・初期化)。
   // 削除は無効化 (callee=DESCRIPTOR_NONE 等) してから seq を進める。
-  static void invalidate_descriptor(method_descriptor_entry &desc) {
+  // 猶予期間のある構成では中身に触れない (読んでいるコアが居るかもしれない)。一度使った項目は
+  // DRAINING にする。表の錠の中 (か起動時・試験) で呼ぶ。
+  void invalidate_descriptor(method_descriptor_entry &desc) {
     using namespace sequence_snapshot;
-    if (!write_begin(desc.seq)) return;
-    store(desc.callee, DESCRIPTOR_NONE);
-    write_end(desc.seq);
+    if constexpr (DIRECT_DESCRIPTORS) {
+      const uint32_t state = load(desc.state);
+      if (state == DESCRIPTOR_EMPTY) {
+        store(desc.callee, DESCRIPTOR_NONE);
+        return;
+      }
+      if (state == DESCRIPTOR_VALID)
+        unlink_descriptor(descriptor_number(desc), desc.callee);
+      __atomic_store_n(&desc.state, DESCRIPTOR_DRAINING, __ATOMIC_RELEASE);
+    } else {
+      if (!write_begin(desc.seq)) return;
+      store(desc.callee, DESCRIPTOR_NONE);
+      write_end(desc.seq);
+    }
   }
+  // ---- 逆リンクと取消し (すべて表の錠の中) -----------------------------------
+  uint32_t descriptor_number(const method_descriptor_entry &desc) const {
+    return static_cast<uint32_t>(&desc - &m_descriptors[0][0]);
+  }
+  method_descriptor_entry &descriptor_at(uint32_t number) {
+    return m_descriptors[number / METHOD_DESCRIPTOR_CAPACITY][number % METHOD_DESCRIPTOR_CAPACITY];
+  }
+  void reset_descriptor_links() {
+    if constexpr (DIRECT_DESCRIPTORS) {
+      for (auto &head : m_links.head) head = NO_LINK;
+      for (auto &next : m_links.next) next = NO_LINK;
+      for (auto &prev : m_links.prev) prev = NO_LINK;
+      for (auto &ticket : m_links.retired) ticket = 0;
+    }
+  }
+  void link_descriptor(uint32_t number, uint32_t callee) {
+    if constexpr (DIRECT_DESCRIPTORS) {
+      const uint16_t first = m_links.head[callee];
+      const uint16_t link = static_cast<uint16_t>(number + 1u);
+      m_links.next[number] = first;
+      m_links.prev[number] = NO_LINK;
+      if (first != NO_LINK) m_links.prev[first - 1u] = link;
+      m_links.head[callee] = link;
+    }
+  }
+  void unlink_descriptor(uint32_t number, uint32_t callee) {
+    if constexpr (DIRECT_DESCRIPTORS) {
+      const uint16_t next = m_links.next[number];
+      const uint16_t prev = m_links.prev[number];
+      if (prev != NO_LINK) m_links.next[prev - 1u] = next;
+      else m_links.head[callee] = next;
+      if (next != NO_LINK) m_links.prev[next - 1u] = prev;
+      m_links.next[number] = NO_LINK;
+      m_links.prev[number] = NO_LINK;
+    }
+  }
+  // 呼び先 callee を指す項目を全部 REVOKED にする。呼び先の写しの元を書き換える操作は
+  // 必ずこれを呼び、猶予期間 (grace_period) を経てから返る。
+  void revoke_descriptors_of(uint32_t callee) {
+    if constexpr (DIRECT_DESCRIPTORS) {
+      uint16_t link = m_links.head[callee];
+      while (link != NO_LINK) {
+        const uint32_t number = link - 1u;
+        const uint16_t next = m_links.next[number];
+        __atomic_store_n(&descriptor_at(number).state, DESCRIPTOR_REVOKED, __ATOMIC_RELEASE);
+        m_links.next[number] = NO_LINK;
+        m_links.prev[number] = NO_LINK;
+        link = next;
+      }
+      m_links.head[callee] = NO_LINK;
+    }
+  }
+  // 版照合を外すと取消し漏れが素通りになるので、書き手の後で表全体を確かめる (管理側の費用)。
+  // 「呼び先の版が写しと違うのに VALID」と、逆リンクの欠落・過剰を見つけたら false。
+  bool descriptors_consistent() const {
+    if constexpr (DIRECT_DESCRIPTORS) {
+      uint32_t valid = 0, linked = 0;
+      for (uint32_t owner = 0; owner < OBJECT_COUNT_T; ++owner) {
+        for (const auto &desc : m_descriptors[owner]) {
+          if (desc.state != DESCRIPTOR_VALID) continue;
+          ++valid;
+          if (desc.callee >= OBJECT_COUNT_T ||
+              desc.target_generation != m_objects[desc.callee].generation)
+            return false;
+        }
+      }
+      for (uint32_t callee = 0; callee < OBJECT_COUNT_T; ++callee) {
+        uint16_t before = NO_LINK;
+        for (uint16_t link = m_links.head[callee]; link != NO_LINK;
+             link = m_links.next[link - 1u]) {
+          const uint32_t number = link - 1u;
+          const auto &desc = m_descriptors[number / METHOD_DESCRIPTOR_CAPACITY]
+                                          [number % METHOD_DESCRIPTOR_CAPACITY];
+          if (++linked > valid || desc.state != DESCRIPTOR_VALID || desc.callee != callee ||
+              m_links.prev[number] != before)
+            return false;
+          before = link;
+        }
+      }
+      return valid == linked;
+    }
+    return true;
+  }
+  void set_retired_ticket(uint32_t owner, uint32_t ticket) {
+    if constexpr (DIRECT_DESCRIPTORS)
+      __atomic_store_n(&m_links.retired[owner], ticket, __ATOMIC_RELEASE);
+  }
+  uint32_t retired_ticket(uint32_t owner) const {
+    if constexpr (DIRECT_DESCRIPTORS)
+      return __atomic_load_n(&m_links.retired[owner], __ATOMIC_ACQUIRE);
+    return 0;
+  }
+  void audit_descriptors() const;
   // そのオブジェクトを走らせるときの保護指定 (PROTECTION_*)。直接 call (記述子経路) も
   // 通常の CALL と同じく、呼び先オブジェクトの設定を呼び出し時に引く。
   uint32_t object_protection(uintptr_t id) const;
@@ -890,6 +1105,7 @@ private:
   // 記述子の表: [持ち主][index]。行の外に出した平坦な配列なので、持ち主の行を引かずに
   // (持ち主 × 16 + index) × 16 バイトのシフトだけで項目に届く。
   method_descriptor_entry m_descriptors[OBJECT_COUNT][METHOD_DESCRIPTOR_CAPACITY];
+  [[no_unique_address]] descriptor_links<DIRECT_DESCRIPTORS> m_links;
   // スレッドごとの「どのオブジェクトのために作ったか」。方針側の台帳なのでここ。
   uint16_t m_thread_object[THREAD_COUNT];
   // 停止要求が出ているスレッド。★要求と回収を分けるための旗 (D55)。
