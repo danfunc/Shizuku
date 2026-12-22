@@ -133,6 +133,9 @@ public:
 
   /* Opens exactly what the code about to run may touch. Every trap exit calls it. */
   static void commit_protection(uint64_t exit_cs);
+  /* A grant is read-only, and CR0.WP makes that bind the kernel too, so every
+   * trap entry makes the page writable again before the kernel stores anything. */
+  static void close_grant();
 
   static constexpr bool region_range_representable(uintptr_t base, uintptr_t limit) {
     return shizuku::arch::x86_64::policy::grant_representable(base, limit);

@@ -71,6 +71,7 @@ TrapFrame* finish_trap() {
  * which is abandoned by leaving through first_return. */
 [[noreturn]] void user_fault(TrapFrame* tf, uint64_t cr2) {
   g_trap_privilege.enter(tf->cs);
+  shizuku::archs::x86_64::close_grant();
   auto* ctx = shizuku::kernel_instance.current_context();
   ctx->frame = *tf;
   ctx->sp = &ctx->frame;
@@ -86,6 +87,7 @@ TrapFrame* finish_trap() {
 
 extern "C" TrapFrame* shizuku_x86_64_syscall_dispatch(TrapFrame* ist_tf) {
   g_trap_privilege.enter(ist_tf->cs);
+  shizuku::archs::x86_64::close_grant();
   auto* ctx = shizuku::kernel_instance.current_context();
   ctx->frame = *ist_tf;
   ctx->sp = &ctx->frame;
@@ -110,6 +112,7 @@ extern "C" TrapFrame* shizuku_x86_64_timer_dispatch(TrapFrame* ist_tf) {
     g_trap_privilege.leave();
     return ist_tf;
   }
+  shizuku::archs::x86_64::close_grant();
   auto* ctx = shizuku::kernel_instance.current_context();
   ctx->frame = *ist_tf;
   ctx->sp = &ctx->frame;

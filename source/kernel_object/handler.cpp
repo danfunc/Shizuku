@@ -170,7 +170,7 @@ static_assert(BOOKKEEPING_BYTES == 16 * 1024 && OBJECT_ARENA_BYTES == 56 * 1024,
 #else
 static_assert(BOOKKEEPING_BYTES == 64 * 1024 &&
                   (OBJECT_ARENA_BYTES == 128 * 1024 ||
-                   (sizeof(void *) > 4 && OBJECT_ARENA_BYTES == 4 * 1024 * 1024)),
+                   (sizeof(void *) > 4 && OBJECT_ARENA_BYTES == 3 * 1024 * 1024)),
               "default capacities");
 #endif
 inline constexpr size_t kBookkeepingStorageBytes =

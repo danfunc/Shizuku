@@ -19,19 +19,31 @@ policy::WindowSet g_open;
 /* The object windows bounds_table last wrote. */
 x86_64::protection_image g_image;
 
+/* The only pages a window may change: kernel data outside the descriptor tables
+ * and trap stacks, and device space below 4 GiB. Never text or rodata, whatever
+ * the window claims. */
+bool may_open(uint64_t page) {
+  const auto& s = paging::kernel_sections();
+  const bool data = page >= s.data_start && page < s.bss_end &&
+                    !(page >= s.supervisor_start && page < s.supervisor_end);
+  const bool device = x86_64::mmio_permitted({static_cast<uintptr_t>(page),
+                                              static_cast<uintptr_t>(page) + 1});
+  return (data || device) && paging::data_page(page);
+}
+
 void close_pages(const policy::Window& w) {
   for (uint64_t page = w.base; page < w.limit; page += policy::kUserPageBytes) {
-    paging::set_user_access(page, false, true);
+    if (may_open(page)) {
+      paging::set_user_access(page, false, true);
+    }
   }
 }
 
-/* Only kernel data pages outside the descriptor tables and trap stacks are ever
- * opened, whatever the window claims. */
-bool may_open(uint64_t page) {
-  const auto& s = paging::kernel_sections();
-  return page >= s.data_start && page < s.bss_end &&
-         !(page >= s.supervisor_start && page < s.supervisor_end) &&
-         paging::data_page(page);
+void close_all() {
+  close_pages(g_open.stack);
+  close_pages(g_open.data);
+  close_pages(g_open.mmio);
+  close_pages(g_open.grant);
 }
 
 void open_pages(const policy::Window& w) {
@@ -148,15 +160,22 @@ void x86_64::commit_protection(uint64_t exit_cs) {
     return;
   }
   /* Close everything first so that overlapping windows end up open. */
-  close_pages(g_open.stack);
-  close_pages(g_open.data);
-  close_pages(g_open.mmio);
-  close_pages(g_open.grant);
+  close_all();
   open_pages(next.grant);
   open_pages(next.mmio);
   open_pages(next.data);
   open_pages(next.stack);
   g_open = next;
+}
+
+void x86_64::close_grant() {
+  if (g_open.grant.limit == 0) {
+    return;
+  }
+  /* Windows may share pages with the grant, so drop the whole set; the exit
+   * reopens it. */
+  close_all();
+  g_open = {};
 }
 
 bool x86_64::user_range_allowed(uintptr_t address, uintptr_t bytes, bool write) {

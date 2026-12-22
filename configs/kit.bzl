@@ -31,7 +31,7 @@ def config_substitutions(arch, chip, board, ble = False):
         return _CONFIG_COMMON | {
             "${SHIZUKU_CPU_COUNT}": "1",
             "${SHIZUKU_MEMORY_MANAGER}": "shizuku::memory_managers::freestanding",
-            "${SHIZUKU_OBJECT_ARENA_BYTES}": "4194304",
+            "${SHIZUKU_OBJECT_ARENA_BYTES}": "3145728",
             "${SHIZUKU_THREAD_STACK_BYTES}": "65536",
             "${SHIZUKU_BOOT_STACK_BYTES}": "65536",
             "${SHIZUKU_BOOT_STACK_ALIGN}": "4096",

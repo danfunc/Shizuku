@@ -211,6 +211,7 @@ void check_reregistration() {
 void check_grant() {
   if (!create(kWorker, shizuku::method_entry<ARCH, &read_entry>())) return;
   g_grant.word = 41;
+  g_mine.word = 51;
   const auto grant = [](uintptr_t base, uintptr_t limit) {
     return ARCH::syscall(static_cast<uintptr_t>(object_api::GRANT_REGION), kWorker, base,
                          limit)
@@ -221,6 +222,15 @@ void check_grant() {
   if (create(kWorker, shizuku::method_entry<ARCH, &write_entry>()))
     expect_fault("U write of a granted page faults", kWorker, addr(&g_grant.word),
                  kUserWrite, addr(&g_grant.word));
+  /* A grant over text must not change what text maps as. */
+  const uintptr_t text_page = reinterpret_cast<uintptr_t>(&read_entry) & ~uintptr_t{4095};
+  report("grant a text page", grant(text_page, text_page + 4095) == 0, 0, 1);
+  if (create(kWorker, shizuku::method_entry<ARCH, &read_entry>())) {
+    expect_value("U runs with a grant over text", kWorker, addr(&g_mine.word), 51);
+    if (create(kWorker, shizuku::method_entry<ARCH, &write_entry>()))
+      expect_fault("text stays read-only after that grant", kWorker, text_page, kUserWrite,
+                   text_page);
+  }
   report("revoke the grant", grant(0, 0) == 0, 0, 1);
   if (create(kWorker, shizuku::method_entry<ARCH, &read_entry>()))
     expect_fault("a revoked grant is closed", kWorker, addr(&g_grant.word), kUserRead,

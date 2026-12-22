@@ -47,6 +47,10 @@ SECTIONS
         __bss_end = .;
     }
 
+    /* The loader takes the image with one AllocateAddress; OVMF holds memory
+     * from 8 MiB up. */
+    ASSERT(__bss_end <= 0x800000, "kernel image reaches firmware memory")
+
     /DISCARD/ : {
         *(.eh_frame*)
         *(.note*)
