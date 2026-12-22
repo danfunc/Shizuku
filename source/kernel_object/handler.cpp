@@ -1184,6 +1184,18 @@ uintptr_t KERNEL_OBJECT::declare_name(uintptr_t name, object_error &error) {
     error = object_error::BAD_OBJECT;
     return 0;
   }
+  // 非特権が渡す名前は後でカーネルが読む。検査できる arch では、読めない番地を断る。
+  const auto readable = [&]<class A>() {
+    if constexpr (requires { A::user_string_allowed(name, name); })
+      return object_protection(self) != PROTECTION_UNPRIVILEGED ||
+             A::user_string_allowed(name, 256);
+    else
+      return true;
+  };
+  if (!readable.template operator()<ARCH>()) {
+    error = object_error::BAD_OBJECT;
+    return 0;
+  }
   // 付け直しは断る。控えた名が別物を指すようになると、名前を頼りにした側が
   // 静かに間違った相手を掴む。
   table_guard guard;
