@@ -28,6 +28,7 @@ alignas(16) uint8_t g_ist2_stack[kIstStackSize];  // NMI
 alignas(16) uint8_t g_ist3_stack[kIstStackSize];  // #MC
 alignas(16) uint8_t g_ist4_stack[kIstStackSize];  // int 0x80 syscall
 alignas(16) uint8_t g_ist5_stack[kIstStackSize];  // LAPIC timer preemption
+alignas(16) uint8_t g_rsp0_stack[kIstStackSize];  // RSP0: non-IST entry from CPL3
 
 alignas(16) Tss64 g_tss{};
 alignas(16) uint64_t g_gdt[7]{};
@@ -54,9 +55,9 @@ void write_tss_descriptor(uint64_t base, uint32_t limit) {
 
 extern "C" void shizuku_x86_64_load_gdt_tss(const Gdtr* gdtr, uint16_t tss_selector);
 
-void init(uint64_t initial_rsp0) {
+void init() {
     g_tss = Tss64{};
-    g_tss.rsp[0] = initial_rsp0;
+    g_tss.rsp[0] = stack_top(g_rsp0_stack);
     g_tss.ist[kIstDoubleFault - 1] = stack_top(g_ist1_stack);
     g_tss.ist[kIstNmi - 1] = stack_top(g_ist2_stack);
     g_tss.ist[kIstMachineCheck - 1] = stack_top(g_ist3_stack);
@@ -84,6 +85,10 @@ void set_rsp0(uint64_t new_rsp0) {
 
 uint64_t rsp0() {
     return g_tss.rsp[0];
+}
+
+StackRange exception_stack_range() {
+    return {reinterpret_cast<uint64_t>(g_rsp0_stack), stack_top(g_rsp0_stack)};
 }
 
 StackRange ist_stack_range(uint8_t ist_index) {

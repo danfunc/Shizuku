@@ -28,7 +28,8 @@ struct StackRange {
     uint64_t top;
 };
 
-void init(uint64_t rsp0);
+void init();
+StackRange exception_stack_range();
 void set_rsp0(uint64_t rsp0);
 uint64_t rsp0();
 StackRange ist_stack_range(uint8_t ist_index);

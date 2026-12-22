@@ -15,7 +15,6 @@
 #include "boards/x86_64_qemu/x86_64_qemu.hpp"
 
 extern "C" {
-extern uint8_t _shizuku_boot_stack_top[];
 extern uint8_t __text_start[];
 extern uint8_t __text_end[];
 extern uint8_t __rodata_start[];
@@ -143,8 +142,7 @@ extern "C" [[noreturn]] void shizuku_x86_64_kmain(
         fail_boot("usable_ram_bytes is zero");
     }
 
-    const uint64_t boot_rsp0 = reinterpret_cast<uint64_t>(_shizuku_boot_stack_top);
-    gdt::init(boot_rsp0);
+    gdt::init();
     const gdt::StackRange ist1 = gdt::ist_stack_range(gdt::kIstDoubleFault);
     com1::write_str("gdt: kcs=");
     com1::write_hex64(gdt::kKernelCs);
@@ -208,6 +206,15 @@ extern "C" [[noreturn]] void shizuku_x86_64_kmain(
     com1::write_dec64(frames::free_count());
     com1::write_str("\n");
     com1::write_str("paging: SMEP/SMAP disabled by Stage C/D policy\n");
+
+    /* Boot services are gone (ExitBootServices ran in the loader): from here on
+     * no firmware code needs the FPU. */
+    cpu::apply_user_isolation_controls();
+    com1::write_str("cpu: cr0=");
+    com1::write_hex64(cpu::read_cr0());
+    com1::write_str(" cr4=");
+    com1::write_hex64(cpu::read_cr4());
+    com1::write_str("\n");
 
     pic8259::disable_all();
     if (!lapic::init()) {
