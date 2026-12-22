@@ -157,9 +157,9 @@ int main() {
     assert(g.rbar == (0x10100000u | (arch::ACCESS_RO_ALL << 1)));  // base は 32B に切り下げ、XN=0
     assert(g.rlar == (arch::grant_window_limit(0x10100100u) | 1u));  // Attr0, Enable=1
     assert((g.rlar & ~0x1Fu) == 0x101000E0u);  // 排他的な終端 0x...100 の手前のブロック
-    // end==0 は窓なし: 無効 {0, 0}。
+    // end==0 は窓なし: 無効 {CLOSED_RBAR, 0}。
     const auto none = arch::grant_window_entry(0x10100000u, 0);
-    assert(none.rbar == 0 && none.rlar == 0);
+    assert(none.rbar == arch::CLOSED_RBAR && none.rlar == 0);
   }
 
   // ---- 張ってある値の覚え: 同じなら書かない / 違えば書く / 無効は rbar を問わず同じ ----
@@ -179,6 +179,11 @@ int main() {
     assert(arch::region_matches(off, 0x20010000u, 0));
     assert(!arch::region_matches(off, 0x20010000u, 0x20010041u));
     assert(!arch::region_matches(programmed, 0x20010000u | 2u, 0));
+    // STM が書いた閉じた値の影は、どの RBAR の「閉じる」とも同じ (余計に書かない)。
+    const arch::region_shadow stm_off{arch::CLOSED_RBAR, 0};
+    assert(arch::region_matches(stm_off, 0, 0));
+    assert(arch::region_matches(stm_off, arch::CLOSED_RBAR, 0));
+    assert(!arch::region_matches(stm_off, 0x20010000u, 0x20010041u));
     const auto canon = arch::canonical_region(0x20010000u, 0);
     assert(canon.rbar == 0 && canon.rlar == 0);
   }
