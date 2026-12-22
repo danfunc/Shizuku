@@ -66,6 +66,8 @@ uint64_t build_pte_flags(PageAttrs attrs) {
     return flags;
 }
 
+[[gnu::section(".bss.supervisor")]] KernelSections g_sections{};
+
 uint64_t* walk_to_pte(uint64_t vaddr, bool create) {
     if (g_pml4_phys == 0) {
         return nullptr;
@@ -151,10 +153,51 @@ bool map_page(uint64_t vaddr, uint64_t paddr, PageAttrs attrs) {
     return true;
 }
 
-bool user_page_ok(uint64_t vaddr, bool write) {
+const KernelSections& kernel_sections() {
+    return g_sections;
+}
+
+bool set_user_access(uint64_t vaddr, bool user, bool writable) {
+    uint64_t* pte = walk_to_pte(vaddr, false);
+    if (pte == nullptr || (*pte & kPtePresent) == 0) {
+        return false;
+    }
+    uint64_t value = *pte & ~(kPteUser | kPteWritable);
+    value |= (user ? kPteUser : 0) | (writable ? kPteWritable : 0);
+    *pte = value;
+    cpu::invlpg(vaddr);
+    return true;
+}
+
+bool data_page(uint64_t vaddr) {
     const uint64_t* pte = walk_to_pte(vaddr, false);
-    const uint64_t need = kPtePresent | kPteUser | (write ? kPteWritable : 0);
-    return pte != nullptr && (*pte & need) == need;
+    return pte != nullptr && (*pte & (kPtePresent | kPteNx)) == (kPtePresent | kPteNx);
+}
+
+namespace {
+
+/* level 4 = PML4. Intermediate tables carry U, so the leaf decides. */
+uint64_t count_user_leaves(uint64_t table_phys, unsigned level) {
+    const uint64_t* table = reinterpret_cast<const uint64_t*>(table_phys);
+    uint64_t count = 0;
+    for (unsigned i = 0; i < 512; ++i) {
+        const uint64_t entry = table[i];
+        if ((entry & kPtePresent) == 0) {
+            continue;
+        }
+        if (level == 1) {
+            count += (entry & kPteUser) != 0 ? 1 : 0;
+        } else {
+            count += count_user_leaves(entry & kAddrMask, level - 1);
+        }
+    }
+    return count;
+}
+
+}  // namespace
+
+uint64_t count_user_pages() {
+    return count_user_leaves(cpu::read_cr3() & kAddrMask, 4);
 }
 
 bool set_page_attrs(uint64_t vaddr, PageAttrs attrs) {
@@ -263,6 +306,7 @@ InitResult init_identity(const ShizukuX86_64BootInfo* boot_info,
                          const KernelSections& sections,
                          uint64_t lapic_mmio_base) {
     InitResult result{};
+    g_sections = sections;
 
     const cpu::CpuidResult ext = cpu::cpuid(0x80000000U);
     if (ext.eax >= 0x80000001U) {
@@ -346,17 +390,16 @@ InitResult init_identity(const ShizukuX86_64BootInfo* boot_info,
         return result;
     }
 
-    /* Stage D2 only, no isolation: D3 removes this U=1 of the whole image (heap is in bss). */
-    PageAttrs user_text = rx_wb, user_rodata = ro_nx_wb, user_data = rw_nx_wb;
-    user_text.user = user_rodata.user = user_data.user = true;
+    /* Only shared code and constants are always open to CPL3. Data is opened per
+     * object at the trap exit (protection.cpp). */
+    PageAttrs user_text = rx_wb, user_rodata = ro_nx_wb;
+    user_text.user = user_rodata.user = true;
 
-    /* Apply strict W^X attributes to kernel sections. Descriptor tables and the
-     * IST/RSP0/boot stacks go back to U=0. */
+    /* Apply strict W^X attributes to kernel sections. */
     if (!apply_section_attrs(sections.text_start, sections.text_end, user_text) ||
         !apply_section_attrs(sections.rodata_start, sections.rodata_end, user_rodata) ||
-        !apply_section_attrs(sections.data_start, sections.data_end, user_data) ||
-        !apply_section_attrs(sections.bss_start, sections.bss_end, user_data) ||
-        !apply_section_attrs(sections.supervisor_start, sections.supervisor_end, rw_nx_wb)) {
+        !apply_section_attrs(sections.data_start, sections.data_end, rw_nx_wb) ||
+        !apply_section_attrs(sections.bss_start, sections.bss_end, rw_nx_wb)) {
         return result;
     }
 

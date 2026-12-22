@@ -77,19 +77,19 @@ public:
   static constexpr uintptr_t CALL_RECORD_OFFSET = 0;
   static constexpr uintptr_t CALL_RECORD_BYTES =
       shizuku::x86_64_abi::CALL_RECORD_BYTES;
-  static constexpr bool HAS_OBJECT_PROTECTION = false;
-  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0;
+  static constexpr bool HAS_OBJECT_PROTECTION = true;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 4096;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
   static constexpr bool HAS_OBJECT_USER_ENTRY = false;
   static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
-  static constexpr shizuku::grant_access GRANT_ACCESS = shizuku::grant_access::NONE;
+  static constexpr shizuku::grant_access GRANT_ACCESS = shizuku::grant_access::READ_ONLY;
   static constexpr bool GRANT_ROUNDS_OUTWARD = false;
   static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
   static constexpr bool HAS_STACK_WINDOW = false;
-  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = true;
   static constexpr bool CHECKS_USER_POINTERS = true;
   static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = true;
-  static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = true;
   static constexpr bool IS_ARMV8M = false;
   static constexpr bool HAS_FULL_DESCRIPTOR_ABI = true;
   static constexpr bool RECUR_LIMIT_FROM_STACK = true;
@@ -100,19 +100,42 @@ public:
   static constexpr uint32_t FAULT_CONTEXT_BYTES = sizeof(context_t);
   static constexpr uint32_t TIMER_MAX_CYCLES = 0xFFFFFFFFu;
   static constexpr uint32_t TIMER_MIN_CYCLES = 100u;
-  static constexpr uintptr_t STACK_WINDOW_ALIGN = 16;
-  static constexpr uintptr_t kMaxObjectWindows = UINTPTR_MAX;
+  static constexpr uintptr_t STACK_WINDOW_ALIGN = 4096;
+  static constexpr uintptr_t kMaxObjectWindows = 72;
 
   struct stack_window {
     uint32_t rbar = 0;
     uint32_t rlar = 0;
   };
-  static constexpr stack_window encode_stack_window(uintptr_t, uintptr_t) {
-    return {};
+  /* rbar = base, rlar = exclusive limit; {0, 0} if not whole pages below 4 GiB. */
+  static constexpr stack_window encode_stack_window(uintptr_t base, uintptr_t limit) {
+    namespace policy = shizuku::arch::x86_64::policy;
+    if (!policy::page_aligned(base) || !policy::page_aligned(limit) ||
+        base >= limit || limit >= policy::kIdentityLimit) {
+      return {};
+    }
+    return {static_cast<uint32_t>(base), static_cast<uint32_t>(limit)};
   }
 
-  static constexpr bool region_range_representable(uintptr_t, uintptr_t) {
-    return true;
+  /* Object windows. [base, limit) in whole pages; 0/0 = none. */
+  struct protection_image {
+    uint64_t data_base, data_limit, mmio_base, mmio_limit;
+  };
+  static constexpr protection_image EMPTY_IMAGE{};
+  using bounds_table = shizuku::object_bounds_table<x86_64, kMaxObjectWindows, 1>;
+  static bool mmio_permitted(const shizuku::address_range& range);
+  static bool encode_object_image(const shizuku::object_bounds& bounds,
+                                  protection_image& image);
+  static void write_object_image(const protection_image& image, uint32_t core);
+  /* The windows are computed at the trap exit (OBJECT_WINDOW_AT_RESUME). */
+  static void switch_callee_protection(context_t&, exception_frame_t&, uint32_t, bool) {}
+  static void switch_caller_protection(uint32_t) {}
+
+  /* Opens exactly what the code about to run may touch. Every trap exit calls it. */
+  static void commit_protection(uint64_t exit_cs);
+
+  static constexpr bool region_range_representable(uintptr_t base, uintptr_t limit) {
+    return shizuku::arch::x86_64::policy::grant_representable(base, limit);
   }
 
   static uint32_t exc_frame_bytes(const context_t&) {
@@ -336,11 +359,6 @@ public:
     context.region_base = base;
     context.region_limit = limit;
   }
-
-  static void switch_caller_protection(uint32_t) {}
-
-  template <class Frame>
-  static void switch_callee_protection(context_t&, Frame&, uint32_t, bool) {}
 
   static bool cycle_counter_enable() { return true; }
 

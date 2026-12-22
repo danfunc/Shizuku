@@ -6,7 +6,7 @@
 namespace shizuku::memory_managers {
 namespace {
 
-constexpr size_t kX86_64HeapBytes = 2u * 1024u * 1024u;
+constexpr size_t kX86_64HeapBytes = 8u * 1024u * 1024u;
 constexpr uintptr_t kHeapAlign = 16u;
 
 alignas(16) __attribute__((section(".shizuku_heap")))

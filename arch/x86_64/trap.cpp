@@ -4,7 +4,6 @@
 #include "arch/x86_64/gdt.hpp"
 #include "arch/x86_64/idt.hpp"
 #include "arch/x86_64/lapic.hpp"
-#include "arch/x86_64/paging.hpp"
 #include "arch/x86_64/trap_frame.hpp"
 #include "arch/x86_64/trap_policy.hpp"
 
@@ -62,6 +61,7 @@ TrapFrame* finish_trap() {
     shizuku::kernel_instance.fault_dispatch(next_ctx);
   }
   shizuku::arch::x86_64::policy::scrub_user_entry(*frame);
+  shizuku::archs::x86_64::commit_protection(frame->cs);
   g_trap_privilege.leave();
   shizuku::kernel_instance.consume_pending_step();
   return frame;
@@ -160,6 +160,7 @@ void x86_64::install_timer_gate() {
   stack_limit_set(*ctx, stack_limit);
   prepare_thread_entry(*ctx, stack_top, reinterpret_cast<uintptr_t>(entry),
                        return_stub(), 0);
+  commit_protection(ctx->sp->cs);
   shizuku_x86_64_first_return(ctx->sp);
 }
 
@@ -201,21 +202,6 @@ uint32_t x86_64::debug_reason_take() {
 }
 
 void x86_64::debug_step(bool) {}
-
-bool x86_64::user_range_allowed(uintptr_t address, uintptr_t bytes, bool write) {
-  namespace paging = shizuku::arch::x86_64::paging;
-  return shizuku::arch::x86_64::policy::user_range_ok(
-      address, bytes,
-      [write](uint64_t page) { return paging::user_page_ok(page, write); });
-}
-
-bool x86_64::user_string_allowed(uintptr_t address, uintptr_t max_bytes) {
-  namespace paging = shizuku::arch::x86_64::paging;
-  return shizuku::arch::x86_64::policy::user_string_ok(
-      address, max_bytes,
-      [](uint64_t page) { return paging::user_page_ok(page, false); },
-      [](uint64_t at) { return *reinterpret_cast<const volatile char*>(at); });
-}
 
 bool x86_64::faulted_in_thread_mode(const context_t& context) {
   return context.sp != nullptr && (context.sp->cs & 3ULL) == 3ULL;

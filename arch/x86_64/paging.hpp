@@ -56,8 +56,14 @@ bool map_page(uint64_t vaddr, uint64_t paddr, PageAttrs attrs);
 
 /* Stage D MPU-region backing primitive: updates attributes (R/W/X/U/Cache)
  * for an existing 4 KiB leaf mapping and executes invlpg. Rejects W+X. */
-/* Present, user accessible and (for write) writable. */
-bool user_page_ok(uint64_t vaddr, bool write);
+/* The section addresses init_identity was given. */
+const KernelSections& kernel_sections();
+/* Changes only the U and W bits of a present 4 KiB leaf. */
+bool set_user_access(uint64_t vaddr, bool user, bool writable);
+/* Present and not executable: a page that a data window may cover. */
+bool data_page(uint64_t vaddr);
+/* Number of leaf pages CPL3 can reach, over the whole page table. */
+uint64_t count_user_pages();
 bool set_page_attrs(uint64_t vaddr, PageAttrs attrs);
 
 /* Unmaps a single 4 KiB page and executes invlpg. */

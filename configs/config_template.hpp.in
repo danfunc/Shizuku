@@ -33,6 +33,8 @@ namespace shizuku{
     // 1 スレッドの stack と、thread 0 (組み立てと selftest) に貸す stack。
     inline constexpr decltype(sizeof(0)) THREAD_STACK_BYTES = ${SHIZUKU_THREAD_STACK_BYTES};
     inline constexpr decltype(sizeof(0)) BOOT_STACK_BYTES = ${SHIZUKU_BOOT_STACK_BYTES};
+    // boot stack の揃え。page 粒度で非特権に開く構成は page 境界に置く。
+    inline constexpr decltype(sizeof(0)) BOOT_STACK_ALIGN = ${SHIZUKU_BOOT_STACK_ALIGN};
     inline constexpr bool OBJECT_PROTECTION_REQUIRED = ${SHIZUKU_OBJECT_PROTECTION_REQUIRED};
 };
 

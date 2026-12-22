@@ -47,9 +47,13 @@ enum probe : uintptr_t {
   kPushStream,
 };
 
-volatile uintptr_t g_target = 0;
-volatile uint32_t g_spin[2] = {};
-uint16_t g_fake_gdtr[5] = {};
+/* What the U worker reads and writes: its registered data window. */
+struct alignas(4096) Shared {
+  volatile uintptr_t target;
+  volatile uint32_t spin[2];
+  uint16_t fake_gdtr[5];
+};
+Shared g_shared{};
 bool g_ok = true;
 
 uintptr_t call(object_api api, uintptr_t a1 = 0, uintptr_t a2 = 0, uintptr_t a3 = 0) {
@@ -87,7 +91,7 @@ uintptr_t d2_probe(uintptr_t selector, uintptr_t, uintptr_t, uintptr_t) {
       asm volatile("hlt");
       break;
     case kLgdt:
-      asm volatile("lgdt %0" : : "m"(g_fake_gdtr));
+      asm volatile("lgdt %0" : : "m"(g_shared.fake_gdtr));
       break;
     case kIntTimer:
       asm volatile("int $0x20");
@@ -96,16 +100,16 @@ uintptr_t d2_probe(uintptr_t selector, uintptr_t, uintptr_t, uintptr_t) {
       asm volatile("int $0x0e");
       break;
     case kReadTable:
-      return *reinterpret_cast<const volatile uint32_t*>(g_target);
+      return *reinterpret_cast<const volatile uint32_t*>(g_shared.target);
     case kSpin:
-      g_spin[0] = 1;
-      while (g_spin[1] == 0) {
+      g_shared.spin[0] = 1;
+      while (g_shared.spin[1] == 0) {
       }
       return 0;
     case kDeclareName:
-      return call(object_api::DECLARE_NAME, g_target);
+      return call(object_api::DECLARE_NAME, g_shared.target);
     case kPushStream:
-      return call(object_api::STREAM_PUSH_N, 0, g_target);
+      return call(object_api::STREAM_PUSH_N, 0, g_shared.target);
     default:
       break;
   }
@@ -146,15 +150,15 @@ void expect_fault(const char* name, uintptr_t selector, uint32_t status,
 }
 
 void check_preempt() {
-  g_spin[0] = 0;
-  g_spin[1] = 0;
+  g_shared.spin[0] = 0;
+  g_shared.spin[1] = 0;
   const auto spawned = ARCH::syscall(static_cast<uintptr_t>(object_api::SPAWN),
                                      kWorker, 0, kSpin);
   const auto g1 = ARCH::syscall(static_cast<uintptr_t>(object_api::RUN_FOR),
                                 spawned.value, 2000u * BOARD::cycles_per_us());
   const bool expired = spawned.error == 0 && g1.error == 0 && g1.value == 0 &&
-                       g_spin[0] == 1;
-  g_spin[1] = 1;
+                       g_shared.spin[0] == 1;
+  g_shared.spin[1] = 1;
   const auto g2 = ARCH::syscall(static_cast<uintptr_t>(object_api::RUN_FOR),
                                 spawned.value, 10000u * BOARD::cycles_per_us());
   report("timer takes the CPU from a U loop",
@@ -190,7 +194,7 @@ uintptr_t call_with_junk_registers() {
 
 void expect_refused(const char* name, uintptr_t selector, uintptr_t address,
                     object_error want) {
-  g_target = address;
+  g_shared.target = address;
   const auto got = ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD),
                                  kWorker, 0, selector);
   report(name, got.error == 0 && got.value == static_cast<uintptr_t>(want),
@@ -205,6 +209,12 @@ extern "C" bool shizuku_x86_64_run_d2_selftests() {
   g_ok = true;
 
   if (!create_worker(entry, shizuku::OBJECT_UNPRIVILEGED)) return false;
+  if (!shizuku::register_data_bounds<ARCH>(
+          kWorker, reinterpret_cast<uintptr_t>(&g_shared),
+          reinterpret_cast<uintptr_t>(&g_shared) + sizeof(g_shared))) {
+    report("register worker window", false, 0, 1);
+    return false;
+  }
   const auto in = ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD),
                                 kWorker, 0, kTrapIn);
   report("U traps in through int 0x80 and returns",
@@ -219,7 +229,7 @@ extern "C" bool shizuku_x86_64_run_d2_selftests() {
   expect_fault("lgdt in U is #GP", kLgdt, 13u << 16, 0);
   expect_fault("int to the timer vector is #GP", kIntTimer, (13u << 16) | 0x102u, 0);
   expect_fault("int to an exception vector is #GP", kIntPageFault, (13u << 16) | 0x72u, 0);
-  g_target = table;
+  g_shared.target = table;
   expect_fault("U read of a kernel table is #PF at that address", kReadTable,
                (14u << 16) | 5u, table);
 

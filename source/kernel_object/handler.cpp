@@ -170,7 +170,7 @@ static_assert(BOOKKEEPING_BYTES == 16 * 1024 && OBJECT_ARENA_BYTES == 56 * 1024,
 #else
 static_assert(BOOKKEEPING_BYTES == 64 * 1024 &&
                   (OBJECT_ARENA_BYTES == 128 * 1024 ||
-                   (sizeof(void *) > 4 && OBJECT_ARENA_BYTES == 1024 * 1024)),
+                   (sizeof(void *) > 4 && OBJECT_ARENA_BYTES == 4 * 1024 * 1024)),
               "default capacities");
 #endif
 inline constexpr size_t kBookkeepingStorageBytes =
@@ -276,10 +276,15 @@ template <> void KERNEL_OBJECT::init() {
 //   malloc していると「スレッドの記憶は誰のものか」が二枚舌になる。
 //   ブートスレッドは組み立てと自己テストを走らせるので少し厚めに取る。
 template <> KERNEL_OBJECT::lent_stack KERNEL_OBJECT::lend_boot_stack() {
-  const uintptr_t base =
-      arena_allocate(m_objects_arena, BOOT_STACK_BYTES, ROOT_OBJECT);
+  // arena の揃えより大きい揃えは、余分に取って内側で切り上げる (返さないので取っ手は要らない)。
+  constexpr uintptr_t kBootSlack =
+      BOOT_STACK_ALIGN > BLOCK_ALIGN ? BOOT_STACK_ALIGN : 0;
+  uintptr_t base = arena_allocate(m_objects_arena,
+                                  BOOT_STACK_BYTES + kBootSlack, ROOT_OBJECT);
   if (base == 0)
     KERNEL::BOARD::panic("no room for the boot stack");
+  if constexpr (kBootSlack != 0)
+    base = (base + kBootSlack - 1) & ~(kBootSlack - 1);
   m_thread_stack[0] = base; // 記録はするが、スレッド 0 は終わらないので返らない
   const uintptr_t ledger = arena_allocate(
       m_bookkeeping, LEDGER_CAPACITY * sizeof(KERNEL::call_ledger_entry), ROOT_OBJECT);
@@ -1750,6 +1755,19 @@ uintptr_t KERNEL_OBJECT::owner_of(uintptr_t handle, object_error &error) const {
       handle >= m_objects_arena.base + m_objects_arena.bytes) {
     error = object_error::BAD_MEMORY;
     return NO_OBJECT;
+  }
+  // 非特権の番地を検査する arch では、ヘッダとして読む前にカーネルが切った塊の先頭かを
+  // 確かめる (arena を先頭から辿る。取っ手の手前に偽のヘッダを作っても通らない)。
+  if constexpr (ARCH::CHECKS_USER_POINTERS) {
+    const uintptr_t wanted = handle - sizeof(block);
+    const uintptr_t end = m_objects_arena.base + m_objects_arena.bytes;
+    uintptr_t at = m_objects_arena.base;
+    while (at < wanted && at < end && ((const block *)at)->bytes != 0)
+      at += ((const block *)at)->bytes;
+    if (at != wanted) {
+      error = object_error::BAD_MEMORY;
+      return NO_OBJECT;
+    }
   }
   const block *header = (const block *)(handle - sizeof(block));
   if (!header->used) {
