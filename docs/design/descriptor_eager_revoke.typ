@@ -3,10 +3,88 @@
 
 = 記述子の即時取消しと前計算入場 (設計メモ)
 
-状態: 設計案 (改訂 2026-12-14、Astra レビュー反映)。コード変更・試験なし。初版 2026-12-09、branch `exp/ipc-svc-structural-cuts-20261209`、基準 HEAD `ddea26f75a75fb9edcadf49a139f9f541261520c`。
-命令の仕分けは `cf05747` の ELF とトレースによる (ddea26f の ELF での再トレースは未実施)。
-本文では *実測*、*静的分類* (トレースの DWARF 行への仕分け)、*推定* を区別して書く。
-ソース行は特記なき限り `git show cf05747:<path>` の行番号である。ddea26f の行番号を書くときは「ddea」と添える。
+状態: 即時取消し・貸与窓の 2 面公開は実装済み (2026-12-22、branch `perf/ipc-desc-fast`)。直後の「実装した形」が現行の仕様である。それより後の章は改訂 2026-12-14 の設計案で、未実装の項目と決定事項の記録として残す。食い違う箇所は「実装した形」が正しい。
+
+#heading(level: 2, numbering: none)[実装した形]
+
+#heading(level: 3, numbering: none)[構成ごとの扱い]
+
+board の `QUIESCE_MODE` で分かれる。
+
+#table(
+  columns: (auto, auto, auto, auto),
+  align: left,
+  [構成], [記述子], [貸与窓の戻り側 (`return_region`)], [猶予期間],
+  [`DOORBELL` (RP2350)], [状態語 + 逆リンク], [2 面公開], [他コアの ack を待つ],
+  [`SINGLE_CORE` (ESP32-C6 / C5)], [状態語 + 逆リンク], [行の直読み], [コンパイラの順序だけ],
+  [`NONE` (RP2040)], [従来の seqlock + 版照合], [行の seqlock], [無し],
+)
+
+#heading(level: 3, numbering: none)[状態語と STALE / BAD]
+
+記述子の項目は 36 bytes (32 bit)。`state` は `seq` と同じ語を使い、`VALID` の間だけ中身を読む。
+
+#table(
+  columns: (auto, auto, auto),
+  align: left,
+  [状態], [意味], [呼出しの結果],
+  [`EMPTY`], [一度も使っていない], [`BAD_DESCRIPTOR`],
+  [`VALID`], [呼べる], [持ち主の世代が違えば `STALE_DESCRIPTOR`、合えば入場],
+  [`REVOKED`], [呼び先が変わった。持ち主の世代の中で番号を再利用しない], [`STALE_DESCRIPTOR`],
+  [`DRAINING`], [持ち主の差し替えで無効。猶予期間が終わるまで再利用しない], [`BAD_DESCRIPTOR`],
+)
+
+検査の順は、index と持ち主 ID の範囲、状態、持ち主の世代。呼び先の行は読まず、再試行も無い。持ち主の世代照合は残っている (設計案の番兵 ID 書換えは未実装)。
+
+#heading(level: 3, numbering: none)[逆リンクと取消し]
+
+呼び先の行から、それを指す `VALID` な項目の双方向リストを張る (表の錠の中だけで扱う)。呼び先の写しの元を変える操作 (`CREATE_OBJECT` の REPLACE、`GRANT_REGION`、`EXPORT_METHOD`、SVC handler の付替え) は、指している項目を `REVOKED` にし、猶予期間を経てから返る。selftest の構成は `SHIZUKU_DESCRIPTOR_AUDIT` で、表と行の食い違い、逆リンクの欠落・過剰、貸与窓の面と行の食い違いを調べて panic する。
+
+#heading(level: 3, numbering: none)[猶予期間]
+
+版を読むのは doorbell IRQ より高い優先度の例外 (SVC) と同じ優先度の例外 (PendSV) の中だけで、doorbell は PendSV と同じ最低優先度なので、読んでいる途中には割り込まない。書き手は、状態を書く、番号を採る (表の錠の中でよい)、錠を外す、全参加コアの ack を待つ、の順で進む。2 秒で応答が無ければ panic し、未同期のまま成功を返さない。
+
+*使えない文脈*: 待ちは thread mode かつ割込みを mask していない状態でだけ呼べる。handler mode、`PRIMASK` 等で mask した区間、表の錠を持った状態からは呼ばない。`DOORBELL` では違反すると panic する。
+
+#heading(level: 3, numbering: none)[2 面公開]
+
+同じ作り方を 2 か所で使う。使っていない面だけを書き、release で切り替え、前の面は猶予期間が終わるまで書かない。
+
+- *object の窓 image* (`DATA` / `MMIO`): 面 `faces[N][2]` と `current[N]`。再登録・取消しは猶予期間を経てから返る。
+- *貸与窓* (`DOORBELL` だけ): 面 `slot[N][2]`、`current[N]`、最後の切替え番号 `retired` (全体で 1 語)。面の中身は、`created` の行なら行の `region_base` / `region_limit`、そうでなければ `{0, 0}`。戻り側は `current` を acquire で 1 回読み、面の 2 語を読むだけで、ループも版も無い。書き手は `GRANT_REGION` で、前の切替えの猶予期間が終わっていなければ錠の外で待ってから書く。`init` は全面を `{0, 0}` にする。`CREATE_OBJECT` (新規・REPLACE) は貸与窓を変えない (新規の行は窓なし、REPLACE は引き継ぐ) ので面を書き直さない。
+
+静的メモリの増分は、`OBJECT_COUNT = 72` の RP2350 で約 1.2 KB (面 1152 B + 番号 72 B + 4 B)。ほかの構成は 0。
+
+#heading(level: 3, numbering: none)[doorbell での書直し]
+
+ack の前に、そのコアが手元に持つ保護の写しを更新する。
+
+- MPU に張ってある object の窓 image を、公開中の面へ書き直す。
+- 貸与窓 (region 5): 非特権の thread に割り込んだときは、現在の object の行から引き直して MPU へ書く (開く・移す・閉じるのすべてが届く)。特権に割り込んだときは region 5 が開いている場合だけ触る。context の窓が開いていれば引き直し、閉じている activation (dispatch など) は閉じたまま MPU だけを閉じる。
+
+これで `GRANT_REGION` が返った時点で、走り続けている非特権 object の MPU にも旧い貸与窓は残らない。非特権の thread が中断していた場合は、再開時に行から引き直す。
+
+*残る範囲*: `SINGLE_CORE` と `NONE` は、中断された非特権 thread が例外復帰で context に保存した貸与窓を張り直す経路が残る。`NONE` では他コアで走り続けている object の窓も、次の SVC か PendSV の復帰まで残る。`DOORBELL` でも、中断中の特権 thread は保存した窓を再開時に張る (特権はもともと窓に制限されない)。非特権へ移る経路は行から引き直す。
+
+特権の handler が thread mode で組んだ `call_request` を primitive の CALL で渡す経路は、組んでから SVC に入るまでの間に `GRANT_REGION` が返ると、呼び先が旧い窓で入場する。次の再開で引き直すまで残る。窓の値は特権の発行者が指定するものなので、この版では扱わない。
+
+#heading(level: 3, numbering: none)[測定値]
+
+RP2350B、計測像、往復。命令数は実測。列は P→P / U→P / U→U。値は状態語と object 窓の 2 面公開を入れた版 (`dfe49cd`) のもので、矢印の左はその直前に上層が測った値である。
+
+#table(
+  columns: (auto, auto, auto),
+  align: left,
+  [量], [API 33], [API 4],
+  [命令数], [423 / 496 / 670 → 371 / 467 / 639], [474 / 547 / 724 → 453 / 549 / 721],
+  [cycles], [878.7 / 994.6 / 1228.5 → 823.3 / 974.7 / 1208.5], [916.7 / 1069.1 / 1302.0],
+)
+
+`synchronize` は 327〜328 cycles。貸与窓の 2 面公開 (P4) を入れた後の値は *未計測* である。
+
+#heading(level: 3, numbering: none)[未実装]
+
+削除・差替え時の走行中呼出しの強制停止、番兵 ID による旧 activation の閉鎖、MPU 窓値の記述子への前計算と `window_token`、handler 付替え時の記述子の中身の更新 (現行は `REVOKED` にして作り直させる) は実装していない。以下の設計案の行番号・命令数は `cf05747` / `ddea26f` 時点のものである。
 
 == 結論
 
