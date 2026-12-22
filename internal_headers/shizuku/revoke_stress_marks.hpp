@@ -13,13 +13,24 @@ struct counters {
   uint32_t strict_checks;   // 世代が動いていない状態で実レジスタ・影・公開値を比べた回数
   uint32_t skipped;         // 比べる間に世代が動いた (比較しない)
   uint32_t shadow_mismatch; // 実レジスタ != 影 (違反)
-  uint32_t restore_stale;   // 書き戻した窓 != 公開値 (違反: 取り消した窓が戻った)
-  uint32_t recompute_stale; // 再計算で古い貸与窓を今の世代で張った (危険状態)
+  uint32_t restore_during;  // 取消しを呼んでいる間の書き戻し (経路を通った証拠)
+  // 張った窓 != 公開値。during = 取消しがまだ返っていない (設計上起こる。件数だけ)、
+  // after = どの取消しも呼ばれていない (違反: 返った後に取り消した窓が張られた)。
+  uint32_t restore_stale_during, restore_stale_after;     // 像の書き戻し
+  uint32_t recompute_stale_during, recompute_stale_after; // 再計算
   uint32_t expired;         // PendSV: 期限切れで巻き取った
   uint32_t deferred;        // PendSV: kernel object / handler の中なので延期した
   uint32_t bad_rbar, bad_rlar, want_rbar, want_rlar, bad_region;
 };
 inline counters g[2];
+
+// 呼んでいる最中の取消し (GRANT / 差し替え / set_bounds・revoke / EXPORT) の数。試験は呼ぶ前に増やし、
+// 返った後で減らす。非特権の呼び先も EXPORT を出すので、語は U から書ける領域に置いてここから指す。
+// 読む順: 公開値と比べた後で読む。このコアは SVC / PendSV の中で doorbell を受けないので、この例外で
+// 古い窓を張った取消しはここを抜けるまで最後の待ちが終わらず、1 以上が読める。0 なら違いを作った取消しは
+// この例外より前に返っている。別の取消しが重なると during に数える (合否には取消しの無い時間が要る)。
+inline const volatile uint32_t *inflight = nullptr;
+inline bool revoking() { return inflight && __atomic_load_n(inflight, __ATOMIC_SEQ_CST) != 0; }
 
 // region 4..7 を読む。RNR は常に 4 (region_set も 4 へ戻す) なので別名で読める。
 inline void check_shadow(uint32_t core, counters &c) {
@@ -59,6 +70,8 @@ template <class Objects>
   counters &c = g[core];
   using table = ARCH::bounds_table;
   check_shadow(core, c);
+  if (restored && revoking())
+    ++c.restore_during;
   if (table::window_epoch() != image_epoch) {
     ++c.skipped;
     return;
@@ -76,10 +89,11 @@ template <class Objects>
   }
   ++c.strict_checks;
   if (!same) {
+    const bool during = revoking();
     if (restored)
-      ++c.restore_stale;
+      ++(during ? c.restore_stale_during : c.restore_stale_after);
     else
-      ++c.recompute_stale;
+      ++(during ? c.recompute_stale_during : c.recompute_stale_after);
   }
 }
 
