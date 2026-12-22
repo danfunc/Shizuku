@@ -18,6 +18,7 @@ cc_library(
     includes = ["."],
     deps = [
         "//:internal_headers",
+        "//boards/esp32_rv32:headers",
         "//chips/esp32_c6:headers",
     ],
 )

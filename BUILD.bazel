@@ -180,6 +180,13 @@ cc_test(
 )
 
 cc_test(
+    name = "rv32_board_test",
+    srcs = ["tests/rv32_board_test.cpp"],
+    copts = ["-std=c++20"],
+    deps = ["//boards/esp32_rv32:headers"],
+)
+
+cc_test(
     name = "object_bounds_table_test",
     srcs = ["tests/object_bounds_table_test.cpp"],
     copts = ["-std=c++20"],

@@ -49,7 +49,7 @@
   [`init` (trap と割込みの初期化)], [`rv32_board::init<Soc>`], [`install_traps` / `interrupt_init` / `stop`],
   [`try_time_us` の SYSTIMER 読み、`time_us`、`cycles_per_us`], [`rv32_board::try_time_us<Soc>` ほか], [レジスタ番地、`TICKS_PER_US`、`systimer_now`],
   [`unprivileged_floor`、`panic`], [同上], [(差なし)],
-  [`diag_printf` の RTC ring], [`rv32_board::ring_printf`], [ring の記号と大きさ],
+  [`diag_printf` の RTC ring], [`rv32_board::ring_vprintf`], [ring の記号と大きさ],
   [他コア・DMA の未実装 stub], [`rv32_board::unimplemented`], [(差なし)],
 )
 

@@ -1,0 +1,9 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# ESP32 の RV32 単核 board (C5 / C6) に共通の処理。
+cc_library(
+    name = "headers",
+    hdrs = ["rv32_board.hpp"],
+)
