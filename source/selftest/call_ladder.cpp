@@ -367,8 +367,6 @@ struct stack_probe_result {
   bool chain_ok_before;
   bool u_window_excludes_record;   // 非特権の呼び先に張る窓 (shrink_stack_limit) の上端が record の 32B 下 (計算)
   bool priv_region2_unprogrammed;  // 特権の呼び先では Region 2 は無効のまま (実機の RLAR を読む)
-  bool tamper_detected;
-  bool restored_ok;
   bool callee_registers_clear_of_record;
 };
 stack_probe_result g_stack_probe{};
@@ -400,12 +398,6 @@ bool g_stack_probe_armed = false;
       u_window_end == return_sp && u_window_end + ARCH::CALL_RECORD_OFFSET == (uintptr_t)record;
   shizuku::archs::ppb::mpu->rnr = ARCH::REGION_STACK;
   probe.priv_region2_unprogrammed = (shizuku::archs::ppb::mpu->rlar & 1u) == 0;
-  // 書き換え (特権の呼び先なら届く) を、先頭ポインタ・深さとの照合が検出する。
-  const uint16_t saved_depth = record->depth;
-  record->depth = (uint16_t)(saved_depth + 1u);
-  probe.tamper_detected = !shizuku::stack_record_chain_ok(thread);
-  record->depth = saved_depth;
-  probe.restored_ok = shizuku::stack_record_chain_ok(thread);
 }
 #endif
 
@@ -1156,10 +1148,6 @@ void call_ladder() {
             g_stack_probe.u_window_excludes_record, g_stack_probe.u_window_excludes_record, 1);
       check("stack ledger: a privileged callee leaves the stack window (region 2) unprogrammed",
             g_stack_probe.priv_region2_unprogrammed, g_stack_probe.priv_region2_unprogrammed, 1);
-      check("stack ledger: a rewritten depth is detected by the kernel's head/depth check",
-            g_stack_probe.tamper_detected, g_stack_probe.tamper_detected, 1);
-      check("stack ledger: chain is consistent again after the record is restored",
-            g_stack_probe.restored_ok, g_stack_probe.restored_ok, 1);
     }
 #endif
 #endif

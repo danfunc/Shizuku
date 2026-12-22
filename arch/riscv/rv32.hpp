@@ -105,6 +105,8 @@ public:
     static constexpr bool CALL_HEADER_ON_STACK = true;
     // in-place call (記録を caller の stack 枠に置く)。thread.hpp の call_in_place_of。ARCH::CALL_IN_PLACE と一致させる。
     static constexpr bool CALL_IN_PLACE = true;
+  // 記録は caller の stack 枠にあり、U callee の窓と重なり得るので、戻りで鎖・深さ・call_count を照合する。
+  static constexpr bool CALL_RECORDS_OUT_OF_CALLEE_REACH = false;
     // thread が U callee 用の stack 窓 (open/extend/zero) を持つか。C6 U-mode 構成だけ true。
     // (PMP が無い M-only 構成では窓は意味を持たない。)
     static constexpr bool HAS_STACK_WINDOW = IntMode::HAS_STACK_WINDOW;

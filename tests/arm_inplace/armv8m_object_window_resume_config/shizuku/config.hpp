@@ -77,6 +77,7 @@ struct armv8m_window_host_base {
   static constexpr bool HAS_CYCLE_COUNTER = false;
   static constexpr bool IS_ARMV8M = true;
   static constexpr bool CALL_IN_PLACE = true;
+  static constexpr bool CALL_RECORDS_OUT_OF_CALLEE_REACH = true;
   static constexpr bool HAS_OBJECT_PROTECTION = true;
   static constexpr uint32_t PROTECTION_GRANULE_BYTES = 32;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
