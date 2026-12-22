@@ -149,6 +149,58 @@ int main() {
     CHECK(f.rbx == 1 && f.r15 == 1);
   }
 
+  {  // object windows: whole pages inside the data sections, never rounded
+    constexpr uint64_t lo = 0x200000, hi = 0x300000, deny_lo = 0x210000,
+                       deny_hi = 0x212000;
+    const auto ok = [](uint64_t base, uint64_t limit) {
+      return policy::window_ok(base, limit, lo, hi, deny_lo, deny_hi);
+    };
+    CHECK(ok(0x200000, 0x201000));
+    CHECK(ok(0x2FF000, 0x300000));
+    CHECK(!ok(0x200010, 0x202000));  // unaligned base
+    CHECK(!ok(0x200000, 0x201008));  // unaligned limit
+    CHECK(!ok(0x201000, 0x201000));  // empty
+    CHECK(!ok(0x202000, 0x201000));  // inverted
+    CHECK(!ok(0x1FF000, 0x201000));  // starts below the sections
+    CHECK(!ok(0x2FF000, 0x301000));  // ends above them
+    CHECK(ok(0x20F000, 0x210000));   // touches the denied range
+    CHECK(ok(0x212000, 0x213000));
+    CHECK(!ok(0x20F000, 0x211000));  // overlaps its start
+    CHECK(!ok(0x211000, 0x213000));  // overlaps its end
+    CHECK(!ok(0x200000, 0x220000));  // contains it
+    CHECK(!policy::window_ok(0xFFFFF000u, UINT64_C(0x100001000), 0, ~uint64_t{0}, 0, 0));
+    CHECK(!policy::window_ok(~uint64_t{0xFFF}, 0, 0, ~uint64_t{0}, 0, 0));  // wraps
+  }
+  {  // GRANT_REGION passes an inclusive limit
+    CHECK(policy::grant_representable(0x1000, 0x1FFF));
+    CHECK(policy::grant_representable(0x1234, 0));  // revoke
+    CHECK(!policy::grant_representable(0x1000, 0x1FFE));
+    CHECK(!policy::grant_representable(0x1008, 0x1FFF));
+    CHECK(!policy::grant_representable(0x2000, 0x1FFF));
+    CHECK(!policy::grant_representable(0x1000, UINT64_MAX));
+    constexpr policy::Window stack{0x400000, 0x410000, true};
+    CHECK((policy::grant_window(0x3FF000, 0x3FFFFF, stack) ==
+           policy::Window{0x3FF000, 0x400000, false}));
+    CHECK(policy::grant_window(0x3FF000, 0x400FFF, stack) == policy::Window{});  // over the stack
+    CHECK(policy::grant_window(0x40F000, 0x40FFFF, stack) == policy::Window{});
+    CHECK(policy::grant_window(0x1000, 0, stack) == policy::Window{});
+  }
+  {  // what the kernel may touch for CPL3
+    constexpr policy::Window shared{0x200000, 0x220000, false};
+    policy::WindowSet set;
+    set.stack = {0x400000, 0x401000, true};
+    set.data = {0x300000, 0x301000, true};
+    set.grant = {0x500000, 0x501000, false};
+    CHECK(policy::caller_page_ok(set, shared, 0x200000, false));
+    CHECK(!policy::caller_page_ok(set, shared, 0x200000, true));
+    CHECK(policy::caller_page_ok(set, shared, 0x300000, true));
+    CHECK(policy::caller_page_ok(set, shared, 0x400000, true));
+    CHECK(!policy::caller_page_ok(set, shared, 0x301000, false));  // one past data
+    CHECK(!policy::caller_page_ok(set, shared, 0x2FF000, false));
+    CHECK(!policy::caller_page_ok(set, shared, 0x500000, false));  // grant is left out
+    CHECK(!policy::caller_page_ok(policy::WindowSet{}, shared, 0x300000, false));
+  }
+
   std::printf("x86_64_trap_policy_test failures=%d\n", failures);
   return failures == 0 ? 0 : 1;
 }

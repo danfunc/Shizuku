@@ -6,6 +6,7 @@
 #include "arch/x86_64/paging.hpp"
 #include "arch/x86_64/trap_policy.hpp"
 #include "shizuku/kernel.hpp"
+#include "shizuku/kernel_object.hpp"
 
 namespace {
 
@@ -137,9 +138,11 @@ void x86_64::commit_protection(uint64_t exit_cs) {
   policy::WindowSet next;
   if ((exit_cs & 3U) != 0) {
     next = running_windows();
-    const auto* context = shizuku::kernel_instance.current_context();
-    next.grant = policy::grant_window(context->region_base, context->region_limit,
-                                      next.stack);
+    /* Read the row, not the context: a grant revoked while this activation was
+     * suspended must not come back. */
+    const auto grant = shizuku::kernel_object_instance.return_region(
+        shizuku::kernel_instance.current_thread().identity_object());
+    next.grant = policy::grant_window(grant.base, grant.limit, next.stack);
   }
   if (next == g_open) {
     return;

@@ -8,6 +8,7 @@ exports_files([
     "freestanding_heap.cpp",
     "selftest_d1.cpp",
     "selftest_d2.cpp",
+    "selftest_d3.cpp",
     "selftest_runner.cpp",
 ])
 
