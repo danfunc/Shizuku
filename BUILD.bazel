@@ -575,7 +575,6 @@ cc_library(
         "source/selftest/mailbox_switch.cpp",
         "source/selftest/unprivileged.cpp",
         "//arch/x86_64:protection.cpp",
-        "//arch/x86_64:protection.cpp",
         "//arch/x86_64:trap.cpp",
         "//arch/x86_64:trap.S",
         "//boards/x86_64_qemu:board.cpp",
