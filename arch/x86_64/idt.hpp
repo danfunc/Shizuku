@@ -38,6 +38,12 @@ void arm_expected_exception(uint8_t expected_vector,
                             uint64_t recovery_rip,
                             uint64_t recovery_rsp,
                             ExceptionRecord* out_record);
+/* Like arm_expected_exception, but either vector is accepted. */
+void arm_expected_exception_either(uint8_t expected_vector,
+                                   uint8_t alternate_vector,
+                                   uint64_t recovery_rip,
+                                   uint64_t recovery_rsp,
+                                   ExceptionRecord* out_record);
 void disarm_expected_exception();
 ExceptionExpectation* expectation_slot();
 uint64_t breakpoint_count();

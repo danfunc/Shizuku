@@ -41,6 +41,10 @@ Idtr g_idtr{};
 IrqHandler g_irq_handlers[256];
 FatalHandler g_fatal_handler = nullptr;
 ExceptionExpectation g_expectation{};
+/* Second accepted vector of the armed expectation; no vector when 0x100. It is
+ * kept outside the struct whose layout the asm probes write. */
+constexpr uint64_t kNoAlternateVector = 0x100;
+uint64_t g_alternate_vector = kNoAlternateVector;
 volatile uint64_t g_bp_count = 0;
 
 uint64_t read_cr2_local() {
@@ -99,7 +103,8 @@ extern "C" void shizuku_x86_64_trap_dispatch(TrapFrame* tf) {
     const uint64_t cr2 = read_cr2_local();
     const uint64_t handler_rsp = reinterpret_cast<uint64_t>(tf);
 
-    if (g_expectation.active != 0 && tf->vector == g_expectation.expected_vector) {
+    if (g_expectation.active != 0 &&
+        (tf->vector == g_expectation.expected_vector || tf->vector == g_alternate_vector)) {
         if (g_expectation.record != nullptr) {
             g_expectation.record->caught = 1;
             g_expectation.record->vector = tf->vector;
@@ -110,6 +115,7 @@ extern "C" void shizuku_x86_64_trap_dispatch(TrapFrame* tf) {
             g_expectation.record->saved_rsp = tf->rsp;
         }
         g_expectation.active = 0;
+        g_alternate_vector = kNoAlternateVector;
         if (tf->vector == 3) {
             g_bp_count = g_bp_count + 1;
         }
@@ -218,11 +224,22 @@ void arm_expected_exception(uint8_t expected_vector,
     g_expectation.recovery_rip = recovery_rip;
     g_expectation.recovery_rsp = recovery_rsp;
     g_expectation.record = out_record;
+    g_alternate_vector = kNoAlternateVector;
     g_expectation.active = 1;
+}
+
+void arm_expected_exception_either(uint8_t expected_vector,
+                                   uint8_t alternate_vector,
+                                   uint64_t recovery_rip,
+                                   uint64_t recovery_rsp,
+                                   ExceptionRecord* out_record) {
+    arm_expected_exception(expected_vector, recovery_rip, recovery_rsp, out_record);
+    g_alternate_vector = alternate_vector;
 }
 
 void disarm_expected_exception() {
     g_expectation.active = 0;
+    g_alternate_vector = kNoAlternateVector;
 }
 
 ExceptionExpectation* expectation_slot() {

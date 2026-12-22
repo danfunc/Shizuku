@@ -10,8 +10,10 @@
 extern "C" {
 void shizuku_x86_64_syscall_entry();
 void shizuku_x86_64_timer_entry();
+#if SHIZUKU_X86_64_SELFTEST
 /* Selftest hook, run inside the syscall trap after svc_dispatch. */
 void (*shizuku_x86_64_dispatch_probe)() = nullptr;
+#endif
 }
 
 namespace {
@@ -55,9 +57,11 @@ extern "C" TrapFrame* shizuku_x86_64_syscall_dispatch(TrapFrame* ist_tf) {
   ctx->privileged = (ctx->frame.cs & 3ULL) == 0;
 
   shizuku::kernel_instance.svc_dispatch(ctx);
+#if SHIZUKU_X86_64_SELFTEST
   if (shizuku_x86_64_dispatch_probe != nullptr) {
     shizuku_x86_64_dispatch_probe();
   }
+#endif
   return finish_trap();
 }
 

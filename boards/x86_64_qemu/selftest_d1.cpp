@@ -270,10 +270,11 @@ void check_cpu_controls() {
   report("control_register is 0 at CPL0", ARCH::control_register() == 0,
          ARCH::control_register(), 0);
 
-  /* An SSE instruction must raise #UD (vector 6). */
+  /* An SSE instruction must not run: CR0.EM gives #UD (6), CR0.TS gives #NM (7).
+   * With both set, QEMU TCG raises #NM; real CPUs and emulators may rank them differently. */
   auto* slot = idt::expectation_slot();
   idt::ExceptionRecord record{};
-  idt::arm_expected_exception(6, 0, 0, &record);
+  idt::arm_expected_exception_either(6, 7, 0, 0, &record);
   asm volatile(
       "leaq 1f(%%rip), %%rax\n\t"
       "movq %%rax, %[recovery]\n\t"
@@ -283,7 +284,9 @@ void check_cpu_controls() {
       :
       : "rax", "memory");
   idt::disarm_expected_exception();
-  report("SSE instruction raises #UD", record.caught == 1, record.vector, 6);
+  report("SSE instruction raises #UD or #NM",
+         record.caught == 1 && (record.vector == 6 || record.vector == 7),
+         record.vector, 7);
 }
 
 }  // namespace
