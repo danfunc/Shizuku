@@ -504,6 +504,9 @@ cc_library(
         "//boards/x86_64_qemu:selftest_d1.cpp",
         "//boards/x86_64_qemu:selftest_runner.cpp",
     ],
+    # This image carries the selftests; only then does the syscall trap call the
+    # probe hook (trap.cpp).
+    local_defines = ["SHIZUKU_X86_64_SELFTEST=1"],
     alwayslink = True,
     target_compatible_with = ["@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"],
