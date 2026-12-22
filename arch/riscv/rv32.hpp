@@ -9,6 +9,7 @@
 #include "shizuku/rv32_abi.hpp"
 #include "shizuku/object_api.hpp"
 #include "shizuku/object_bounds.hpp"
+#include "shizuku/stack_budget.hpp"
 #include "shizuku/stack_window.hpp"
 #include "arch/riscv/zero_window.hpp"
 
@@ -309,12 +310,10 @@ public:
                                                    uintptr_t stack_limit) {
     if (context.privileged || stack_base == 0 || stack_limit <= stack_base) return false;
     const uintptr_t sp = u_stack_pointer(*context.sp);
-    constexpr uintptr_t kRequired = 2u * sizeof(exception_frame_t) + EXC_FRAME_MAX_BYTES +
-                                    FAULT_CONTEXT_BYTES + CALL_HEADROOM;
-    if ((sp & 0xFu) != 0u || sp < stack_base || sp > stack_limit ||
-        RV32_CALL_HEADER_BYTES > stack_limit - sp)
-      return false;
-    return sp - stack_base >= kRequired;
+    // 下限 stack_base と天井 stack_limit。base は 0 でないことを上で確かめた。
+    return (sp & 0xFu) == 0u &&
+           call_record_fits(sp, stack_base, stack_limit, RV32_CALL_HEADER_BYTES,
+                            kernel_reserve_bytes<rv32>(2u * sizeof(exception_frame_t)));
   }
 
   static bool call_header_has_room(const context_t &context, uint32_t caller_object) {
@@ -330,9 +329,7 @@ public:
     const uintptr_t limit = stack_limit(context);
     if (limit == 0) return true;
     const uintptr_t sp = reinterpret_cast<uintptr_t>(context.sp) + sizeof(exception_frame_t);
-    constexpr uintptr_t kRequired = 2u * sizeof(exception_frame_t) + EXC_FRAME_MAX_BYTES +
-                                    FAULT_CONTEXT_BYTES + CALL_HEADROOM;
-    return sp >= limit && sp - limit >= kRequired;
+    return stack_has_below(sp, limit, kernel_reserve_bytes<rv32>(2u * sizeof(exception_frame_t)));
   }
 
   // 戻り: ヘッダの枠の直下に caller の再開フレームを作る。a0/a1 (戻り値) は呼び出し側が set_result で
@@ -446,20 +443,21 @@ public:
   static constexpr uintptr_t record_return_sp(uintptr_t record) { return record - CALL_RECORD_OFFSET; }
   // 記録を書く前の検査 1 本 (return_sp で評価する版)。U caller は thread の stack 範囲の内側・整列・
   // 入口の余白の検査。M caller は call_header_has_room と同じ式を return_sp で評価する。
-  static bool call_record_room_at(const context_t &context, uintptr_t return_sp) {
-    constexpr uintptr_t kRequired = 2u * sizeof(exception_frame_t) + EXC_FRAME_MAX_BYTES +
-                                    FAULT_CONTEXT_BYTES + CALL_HEADROOM;
+  // always_inline: 外に出ると CALL の経路に呼び出しが 1 つ増える。
+  [[gnu::always_inline]] static bool call_record_room_at(const context_t &context, uintptr_t return_sp) {
+    constexpr uintptr_t kRequired = kernel_reserve_bytes<rv32>(2u * sizeof(exception_frame_t));
     if constexpr (HAS_OBJECT_PROTECTION) {
       if (!context.privileged) {
         uintptr_t base = 0, limit = 0;
         if (!IntMode::thread_stack_bounds(base, limit)) return false;
+        // call_record_fits に載せ替えていない: 下限・天井が 0 かの比較が増え、CALL の経路が伸びる。
         return (return_sp & 0xFu) == 0u && return_sp >= base && return_sp <= limit &&
                CALL_RECORD_BYTES <= limit - return_sp && return_sp - base >= kRequired;
       }
     }
     const uintptr_t limit = stack_limit(context);
     if (limit == 0) return true;
-    return return_sp >= limit && return_sp - limit >= kRequired;
+    return stack_has_below(return_sp, limit, kRequired);
   }
 
   // caller の ecall 時点の SP (= 再開フレームの上端。ヘッダ枠方式ではヘッダ枠のアドレスと同じ)。
@@ -546,7 +544,7 @@ public:
     context.stack_limit = limit;
   }
 
-  static uintptr_t stack_limit(const context_t &context) {
+  [[gnu::always_inline]] static uintptr_t stack_limit(const context_t &context) {
 #if defined(SHIZUKU_C6_UMODE)
     if (IntMode::is_kstack_address(reinterpret_cast<uintptr_t>(context.sp))) {
       return IntMode::kstack_limit();
@@ -564,13 +562,7 @@ public:
     if (limit == 0)
       return true;
     const uintptr_t frame_bytes = exc_frame_bytes(context);
-    const uintptr_t unaligned = header_bytes + frame_bytes + HANDLER_STACK_ARG_BYTES;
-    const uintptr_t total = (unaligned + 7u) & ~(uintptr_t)7u;
-    const uintptr_t dispatch_reserve = unaligned + EXC_FRAME_MAX_BYTES +
-                                       FAULT_CONTEXT_BYTES + CALL_HEADROOM;
-    const uintptr_t sp = reinterpret_cast<uintptr_t>(context.sp);
-    // total は呼び先のフレーム、もう 1 つの total は戻りの dispatch のフレーム。
-    return sp >= limit && sp - limit >= 2u * total + dispatch_reserve;
+    return handler_return_room<rv32>(reinterpret_cast<uintptr_t>(context.sp), limit, header_bytes, frame_bytes);
   }
 
   static void set_region_window(context_t &context, uintptr_t base,

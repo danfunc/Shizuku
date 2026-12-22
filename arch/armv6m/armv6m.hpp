@@ -8,6 +8,7 @@
 #include "shizuku/kernel_abi.hpp"
 #include "shizuku/object_api.hpp"
 #include "shizuku/object_bounds.hpp"
+#include "shizuku/stack_budget.hpp"
 #include "shizuku/service_profile.hpp"
 
 extern "C" {
@@ -108,14 +109,7 @@ public:
   static bool call_entry_has_return_room(const context_t &c, uint32_t header_bytes) {
     if (c.stack_limit_addr == 0) return true;
     const uintptr_t frame_bytes = EXC_FRAME_MAX_BYTES;
-    const uintptr_t unaligned = header_bytes + frame_bytes + HANDLER_STACK_ARG_BYTES;
-    const uintptr_t total = (unaligned + 7u) & ~(uintptr_t)7u;
-    const uintptr_t dispatch_reserve = unaligned + EXC_FRAME_MAX_BYTES +
-                                       FAULT_CONTEXT_BYTES + CALL_HEADROOM;
-    const uintptr_t sp = (uintptr_t)c.sp;
-    const uintptr_t limit = c.stack_limit_addr;
-    // One total is the new actor frame; the other is its return dispatch.
-    return sp >= limit && sp - limit >= 2u * total + dispatch_reserve;
+    return handler_return_room<armv6m>((uintptr_t)c.sp, c.stack_limit_addr, header_bytes, frame_bytes);
   }
   using method_t=uintptr_t (*)(uintptr_t,uintptr_t,uintptr_t,uintptr_t,uintptr_t);
   static uint32_t exc_frame_bytes(const context_t &) { return 32; }

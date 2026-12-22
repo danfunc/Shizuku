@@ -39,6 +39,7 @@
 #include "shizuku/svc_attributes.hpp"
 #include "shizuku/native_call.hpp"
 #include "shizuku/hot.hpp"
+#include "shizuku/stack_budget.hpp"
 #include <array>
 
 #if defined(SHIZUKU_RP2040) && defined(SHIZUKU_BOOT_STAGE_TRACE) && SHIZUKU_BOOT_STAGE_TRACE > 0
@@ -271,11 +272,10 @@ SHIZUKU_HOT SHIZUKU_SVC_RAM bool KERNEL::call_frame_push(KERNEL::THREAD &thread,
   //     量も算術で足す。ハードが積む最大の例外フレーム (FPU 拡張 104B) と、fault
   //     入口の CTX_SAVE が退避する文脈。これが無いと、トランポリンは積めるのに
   //     その後の fault 入口が PSPLIM を割り、フォールト報告すら出ず lockup した。
-  const uintptr_t reserve = (uintptr_t)sizeof(call_frame_header) + frame_bytes +
-                            stack_arg_bytes +
-                            ARCH::EXC_FRAME_MAX_BYTES +
-                            ARCH::FAULT_CONTEXT_BYTES + ARCH::CALL_HEADROOM;
+  const uintptr_t reserve = kernel_reserve_bytes<ARCH>(
+      (uintptr_t)sizeof(call_frame_header) + frame_bytes + stack_arg_bytes);
   const uintptr_t limit = ARCH::stack_limit(*context);
+  // stack_has_below に載せ替えていない: 桁あふれしない形は比較が 1 つ増え、RP2040 の CALL 経路が伸びる。
   if (limit != 0 && callee_frame < limit + reserve) {
 #if defined(SHIZUKU_DEEP_DIAG)
     shizuku_push_diag[0] = (uint32_t)callee_frame; shizuku_push_diag[1] = (uint32_t)limit;

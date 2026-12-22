@@ -12,6 +12,7 @@
 #include "shizuku/core_num.hpp"
 #include "shizuku/svc_inline_cnt.hpp"
 #include "shizuku/object_bounds.hpp"
+#include "shizuku/stack_budget.hpp"
 
 // ARMv8-M mainline (Cortex-M33 / RP2350) の arch バックエンド。
 // 文脈退避・復帰・戻り口・スレッドモード移行の実体は armv8m_ctx.S。
@@ -487,9 +488,9 @@ public:
   }
   static constexpr bool call_stack_has_room(uintptr_t sp, uintptr_t limit,
                                              uintptr_t ceiling) {
-    const uintptr_t reserve = EXC_FRAME_MAX_BYTES + FAULT_CONTEXT_BYTES +
-                              CALL_HEADROOM + armv8m_abi::max_reservation_bytes +
-                              HANDLER_STACK_ARG_BYTES;
+    const uintptr_t reserve =
+        kernel_reserve_bytes<armv8m>(armv8m_abi::max_reservation_bytes + HANDLER_STACK_ARG_BYTES);
+    // stack_has_below と違い、下限を知らない (0) ときは sp >= reserve だけを見る。条件を変えない。
     return (sp & 31u) == 0 && sp >= reserve &&
            (ceiling == 0 || sp <= ceiling) && (limit == 0 || sp - reserve >= limit);
   }
@@ -505,8 +506,7 @@ public:
   // 整列し、PSPLIM との間に余白が残る。カーネルが特権で書くので PSPLIM のハード検査は効かず、この比較が要る。
   static bool call_record_room_at(const context_t &context, uintptr_t return_sp) {
     const uintptr_t ceiling = context.stack_ceiling;
-    return ceiling != 0 && return_sp <= ceiling &&
-           ceiling - return_sp >= CALL_RECORD_OFFSET + CALL_RECORD_BYTES &&
+    return stack_has_above(return_sp, ceiling, CALL_RECORD_OFFSET + CALL_RECORD_BYTES) &&
            call_stack_has_room(return_sp, context.psplim, ceiling);
   }
   // 求めておいた戻り SP (call_return_sp(context)) で調べる版。例外フレームの読みを 1 回にするために使う。
@@ -835,13 +835,7 @@ public:
     if (limit == 0)
       return true;
     const uintptr_t frame_bytes = exc_frame_bytes(context);
-    const uintptr_t unaligned = header_bytes + frame_bytes + HANDLER_STACK_ARG_BYTES;
-    const uintptr_t total = (unaligned + 7u) & ~(uintptr_t)7u;
-    const uintptr_t dispatch_reserve = unaligned + EXC_FRAME_MAX_BYTES +
-                                       FAULT_CONTEXT_BYTES + CALL_HEADROOM;
-    const uintptr_t sp = (uintptr_t)context.sp;
-    // total は呼び先のフレーム、もう 1 つの total は戻りの dispatch のフレーム。
-    return sp >= limit && sp - limit >= 2u * total + dispatch_reserve;
+    return handler_return_room<armv8m>((uintptr_t)context.sp, limit, header_bytes, frame_bytes);
   }
 
   // ---- ★ARCH SEAM — マルチコア atomic (DESIGN §14.5.3) --------------------

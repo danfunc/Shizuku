@@ -87,6 +87,7 @@ filegroup(
         "internal_headers/shizuku/object_bounds.hpp",
         "internal_headers/shizuku/rv32_abi.hpp",
         "internal_headers/shizuku/service_profile.hpp",
+        "internal_headers/shizuku/stack_budget.hpp",
     ],
 )
 
@@ -169,6 +170,13 @@ cc_test(
         ":internal_headers",
         "//arch/riscv:rv32",
     ],
+)
+
+cc_test(
+    name = "stack_budget_test",
+    srcs = ["tests/stack_budget_test.cpp"],
+    copts = ["-std=c++20"],
+    deps = [":internal_headers"],
 )
 
 cc_test(

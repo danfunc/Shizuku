@@ -31,11 +31,13 @@
 
 置き場は `internal_headers/shizuku/stack_budget.hpp` (arch ヘッダから引くので `arch_internal_header_files` に足す)。
 
-- arch が宣言するもの: `EXC_FRAME_BASIC_BYTES`、`EXC_FRAME_MAX_BYTES`、`FAULT_CONTEXT_BYTES`、`CALL_HEADROOM`、カーネルが積む記録の大きさ (`CALL_RECORD_BYTES` ほか)、揃え。
+- arch が宣言するもの: `EXC_FRAME_MAX_BYTES` (実際のフレーム長は既存の `exc_frame_bytes(context)`)、`FAULT_CONTEXT_BYTES`、`CALL_HEADROOM`、カーネルが積む記録の大きさ (`CALL_RECORD_BYTES` ほか)、揃え。
 - `kernel_reserve_bytes<ARCH>(extra)` = `extra + EXC_FRAME_MAX_BYTES + FAULT_CONTEXT_BYTES + CALL_HEADROOM`。呼び先が 1 回はカーネルを呼び返せる量。
 - `call_record_fits(sp, limit, ceiling, record_bytes, reserve_below)`: x64 の `arch/x86_64/trap_policy.hpp` と同じ署名・同じ意味 (下限と天井の両方、引き算の形、範囲不明は拒否)。x64 はこの関数を引くだけでよい。
+- `handler_return_room<ARCH>(sp, limit, header_bytes, frame_bytes)`: CALL の入口の余白。3 arch で同じ式。
 - `stack_has_below(sp, limit, bytes)`: 下限だけを見る形 (`sp >= limit && sp - limit >= bytes`)。
 - 整列、天井の有無、`limit == 0` の扱いは arch ごとに今と違うので、呼び手側の条件として残す (値と条件は変えない)。
+- 生成命令が増える所は載せ替えない: `dispatch.cpp` の下限比較、`armv8m` の `call_stack_has_room`、`rv32` の `call_record_room_at` の U の枝。`dispatch.cpp` の予約量は `kernel_reserve_bytes` を使う。
 
 == 3. C5 / C6 ボード層の重複
 
