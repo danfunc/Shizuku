@@ -326,6 +326,20 @@ cc_test(
     deps = NATIVE_ROUTE_TEST_DEPS + ["//chips/esp32_c5:headers"],
 )
 
+cc_test(
+    name = "grant_revoke_epoch_test",
+    srcs = [
+        "tests/grant_revoke_epoch_test.cpp",
+        "tests/descriptor_revoke_config/shizuku/config.hpp",
+    ] + NATIVE_ROUTE_TEST_SRCS[2:],
+    copts = ["-std=c++20", "-iquote", "tests/descriptor_revoke_config"],
+    local_defines = [
+        "SHIZUKU_C6_SKELETON_PERMITTED=1",
+        "SHIZUKU_DESCRIPTOR_AUDIT=1",
+    ],
+    deps = NATIVE_ROUTE_TEST_DEPS,
+)
+
 # カーネル本体のソース。//:kernel と //:shizuku_kernel (ESP32-C6 の .a) で共有する。
 KERNEL_SRCS = [
     "source/cpu_manager/init.cpp",
