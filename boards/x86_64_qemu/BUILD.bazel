@@ -2,6 +2,12 @@ load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files([
+    "board.cpp",
+    "early_boot.cpp",
+    "freestanding_heap.cpp",
+])
+
 cc_library(
     name = "headers",
     hdrs = [
@@ -24,8 +30,6 @@ cc_library(
 cc_binary(
     name = "kernel.elf",
     srcs = [
-        "board.cpp",
-        "freestanding_heap.cpp",
         "kmain.cpp",
         "selftest.cpp",
         "selftest.hpp",
@@ -39,6 +43,7 @@ cc_binary(
     deps = [
         ":headers",
         ":isa_debug_exit",
+        "//:shizuku_kernel_x86_64",
         "//arch/x86_64:boot_info",
         "//arch/x86_64:cpu",
         "//arch/x86_64:entry",

@@ -1,0 +1,114 @@
+#include "shizuku/kernel.hpp"
+
+#include "arch/x86_64/cpu.hpp"
+#include "arch/x86_64/gdt.hpp"
+#include "arch/x86_64/idt.hpp"
+#include "arch/x86_64/lapic.hpp"
+#include "arch/x86_64/trap_frame.hpp"
+
+extern "C" {
+void shizuku_x86_64_syscall_entry();
+}
+
+namespace {
+
+using TrapFrame = shizuku::arch::x86_64::TrapFrame;
+
+TrapFrame* g_active_trap_frame = nullptr;
+bool g_pend_switch = false;
+
+}  // namespace
+
+extern "C" TrapFrame* shizuku_x86_64_syscall_dispatch(TrapFrame* ist_tf) {
+  auto* ctx = shizuku::kernel_instance.current_context();
+  ctx->frame = *ist_tf;
+  ctx->sp = &ctx->frame;
+  ctx->privileged = (ctx->frame.cs & 3ULL) == 0;
+  g_active_trap_frame = &ctx->frame;
+
+  shizuku::kernel_instance.svc_dispatch(ctx);
+  if (g_pend_switch) {
+    g_pend_switch = false;
+    shizuku::kernel_instance.pendsv_dispatch(
+        shizuku::kernel_instance.current_context());
+  }
+
+  auto* next_ctx = shizuku::kernel_instance.current_context();
+  if (next_ctx->sp == nullptr) {
+    next_ctx->sp = &next_ctx->frame;
+  }
+  g_active_trap_frame = nullptr;
+  shizuku::kernel_instance.consume_pending_step();
+  return next_ctx->sp;
+}
+
+namespace shizuku::archs {
+
+bool x86_64::current_priv() {
+  if (g_active_trap_frame != nullptr) {
+    return (g_active_trap_frame->cs & 3ULL) == 0;
+  }
+  uint16_t cs = 0;
+  asm volatile("mov %%cs, %0" : "=r"(cs));
+  return (cs & 3U) == 0;
+}
+
+void x86_64::install_syscall_gate() {
+  namespace gdt = shizuku::arch::x86_64::gdt;
+  namespace idt = shizuku::arch::x86_64::idt;
+  /* Stage C runs Ring 0 only (DPL=0). Stage D updates entry privilege for Ring 3. */
+  idt::set_raw_gate(0x80,
+                    reinterpret_cast<uint64_t>(&shizuku_x86_64_syscall_entry),
+                    gdt::kIstSyscall,
+                    0);
+}
+
+[[noreturn]] void x86_64::enter_thread_mode(uintptr_t stack_top,
+                                            uintptr_t stack_limit,
+                                            void (*entry)()) {
+  auto* ctx = shizuku::kernel_instance.current_context();
+  stack_limit_set(*ctx, stack_limit);
+  prepare_thread_entry(*ctx, stack_top, reinterpret_cast<uintptr_t>(entry),
+                       return_stub(), 0);
+  shizuku_x86_64_first_return(ctx->sp);
+}
+
+void x86_64::timer_oneshot(uint32_t) {
+  /* Full oneshot/preemption wiring belongs to Stage C8. */
+}
+
+void x86_64::timer_cancel() {
+  shizuku::arch::x86_64::lapic::stop_timer();
+}
+
+uint32_t x86_64::timer_remaining(bool& wrapped) {
+  wrapped = false;
+  return 0;
+}
+
+void x86_64::pend_context_switch() {
+  g_pend_switch = true;
+}
+
+uint32_t x86_64::debug_reason_take() {
+  return 0;
+}
+
+void x86_64::debug_step(bool) {}
+
+bool x86_64::faulted_in_thread_mode(const context_t& context) {
+  /* Stage D connects #PF/#GP to fault_dispatch for Ring 3 isolation. */
+  return context.sp != nullptr && (context.sp->cs & 3ULL) == 3ULL;
+}
+
+uint32_t x86_64::fault_status() {
+  return 0;
+}
+
+uintptr_t x86_64::fault_address() {
+  return static_cast<uintptr_t>(shizuku::arch::x86_64::cpu::read_cr2());
+}
+
+void x86_64::fault_status_clear() {}
+
+}  // namespace shizuku::archs

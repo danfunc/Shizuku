@@ -24,6 +24,7 @@ extern uint8_t __data_start[];
 extern uint8_t __data_end[];
 extern uint8_t __bss_start[];
 extern uint8_t __bss_end[];
+[[noreturn]] void shizuku_x86_64_early_boot();
 }
 
 namespace {
@@ -260,5 +261,5 @@ extern "C" [[noreturn]] void shizuku_x86_64_kmain(
 
     com1::write_str("SHIZUKU_STAGE_A_PASS\n");
     com1::write_str("SHIZUKU_STAGE_B_PASS\n");
-    qemu::exit_qemu(qemu::kQemuExitSuccessCode);
+    shizuku_x86_64_early_boot();
 }

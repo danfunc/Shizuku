@@ -187,6 +187,12 @@ void register_irq_handler(uint8_t vector, IrqHandler fn) {
     g_irq_handlers[vector] = fn;
 }
 
+void set_raw_gate(uint8_t vector, uint64_t handler, uint8_t ist, uint8_t dpl) {
+    const uint8_t type_attr =
+        static_cast<uint8_t>(kInterruptGateDpl0 | ((dpl & 0x03U) << 5));
+    set_gate(vector, handler, ist, type_attr);
+}
+
 void set_present(uint8_t vector, bool present) {
     if (present) {
         g_idt[vector].type_attr |= kPresentBit;
