@@ -156,13 +156,15 @@ static_assert(KERNEL::THREAD::IN_PLACE || sizeof(KERNEL::call_ledger_entry) == 1
               "call ledger entry must be 16 bytes on supported targets");
 static_assert(KERNEL_OBJECT::MAX_DEPTH <= KERNEL::THREAD::CALL_IDENTITY_CAPACITY,
               "per-thread call identity snapshot stack must cover MAX_DEPTH");
+// 大きさは構成の容量 (configs/kit.bzl)。64bit host (試験) は pointer と整列が 8 バイトなので 1.5 倍取る。
+// C5 BLE の copt と構成の ble_profile が食い違うと、下の assert で止まる。
 #if defined(SHIZUKU_C5_BLE)
-inline constexpr size_t kBookkeepingStorageBytes = 16 * 1024;
+static_assert(BOOKKEEPING_BYTES == 16 * 1024 && OBJECT_ARENA_BYTES == 56 * 1024, "C5 BLE capacities");
 #else
-// On 64-bit host platforms (tests), pointers and alignments are 8 bytes, requiring ~67KiB for 32 threads.
-// On 32-bit embedded target platforms, thread records are smaller and comfortably fit within 44KiB of the 64KiB arena.
-inline constexpr size_t kBookkeepingStorageBytes = (sizeof(void *) > 4) ? (96 * 1024) : 65536;
+static_assert(BOOKKEEPING_BYTES == 64 * 1024 && OBJECT_ARENA_BYTES == 128 * 1024, "default capacities");
 #endif
+inline constexpr size_t kBookkeepingStorageBytes =
+    sizeof(void *) > 4 ? BOOKKEEPING_BYTES / 2 * 3 : BOOKKEEPING_BYTES;
 alignas(8) static uint8_t g_bookkeeping_storage[kBookkeepingStorageBytes];
 static_assert(KERNEL::thread_record_bytes() * KERNEL_OBJECT::THREAD_COUNT +
                   sizeof(KERNEL_OBJECT::block) + KERNEL_OBJECT::BLOCK_ALIGN - 1 +
@@ -222,11 +224,6 @@ template <> void KERNEL_OBJECT::init() {
   kernel_instance.set_thread_storage((void *)table, table_bytes);
 
   // オブジェクト用 arena: 非特権からも届く必要があるのでヒープ側から取る。
-#if defined(SHIZUKU_C5_BLE)
-  constexpr uintptr_t OBJECT_ARENA_BYTES = 56 * 1024;
-#else
-  constexpr uintptr_t OBJECT_ARENA_BYTES = 128 * 1024;
-#endif
   auto heap = kernel_instance.memory_manager.kernel_malloc(OBJECT_ARENA_BYTES);
   if (!heap)
     KERNEL::BOARD::panic("no room for the object arena");

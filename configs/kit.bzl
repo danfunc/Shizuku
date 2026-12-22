@@ -10,6 +10,9 @@ _CONFIG_COMMON = {
     #   30 使用 + 消費側 2〜3 個で即オーバー、実測: bme280 の CREATE_OBJECT
     #   が範囲外で失敗した)。余裕を持たせておく。
     "${SHIZUKU_OBJECT_COUNT}": "72",
+    # kernel object の静的な簿記領域 (32bit の値。64bit host は 1.5 倍) と、heap から取る object 用 arena。
+    "${SHIZUKU_BOOKKEEPING_BYTES}": "65536",
+    "${SHIZUKU_OBJECT_ARENA_BYTES}": "131072",
     "${SHIZUKU_METHOD_COUNT}": "16",
     "${SHIZUKU_CALL_DEPTH}": "32",
     "${SHIZUKU_MEMORY_MANAGER}": "shizuku::memory_managers::pico_sdk",
@@ -37,6 +40,9 @@ def config_substitutions(arch, chip, board, ble = False):
             # Controller-init profile needs far fewer concurrent Shizuku calls
             # than the general C5 selftest/application profile.
             c5_config = c5_config | {
+                # The BT controller needs the DRAM, so both regions are smaller.
+                "${SHIZUKU_BOOKKEEPING_BYTES}": "16384",
+                "${SHIZUKU_OBJECT_ARENA_BYTES}": "57344",
                 "${SHIZUKU_THREAD_COUNT}": "10",
                 "${SHIZUKU_CALL_DEPTH}": "8",
             }

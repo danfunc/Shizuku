@@ -28,6 +28,8 @@ namespace shizuku{
     // Bytes of padding the RP2350 U-cost tester places in flash code, RAM code and .bss
     // (--//configs:layout_pad_bytes). 0 adds nothing; it only moves addresses.
     inline constexpr unsigned layout_pad_bytes = ${SHIZUKU_LAYOUT_PAD_BYTES};
+    inline constexpr decltype(sizeof(0)) BOOKKEEPING_BYTES = ${SHIZUKU_BOOKKEEPING_BYTES};
+    inline constexpr decltype(sizeof(0)) OBJECT_ARENA_BYTES = ${SHIZUKU_OBJECT_ARENA_BYTES};
     inline constexpr bool OBJECT_PROTECTION_REQUIRED = ${SHIZUKU_OBJECT_PROTECTION_REQUIRED};
 };
 
