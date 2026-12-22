@@ -26,6 +26,7 @@ namespace boards {
 class esp32_c5 {
 public:
   static constexpr uint32_t CORE_COUNT = shizuku::chips::esp32_c5::chip::kCoreCount;
+  static constexpr auto QUIESCE_MODE = shizuku::quiescence::mode::SINGLE_CORE;
 
   static void init(uint32_t core);
 

@@ -5,6 +5,7 @@
 #include "hardware/exception.h"
 #include "hardware/irq.h"
 #include "hardware/structs/scb.h"
+#include "hardware/structs/sio.h"
 #include "hardware/dma.h"
 #include "hardware/sync.h"
 #include "pico/multicore.h"
@@ -49,6 +50,72 @@ static void (*g_usb_irq_poll)() = nullptr;
 
 namespace shizuku {
 namespace boards {
+
+// ---- 猶予期間 (shizuku/quiescence.hpp) の機械語部分 ------------------------
+// ★doorbell は 1 本だけ claim する。SIO_IRQ_BELL は全 doorbell 共通の 1 本の
+//   IRQ なので exclusive で登録する (他の利用者が現れたら起動時に panic して分かる。
+//   pico-sdk / cyw43-driver は doorbell を使っていない)。
+namespace {
+uint32_t g_quiesce_bell_bit = 0;
+
+struct quiesce_port {
+  static void enable(uint32_t) {
+    // 優先度は PendSV と同じ最低: SVC / fault / PendSV を追い越さない。
+    irq_set_priority(SIO_IRQ_BELL, SOC_TYPE::kPriorityLowest);
+    irq_set_enabled(SIO_IRQ_BELL, true); // level 要求なので張り済みの bell は残る
+  }
+  static void ring() {
+    // 2 つの書込みの間に PendSV で別コアへ移ると片方を叩き損ねるので区切る。
+    const uint32_t saved = save_and_disable_interrupts();
+    __dsb(); // 状態と要求番号の書込みを doorbell より先に届ける
+    sio_hw->doorbell_out_set = g_quiesce_bell_bit;
+    sio_hw->doorbell_in_set = g_quiesce_bell_bit;
+    restore_interrupts(saved);
+  }
+  static void clear() {
+    sio_hw->doorbell_in_clr = g_quiesce_bell_bit;
+    __dsb(); // この後の要求番号の load より先に消す
+  }
+  static bool can_wait() {
+    uint32_t ipsr, primask, basepri;
+    asm volatile("mrs %0, ipsr" : "=r"(ipsr));
+    asm volatile("mrs %0, primask" : "=r"(primask));
+    asm volatile("mrs %0, basepri" : "=r"(basepri));
+    return ipsr == 0 && (primask & 1u) == 0 && basepri == 0;
+  }
+  static uint64_t now_us() { return rp2350_pico2::time_us(); }
+  static void relax() { tight_loop_contents(); }
+  static void fail(const char *message) { rp2350_pico2::panic(message); }
+};
+
+quiescence::domain<rp2350_pico2::QUIESCE_MODE, rp2350_pico2::CORE_COUNT, quiesce_port>
+    g_quiescence;
+
+void quiesce_bell_irq() {
+  g_quiescence.on_doorbell(shizuku::chips::rp2350::chip::core_id());
+}
+
+// このコアを参加させる。版を読む最初の SVC より前 (init の中) で呼ぶこと。
+void quiesce_init(uint32_t core) {
+  if (core == 0 && g_quiesce_bell_bit == 0) {
+    const int bell = ::multicore_doorbell_claim_unused(0b11, true);
+    g_quiesce_bell_bit = 1u << bell;
+    irq_set_exclusive_handler(SIO_IRQ_BELL, quiesce_bell_irq);
+  }
+  g_quiescence.join(core);
+  // 前提 (猶予期間の論証) を起動時に確かめる。
+  if (!(g_quiescence.joined() & (1u << core)) ||
+      irq_get_priority(SIO_IRQ_BELL) != exception_get_priority(PENDSV_EXCEPTION) ||
+      exception_get_priority(SVCALL_EXCEPTION) >= irq_get_priority(SIO_IRQ_BELL))
+    rp2350_pico2::panic("quiescence: core did not join with the expected priority");
+}
+} // namespace
+
+bool rp2350_pico2::quiesce() { return g_quiescence.synchronize(); }
+uint32_t rp2350_pico2::quiesce_joined() { return g_quiescence.joined(); }
+bool rp2350_pico2::quiesce_priority_ok() {
+  return irq_get_priority(SIO_IRQ_BELL) == exception_get_priority(PENDSV_EXCEPTION);
+}
 
 void rp2350_pico2::init(uint32_t core) {
 #if PICO_COPY_TO_RAM
@@ -129,6 +196,8 @@ void rp2350_pico2::init(uint32_t core) {
   // 設定可能なフォールトを有効化する (無効のままだと全部 HardFault へ落ちて
   // 優先度 -1 になり、上の工夫が効かなくなる)。SHCSR の該当ビット。
   scb_hw->shcsr |= (1u << 16) | (1u << 17) | (1u << 18); // MEM/BUS/USG FAULTENA
+
+  quiesce_init(core); // 版を読む最初の SVC より前に参加する
 }
 
 // ★どこに何を張るかは board の知識 (SoC のメモリ地図を知っているのはここだけ)。

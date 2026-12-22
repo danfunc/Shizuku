@@ -204,6 +204,12 @@ cc_test(
 )
 
 cc_test(
+    name = "quiescence_test",
+    srcs = ["tests/quiescence_test.cpp"],
+    deps = [":internal_headers"],
+)
+
+cc_test(
     name = "protection_backend_test",
     srcs = [
         "tests/protection_backend_armv8m_test.cpp",

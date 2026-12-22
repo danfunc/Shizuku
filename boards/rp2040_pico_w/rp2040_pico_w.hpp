@@ -7,6 +7,8 @@ namespace shizuku::boards {
 class rp2040_pico_w {
 public:
   static constexpr uint32_t CORE_COUNT=shizuku::chips::rp2040::chip::kCoreCount;
+  // 2 コアだが doorbell が無く、SIO FIFO は lockout が使う。版照合の経路を残す。
+  static constexpr auto QUIESCE_MODE = shizuku::quiescence::mode::NONE;
   static void init(uint32_t); static void protection_init(); static void launch_core(void(*)());
   static void park_other_cores(); static void resume_other_cores(); static void diag_mute(bool);
   static int dma_claim(); static void dma_copy(int,const void*,void*,uint32_t); static bool dma_busy(int); static void dma_release(int);

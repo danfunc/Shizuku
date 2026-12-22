@@ -11,6 +11,13 @@ namespace boards {
 class rp2350_pico2 {
 public:
   static constexpr uint32_t CORE_COUNT = shizuku::chips::rp2350::chip::kCoreCount;
+  static constexpr auto QUIESCE_MODE = shizuku::quiescence::mode::DOORBELL;
+  // 全コアが SVC / PendSV の外に出るまで待つ。thread mode・割込み可・表の錠の外で呼ぶ。
+  static bool quiesce();
+  // join したコアの bit (初期化と selftest の確認用)。
+  static uint32_t quiesce_joined();
+  // 呼んだコアの doorbell IRQ の優先度を読み返し、PendSV と同じか。
+  static bool quiesce_priority_ok();
   // 呼び出したコアの例外設定を行う。ベクタテーブル (RAM) は両コア共有なので
   // ハンドラ登録は core0 の 1 回だけ、優先度 (SHPR, banked) は各コアで設定する。
   // ★優先度規約: SVC 最優先 > (タイマ) > PendSV 最低 (concepts/arch.hpp 参照)。
