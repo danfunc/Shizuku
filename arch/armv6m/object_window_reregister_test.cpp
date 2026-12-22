@@ -60,8 +60,10 @@ using arch = shizuku::archs::armv6m<8, 2, fake_port>;
 void reset_state() {
   fake_port::reset();
   for (auto &w : arch::s_object_windows) w = {};
+  for (auto &s : arch::s_object_window_seq) s = 0;
   for (unsigned c = 0; c < 2; ++c) {
     arch::s_programmed_object[c] = 0xFFFFFFFFu;
+    arch::s_programmed_object_seq[c] = 0;
   }
 }
 
@@ -125,11 +127,85 @@ void test_reregister_both_cores_shared() {
   }
 }
 
+void test_odd_version_programs_empty_window() {
+  reset_state();
+  constexpr uint32_t id = 5;
+  const auto win_a = arch::encode_data_window(0x20012100u, 0x20012200u);
+  const auto mmio_a = arch::encode_mmio_window(0x40034000u, 0x40035000u);
+  assert(win_a.rlar != 0 && mmio_a.rlar != 0);
+
+  assert(arch::set_object_bounds(id, 0x20012100u, 0x20012200u, 0x40034000u, 0x40035000u));
+  fake_port::current_core = 0;
+  arch::ensure_object_window(id);
+  assert(fake_port::hw_rasr[0][arch::REGION_DATA] == win_a.rlar);
+  assert(fake_port::hw_rasr[0][arch::REGION_MMIO] == mmio_a.rlar);
+  assert(arch::s_programmed_object[0] == id);
+
+  // 版を奇数 (書込み中) にすると、一致していた core 0 でも未登録の core 1 でも空の窓を張る。
+  arch::s_object_window_seq[id] |= 1u;
+  for (uint32_t c : {0u, 1u}) {
+    fake_port::current_core = c;
+    arch::ensure_object_window(id);
+    assert(fake_port::hw_rasr[c][arch::REGION_DATA] == 0);
+    assert(fake_port::hw_rasr[c][arch::REGION_MMIO] == 0);
+    assert(arch::s_programmed_object[c] == 0xFFFFFFFFu);
+  }
+}
+
+void test_odd_and_saturated_version_rejects_reregister() {
+  reset_state();
+  constexpr uint32_t id = 5;
+  const auto win_a = arch::encode_data_window(0x20012100u, 0x20012200u);
+  assert(arch::set_object_bounds(id, 0x20012100u, 0x20012200u, 0, 0));
+
+  // 奇数のときは false で、版と中身を変えない。
+  const uint32_t odd_seq = arch::s_object_window_seq[id] | 1u;
+  arch::s_object_window_seq[id] = odd_seq;
+  assert(!arch::set_object_bounds(id, 0x20012400u, 0x20012500u, 0, 0));
+  assert(arch::s_object_window_seq[id] == odd_seq);
+  assert(arch::s_object_windows[id].owner_id == id);
+  assert(arch::s_object_windows[id].data.rbar == win_a.rbar);
+  assert(arch::s_object_windows[id].data.rlar == win_a.rlar);
+
+  // 飽和版 (UINT32_MAX - 1u) でも登録を断り、版と中身を変えない。
+  arch::s_object_window_seq[id] = UINT32_MAX - 1u;
+  assert(!arch::set_object_bounds(id, 0x20012400u, 0x20012500u, 0, 0));
+  assert(arch::s_object_window_seq[id] == UINT32_MAX - 1u);
+  assert(arch::s_object_windows[id].data.rbar == win_a.rbar);
+  assert(arch::s_object_windows[id].data.rlar == win_a.rlar);
+}
+
+void test_same_version_skips_writes() {
+  reset_state();
+  constexpr uint32_t id = 5;
+  const auto win_a = arch::encode_data_window(0x20012100u, 0x20012200u);
+  assert(arch::set_object_bounds(id, 0x20012100u, 0x20012200u, 0, 0));
+
+  for (uint32_t c : {0u, 1u}) {
+    fake_port::current_core = c;
+    fake_port::reset_counts();
+    arch::ensure_object_window(id);
+    assert(fake_port::hw_rbar[c][arch::REGION_DATA] == win_a.rbar);
+    assert(fake_port::hw_rasr[c][arch::REGION_DATA] == win_a.rlar);
+    assert(fake_port::mpu_write_count[c] == 1);
+    assert(fake_port::dsb_count[c] == 1);
+
+    fake_port::reset_counts();
+    arch::ensure_object_window(id);
+    assert(fake_port::mpu_write_count[c] == 0);
+    assert(fake_port::mpu_disable_count[c] == 0);
+    assert(fake_port::dsb_count[c] == 0);
+  }
+}
+
 } // namespace
 
 int main() {
   test_reregister_on_core(0);
   test_reregister_on_core(1);
   test_reregister_both_cores_shared();
+  test_odd_version_programs_empty_window();
+  test_odd_and_saturated_version_rejects_reregister();
+  test_same_version_skips_writes();
   return 0;
 }

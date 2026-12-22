@@ -4,9 +4,27 @@
 
 #include <cassert>
 
-using arch = shizuku::archs::armv6m<8, 2>;
+struct host_port {
+  static void mpu_write(uint32_t, uint32_t, uint32_t) {}
+  static void mpu_disable(uint32_t) {}
+  static void mpu_ctrl_write(uint32_t) {}
+  static uint32_t core_slot() { return 0; }
+  static void dsb() {}
+  static void dmb() {}
+  static void isb() {}
+  static uint32_t atomic_lock(uintptr_t, uintptr_t) { return 0; }
+  static void atomic_unlock(uint32_t, uintptr_t, uintptr_t) {}
+};
+
+using default_arch = shizuku::archs::armv6m<8, 2>;
+using arch = shizuku::archs::armv6m<8, 2, host_port>;
 
 int main() {
+  // 既定の armv6m<8, 2> でも encode_* と揃え定数は一致する。
+  assert(default_arch::STACK_WINDOW_ALIGN == arch::STACK_WINDOW_ALIGN);
+  assert(default_arch::encode_stack_window(0x20011000u, 0x20012000u).rlar == 0x130C0017u);
+  assert(default_arch::encode_data_window(0x20012100u, 0x20012200u).rlar == 0x130C000Fu);
+  assert(default_arch::encode_mmio_window(0x40034000u, 0x40035000u).rlar == 0x13050017u);
   // ---- stack 窓: 4096B を 4096B 境界に置くと 4KB 領域でちょうど (SRD なし) ----
   {
     const auto w = arch::encode_stack_window(0x20011000u, 0x20012000u);

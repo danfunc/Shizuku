@@ -23,11 +23,10 @@ cc_test(
     deps = [":headers"],
 )
 
-# 張ってある窓の登録し直しで古い窓が残る不具合の再現試験 (段 4 で修正し manual を外す)。
+# 張ってある窓の登録し直しで古い窓が残らないことと版検証の試験。
 cc_test(
     name = "object_window_reregister_test",
     srcs = ["object_window_reregister_test.cpp"],
-    tags = ["manual"],
     deps = [":headers"],
 )
 

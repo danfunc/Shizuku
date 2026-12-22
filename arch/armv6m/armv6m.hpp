@@ -7,6 +7,7 @@
 #include "shizuku/concepts/arch.hpp"
 #include "shizuku/kernel_abi.hpp"
 #include "shizuku/object_api.hpp"
+#include "shizuku/object_bounds.hpp"
 #include "shizuku/service_profile.hpp"
 
 extern "C" {
@@ -257,20 +258,41 @@ public:
 
   static constexpr uint32_t kMaxObjectWindows=72;  // OBJECT_COUNT (configs/kit.bzl) 以上にする
   static inline object_protection_window s_object_windows[kMaxObjectWindows]={};
+  static inline uint32_t s_object_window_seq[kMaxObjectWindows]={};
   // MPU は core ごとに持つので、region 3/4 に張ってある窓の持ち主も core ごとに覚える。
   static uint32_t core_slot(){return Port::core_slot();}
   static inline uint32_t s_programmed_object[2]={0xFFFFFFFFu,0xFFFFFFFFu};
+  static inline uint32_t s_programmed_object_seq[2]={};
   static inline uint32_t s_programmed_stack[2][2]={};
   static void invalidate_active_object(){s_programmed_object[core_slot()]=0xFFFFFFFFu;}
-  static bool has_object_bounds(uint32_t id){return id<kMaxObjectWindows&&s_object_windows[id].owner_id!=0;}
-  // 表現できない窓 (揃え・大きさ) は false で拒否し、登録しない。data/mmio のどちらかが 0 なら窓なし。
+  static bool snapshot_object_window(uint32_t id,object_protection_window &copy,uint32_t &version){
+    if(id>=kMaxObjectWindows)return false;
+    return object_bounds_detail::snapshot_window<true>(
+        s_object_windows[id],s_object_window_seq[id],copy,version,
+        [](const uint32_t &word){return load_acquire32(const_cast<volatile uint32_t *>(&word));});
+  }
+  static bool has_object_bounds(uint32_t id){
+    object_protection_window copy{};
+    uint32_t version=0;
+    return snapshot_object_window(id,copy,version)&&copy.owner_id!=0;
+  }
+  // 表現できない窓 (揃え・大きさ) は false で拒否し、表も版も変えない。data/mmio のどちらかが 0 なら窓なし。
   static bool set_object_bounds(uint32_t id,uintptr_t db,uintptr_t dl,uintptr_t mb,uintptr_t ml){
     if(id>=kMaxObjectWindows)return false;
     const bool has_data=dl!=0,has_mmio=ml!=0;
     mpu_window_entry d{},m{};
     if(has_data){d=encode_data_window(db,dl);if(d.rlar==0)return false;}
     if(has_mmio){m=encode_mmio_window(mb,ml);if(m.rlar==0)return false;}
-    s_object_windows[id].owner_id=id;s_object_windows[id].data=d;s_object_windows[id].mmio=m;
+    auto &seq=s_object_window_seq[id];
+    const uint32_t version=load_acquire32(&seq);
+    if((version&1u)||version>=UINT32_MAX-1u||!cas32(&seq,version,version+1u))return false;
+    auto &window=s_object_windows[id];
+    store_release32(&window.owner_id,id);
+    store_release32(&window.data.rbar,d.rbar);
+    store_release32(&window.data.rlar,d.rlar);
+    store_release32(&window.mmio.rbar,m.rbar);
+    store_release32(&window.mmio.rlar,m.rlar);
+    store_release32(&seq,version+2u);
     return true;
   }
   static void region_write(uint32_t index,uint32_t rbar,uint32_t rasr){
@@ -292,13 +314,17 @@ public:
     Port::dsb();
     cache[0]=rbar;cache[1]=rasr;
   }
-  // 非特権の窓 (region 3/4) を id のものにする。すでにそうなら何も書かない。特権は PRIVDEFENA で
+  // 非特権の窓 (region 3/4) を id のものにする。同じ id かつ同じ版なら何も書かない。
+  // 未登録・書込み中・版不一致なら空の窓を張り、programmed を無効化する。特権は PRIVDEFENA で
   // 全域に触れ窓に制限されないので、特権の呼び先/呼び元のときは窓を触らない (呼ばない)。
   static void ensure_object_window(uint32_t id){
-    uint32_t &programmed=s_programmed_object[core_slot()];
-    if(programmed==id)return; // 同じ窓の組は書換えを省く
-    if(id>=kMaxObjectWindows){region_disable(REGION_DATA);region_disable(REGION_MMIO);programmed=0xFFFFFFFFu;return;}
-    apply_object_window(s_object_windows[id]);programmed=id;
+    const uint32_t core=core_slot();
+    auto load=[](const uint32_t &word){return load_acquire32(const_cast<volatile uint32_t *>(&word));};
+    object_bounds_detail::ensure_window(
+        id,s_programmed_object[core],s_programmed_object_seq[core],
+        s_object_windows,s_object_window_seq,
+        load,load,
+        [](const object_protection_window &window){apply_object_window(window);});
   }
   template <class Frame>
   static void switch_callee_protection(context_t &,Frame &,uint32_t callee_id,bool privileged){
