@@ -1,5 +1,5 @@
 /* Stage D2: Ring 3 can trap in, faults stop only the thread, and the kernel
- * refuses user pointers it must not touch. There is no isolation yet. */
+ * refuses user pointers it must not touch. Isolation itself is tested in D3. */
 #include <cstdint>
 
 #include "arch/x86_64/idt.hpp"
