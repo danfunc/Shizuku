@@ -88,6 +88,10 @@ public:
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = true;
   static constexpr bool CHECKS_USER_POINTERS = true;
+  static constexpr bool HAS_KERNEL_SERVICE_PORT = false;
+  static constexpr bool HAS_RESUME_SCRUB = false;
+  static constexpr bool HAS_CFSR_FAULT_STATUS = false;
+  static constexpr bool at_service_gate(const exception_frame_t&) { return false; }
   static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = true;
   static constexpr bool OBJECT_WINDOW_AT_RESUME = true;
   static constexpr bool IS_ARMV8M = false;

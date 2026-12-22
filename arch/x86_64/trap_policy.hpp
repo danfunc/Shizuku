@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "arch/x86_64/trap_frame.hpp"
+#include "shizuku/stack_budget.hpp"
 
 /* Pure decisions of the x86_64 trap path (no asm, no globals) so that they can
  * be tested on any host. */
@@ -18,23 +19,8 @@ constexpr uint64_t normalize_rflags(uint64_t rflags) {
     return (rflags & kRflagsStatusMask) | kRflagsEntryBits;
 }
 
-/* The kernel writes `record_bytes` at [sp, sp + record_bytes) and needs
- * `reserve_below` bytes of the same stack under sp. All comparisons are written
- * as subtractions of ordered values so that no sp can wrap them. A stack with
- * unknown bounds is refused. */
-constexpr bool call_record_fits(uintptr_t sp,
-                                uintptr_t limit,
-                                uintptr_t ceiling,
-                                uintptr_t record_bytes,
-                                uintptr_t reserve_below) {
-    if (limit == 0 || ceiling == 0) {
-        return false;
-    }
-    if (sp > ceiling || ceiling - sp < record_bytes) {
-        return false;
-    }
-    return sp >= limit && sp - limit >= reserve_below;
-}
+/* The kernel writes [sp, sp + record_bytes) and keeps `reserve_below` under sp. */
+using shizuku::call_record_fits;
 
 /* Tracks the privilege of the code that entered the outermost trap. */
 struct TrapPrivilege {
