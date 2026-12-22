@@ -35,3 +35,22 @@ cc_library(
     ],
     hdrs = ["gdt.hpp"],
 )
+
+cc_library(
+    name = "trap_frame",
+    hdrs = ["trap_frame.hpp"],
+)
+
+cc_library(
+    name = "idt",
+    srcs = [
+        "idt.cpp",
+        "isr_stubs.S",
+    ],
+    hdrs = ["idt.hpp"],
+    deps = [
+        ":gdt",
+        ":serial_com1",
+        ":trap_frame",
+    ],
+)
