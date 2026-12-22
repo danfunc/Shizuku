@@ -8,6 +8,7 @@
 
 extern "C" {
 void shizuku_x86_64_syscall_entry();
+void shizuku_x86_64_timer_entry();
 }
 
 namespace {
@@ -27,6 +28,31 @@ extern "C" TrapFrame* shizuku_x86_64_syscall_dispatch(TrapFrame* ist_tf) {
   g_active_trap_frame = &ctx->frame;
 
   shizuku::kernel_instance.svc_dispatch(ctx);
+  if (g_pend_switch) {
+    g_pend_switch = false;
+    shizuku::kernel_instance.pendsv_dispatch(
+        shizuku::kernel_instance.current_context());
+  }
+
+  auto* next_ctx = shizuku::kernel_instance.current_context();
+  if (next_ctx->sp == nullptr) {
+    next_ctx->sp = &next_ctx->frame;
+  }
+  g_active_trap_frame = nullptr;
+  shizuku::kernel_instance.consume_pending_step();
+  return next_ctx->sp;
+}
+
+extern "C" TrapFrame* shizuku_x86_64_timer_dispatch(TrapFrame* ist_tf) {
+  shizuku::arch::x86_64::lapic::eoi();
+
+  auto* ctx = shizuku::kernel_instance.current_context();
+  ctx->frame = *ist_tf;
+  ctx->sp = &ctx->frame;
+  ctx->privileged = (ctx->frame.cs & 3ULL) == 0;
+  g_active_trap_frame = &ctx->frame;
+
+  shizuku::kernel_instance.timer_expired();
   if (g_pend_switch) {
     g_pend_switch = false;
     shizuku::kernel_instance.pendsv_dispatch(
@@ -63,6 +89,16 @@ void x86_64::install_syscall_gate() {
                     0);
 }
 
+void x86_64::install_timer_gate() {
+  namespace gdt = shizuku::arch::x86_64::gdt;
+  namespace idt = shizuku::arch::x86_64::idt;
+  namespace lapic = shizuku::arch::x86_64::lapic;
+  idt::set_raw_gate(lapic::kTimerVector,
+                    reinterpret_cast<uint64_t>(&shizuku_x86_64_timer_entry),
+                    gdt::kIstTimer,
+                    0);
+}
+
 [[noreturn]] void x86_64::enter_thread_mode(uintptr_t stack_top,
                                             uintptr_t stack_limit,
                                             void (*entry)()) {
@@ -73,8 +109,13 @@ void x86_64::install_syscall_gate() {
   shizuku_x86_64_first_return(ctx->sp);
 }
 
-void x86_64::timer_oneshot(uint32_t) {
-  /* Full oneshot/preemption wiring belongs to Stage C8. */
+void x86_64::timer_oneshot(uint32_t cycles) {
+  namespace lapic = shizuku::arch::x86_64::lapic;
+  if (cycles == 0) {
+    lapic::stop_timer();
+    return;
+  }
+  lapic::start_oneshot(cycles);
 }
 
 void x86_64::timer_cancel() {
@@ -82,8 +123,19 @@ void x86_64::timer_cancel() {
 }
 
 uint32_t x86_64::timer_remaining(bool& wrapped) {
+  namespace lapic = shizuku::arch::x86_64::lapic;
+  if (!lapic::is_oneshot_armed()) {
+    wrapped = false;
+    return 0;
+  }
+  const uint32_t curr = lapic::current_count();
+  if (curr == 0) {
+    wrapped = true;
+    return 0;
+  }
+  const uint32_t init = lapic::oneshot_initial_count();
   wrapped = false;
-  return 0;
+  return curr > init ? init : curr;
 }
 
 void x86_64::pend_context_switch() {

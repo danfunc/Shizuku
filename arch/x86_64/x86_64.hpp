@@ -258,7 +258,7 @@ public:
     }
     frame->rip = pc;
     frame->rsp = sp;
-    frame->rflags = (frame->rflags & ~UINT64_C(0x400)) | UINT64_C(0x2);
+    frame->rflags = (frame->rflags & ~UINT64_C(0x400)) | UINT64_C(0x202);
     frame->cs = privileged ? gdt::kKernelCs : gdt::kUserCs;
     frame->ss = privileged ? gdt::kKernelDs : gdt::kUserDs;
     context.sp = frame;
@@ -306,6 +306,14 @@ public:
 
   static uint32_t cycle_counter_read() {
     return static_cast<uint32_t>(shizuku::arch::x86_64::cpu::rdtsc());
+  }
+
+  static uint32_t cycle_counter_read_serialized() {
+    asm volatile("lfence" ::: "memory");
+    const uint32_t cycles =
+        static_cast<uint32_t>(shizuku::arch::x86_64::cpu::rdtsc());
+    asm volatile("lfence" ::: "memory");
+    return cycles;
   }
 
   static bool cas32(volatile uint32_t* address,
@@ -363,11 +371,12 @@ public:
     context.frame.rdi = argument;
     context.frame.cs = context.privileged ? gdt::kKernelCs : gdt::kUserCs;
     context.frame.ss = context.privileged ? gdt::kKernelDs : gdt::kUserDs;
-    context.frame.rflags = UINT64_C(0x0002);
+    context.frame.rflags = UINT64_C(0x0202);
   }
 
   static bool current_priv();
   static void install_syscall_gate();
+  static void install_timer_gate();
   [[noreturn]] static void enter_thread_mode(uintptr_t stack_top,
                                              uintptr_t stack_limit,
                                              void (*entry)());

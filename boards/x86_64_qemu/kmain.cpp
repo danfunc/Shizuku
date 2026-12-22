@@ -213,16 +213,11 @@ extern "C" [[noreturn]] void shizuku_x86_64_kmain(
     if (!lapic::init()) {
         fail_boot("LAPIC init failed");
     }
-    const uint32_t ticks_per_10ms = lapic::calibrate_pit_10ms();
-    if (ticks_per_10ms == 0) {
-        fail_boot("LAPIC PIT calibration returned zero");
+    uint64_t tsc_per_10ms = 0;
+    const uint32_t ticks_per_10ms = lapic::calibrate_pit_10ms(&tsc_per_10ms);
+    if (ticks_per_10ms == 0 || tsc_per_10ms == 0) {
+        fail_boot("LAPIC/TSC PIT calibration returned zero");
     }
-    const uint64_t tsc_start = cpu::rdtsc();
-    if (!lapic::wait_pit_10ms()) {
-        fail_boot("TSC PIT calibration failed");
-    }
-    const uint64_t tsc_end = cpu::rdtsc();
-    const uint64_t tsc_per_10ms = tsc_end >= tsc_start ? (tsc_end - tsc_start) : 0u;
     shizuku::boards::x86_64_qemu::init_clock(ticks_per_10ms, tsc_per_10ms);
 
     com1::write_str("lapic: base=");
