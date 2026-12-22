@@ -210,6 +210,8 @@ public:
   static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
   static constexpr bool HAS_STACK_WINDOW = context_t::HAS_STACK_WINDOW;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
   static bool context_unprivileged(const context_t &c){return (c.control&1u)!=0;}
   [[gnu::always_inline]] static inline bool context_privileged(const context_t &c) {
     return (c.control & 1u) == 0;

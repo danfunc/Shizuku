@@ -41,6 +41,8 @@ struct ok_unprot {
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
 };
 struct ok_prot {
   using context_t = cf;
@@ -57,6 +59,8 @@ struct ok_prot {
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 32u;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
   static w encode_stack_window(uintptr_t, uintptr_t) { return {}; }
   using protection_image = int;
   static constexpr int EMPTY_IMAGE = 0;

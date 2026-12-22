@@ -541,11 +541,11 @@ SHIZUKU_SVC_RAM kernel_error KERNEL::do_call(KERNEL::THREAD &thread, KERNEL::CON
 // 呼び出し元が root KernelObject 宛ての native API を撃てる立場か (svc_native_route) は
 //   kernel.hpp に inline で置く: kobj 本人を除き、未登録または root 宛てを native とする。
 
-// arch が CPL3 の呼び手のメモリ範囲を検査できるなら、読む前に通す (無い arch ではコードを足さない)。
+// CHECKS_USER_POINTERS の arch は、非特権の呼び手が渡した範囲を読む前に判定へ通す。
 namespace {
 template <class A, class Context>
 [[gnu::always_inline]] inline bool caller_may_read(const Context &context, uintptr_t address, uintptr_t bytes) {
-  if constexpr (requires { A::caller_may_access(context, address, bytes, false); })
+  if constexpr (A::CHECKS_USER_POINTERS)
     return A::caller_may_access(context, address, bytes, false);
   else
     return true;
@@ -574,9 +574,11 @@ template <> SHIZUKU_HOT SHIZUKU_SVC_RAM void KERNEL::svc_primitive(KERNEL::CONTE
       ARCH::set_result(*frame, (uintptr_t)kernel_error::BAD_REQUEST, 0);
       break;
     }
-    if (!caller_may_read<ARCH>(*context, (uintptr_t)pointer, sizeof(call_request))) {
-      ARCH::set_result(*frame, (uintptr_t)kernel_error::BAD_REQUEST, 0);
-      break;
+    if constexpr (ARCH::CHECKS_USER_POINTERS) {
+      if (!caller_may_read<ARCH>(*context, (uintptr_t)pointer, sizeof(call_request))) {
+        ARCH::set_result(*frame, (uintptr_t)kernel_error::BAD_REQUEST, 0);
+        break;
+      }
     }
     const call_request request = *pointer;
     const kernel_error error = do_call(thread, context, &frame, request, core);

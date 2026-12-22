@@ -11,6 +11,7 @@
 #include "arch/x86_64/x86_64_abi.hpp"
 #include "shizuku/concepts/arch.hpp"
 #include "shizuku/object_api.hpp"
+#include "shizuku/object_bounds.hpp"
 
 extern "C" {
 void shizuku_x86_64_return_stub();
@@ -77,6 +78,17 @@ public:
   static constexpr uintptr_t CALL_RECORD_BYTES =
       shizuku::x86_64_abi::CALL_RECORD_BYTES;
   static constexpr bool HAS_OBJECT_PROTECTION = false;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = false;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
+  static constexpr shizuku::grant_access GRANT_ACCESS = shizuku::grant_access::NONE;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = false;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
+  static constexpr bool HAS_STACK_WINDOW = false;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = true;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = true;
   static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
   static constexpr bool IS_ARMV8M = false;
   static constexpr bool HAS_FULL_DESCRIPTOR_ABI = true;
@@ -97,6 +109,10 @@ public:
   };
   static constexpr stack_window encode_stack_window(uintptr_t, uintptr_t) {
     return {};
+  }
+
+  static constexpr bool region_range_representable(uintptr_t, uintptr_t) {
+    return true;
   }
 
   static uint32_t exc_frame_bytes(const context_t&) {

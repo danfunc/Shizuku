@@ -94,6 +94,8 @@ struct armv8m_window_host_base {
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 32;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
   static constexpr bool SCRUB_CALLEE_SAVED_ON_CALL = false;
 
   static constexpr uint32_t EXC_FRAME_MAX_BYTES = 104;

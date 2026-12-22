@@ -1,0 +1,20 @@
+#ifndef SHIZUKU_X86_64_FREESTANDING_BIT_
+#define SHIZUKU_X86_64_FREESTANDING_BIT_
+
+#include <cstddef>
+
+namespace std {
+
+/* Only what shared headers use: the smallest power of two >= value. */
+template <class T>
+constexpr T bit_ceil(T value) noexcept {
+  T result = 1;
+  while (result < value) {
+    result = static_cast<T>(result << 1);
+  }
+  return result;
+}
+
+}  // namespace std
+
+#endif

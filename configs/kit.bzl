@@ -13,6 +13,8 @@ _CONFIG_COMMON = {
     # kernel object の静的な簿記領域 (32bit の値。64bit host は 1.5 倍) と、heap から取る object 用 arena。
     "${SHIZUKU_BOOKKEEPING_BYTES}": "65536",
     "${SHIZUKU_OBJECT_ARENA_BYTES}": "131072",
+    "${SHIZUKU_THREAD_STACK_BYTES}": "4096",
+    "${SHIZUKU_BOOT_STACK_BYTES}": "8192",
     "${SHIZUKU_METHOD_COUNT}": "16",
     "${SHIZUKU_CALL_DEPTH}": "32",
     "${SHIZUKU_MEMORY_MANAGER}": "shizuku::memory_managers::pico_sdk",
@@ -29,6 +31,9 @@ def config_substitutions(arch, chip, board, ble = False):
             "${SHIZUKU_CPU_COUNT}": "1",
             "${SHIZUKU_MEMORY_MANAGER}": "shizuku::memory_managers::freestanding",
             "${SHIZUKU_OBJECT_ARENA_BYTES}": "1048576",
+            "${SHIZUKU_THREAD_STACK_BYTES}": "16384",
+            "${SHIZUKU_BOOT_STACK_BYTES}": "16384",
+            "${SHIZUKU_OBJECT_PROTECTION_REQUIRED}": "false",
             "${INCLUDE_HEADERS_INSTRUCTION}": "\n".join([
                 '#include "arch/x86_64/x86_64.hpp"',
                 '#include "boards/x86_64_qemu/chip.hpp"',

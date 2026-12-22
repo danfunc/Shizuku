@@ -43,6 +43,8 @@ concept protection_capabilities_declared = requires {
   requires A::HAS_STACK_WINDOW == A::context_t::HAS_STACK_WINDOW;
   requires std::same_as<decltype(A::STACK_WINDOW_ALIGN), const uintptr_t>;
   requires std::same_as<decltype(A::RESTRICT_UNPRIVILEGED_CREATE), const bool>;
+  // 非特権が渡した番地をカーネルが読み書きする前に arch の判定へ通すか。
+  requires std::same_as<decltype(A::CHECKS_USER_POINTERS), const bool>;
 };
 
 template <class A>
@@ -68,6 +70,11 @@ template <class A>
 concept protection_backend =
     protection_capabilities_declared<A> &&
     (!A::HAS_OBJECT_PROTECTION || protection_switch_ops<A>) &&
+    (!A::CHECKS_USER_POINTERS ||
+     requires(const typename A::context_t &context, uintptr_t address) {
+       { A::caller_may_access(context, address, address, false) } -> std::same_as<bool>;
+       { A::user_string_allowed(address, address) } -> std::same_as<bool>;
+     }) &&
     // 共通の表が呼ぶ口: 範囲をレジスタ値へ変える、レジスタへ書く、何も許さない値。
     (!A::HAS_OBJECT_PROTECTION ||
      requires(const object_bounds &bounds, typename A::protection_image &image, uint32_t core) {

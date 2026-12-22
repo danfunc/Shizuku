@@ -29,6 +29,8 @@ inline constexpr bool route_cost_probe_enabled = false;
 inline constexpr unsigned layout_pad_bytes = 0;
 inline constexpr decltype(sizeof(0)) BOOKKEEPING_BYTES = 65536;
 inline constexpr decltype(sizeof(0)) OBJECT_ARENA_BYTES = 131072;
+inline constexpr decltype(sizeof(0)) THREAD_STACK_BYTES = 4096;
+inline constexpr decltype(sizeof(0)) BOOT_STACK_BYTES = 8192;
 #if defined(SHIZUKU_C6_UMODE)
 inline constexpr bool OBJECT_PROTECTION_REQUIRED = true;
 #else

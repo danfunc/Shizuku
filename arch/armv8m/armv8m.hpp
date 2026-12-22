@@ -480,6 +480,8 @@ public:
   static constexpr bool OBJECT_WINDOW_AT_RESUME = true;
   static constexpr bool HAS_STACK_WINDOW = context_t::HAS_STACK_WINDOW;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
   // The converter owns normal register preservation; only exception paths scrub.
   static constexpr bool SCRUB_CALLEE_SAVED_ON_CALL = false;
 

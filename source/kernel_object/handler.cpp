@@ -82,6 +82,13 @@ template <> void KERNEL_OBJECT::table_unlock();
 template <> uintptr_t KERNEL_OBJECT::owner_of(uintptr_t, object_error &) const;
 
 namespace {
+template <class A>
+[[gnu::always_inline]] inline bool user_name_readable(uintptr_t name) {
+  if constexpr (A::CHECKS_USER_POINTERS)
+    return A::user_string_allowed(name, 256);
+  else
+    return true;
+}
 // 錠の取り忘れ・放し忘れを型で防ぐ。この層は早期 return が多いので、手で放す形は
 // いつか必ず 1 本落とす (落とすと系全体が止まるので、静かに壊れるより悪い)。
 struct table_guard {
@@ -269,11 +276,6 @@ template <> void KERNEL_OBJECT::init() {
 //   malloc していると「スレッドの記憶は誰のものか」が二枚舌になる。
 //   ブートスレッドは組み立てと自己テストを走らせるので少し厚めに取る。
 template <> KERNEL_OBJECT::lent_stack KERNEL_OBJECT::lend_boot_stack() {
-#if defined(__x86_64__)
-  constexpr uintptr_t BOOT_STACK_BYTES = 16384;
-#else
-  constexpr uintptr_t BOOT_STACK_BYTES = 8192;
-#endif
   const uintptr_t base =
       arena_allocate(m_objects_arena, BOOT_STACK_BYTES, ROOT_OBJECT);
   if (base == 0)
@@ -1181,16 +1183,12 @@ uintptr_t KERNEL_OBJECT::declare_name(uintptr_t name, object_error &error) {
     return 0;
   }
   // 非特権が渡す名前は後でカーネルが読む。検査できる arch では、読めない番地を断る。
-  const auto readable = [&]<class A>() {
-    if constexpr (requires { A::user_string_allowed(name, name); })
-      return object_protection(self) != PROTECTION_UNPRIVILEGED ||
-             A::user_string_allowed(name, 256);
-    else
-      return true;
-  };
-  if (!readable.template operator()<ARCH>()) {
-    error = object_error::BAD_OBJECT;
-    return 0;
+  if constexpr (ARCH::CHECKS_USER_POINTERS) {
+    if (object_protection(self) == PROTECTION_UNPRIVILEGED &&
+        !user_name_readable<ARCH>(name)) {
+      error = object_error::BAD_OBJECT;
+      return 0;
+    }
   }
   // 付け直しは断る。控えた名が別物を指すようになると、名前を頼りにした側が
   // 静かに間違った相手を掴む。
@@ -1267,11 +1265,7 @@ template <> bool KERNEL_OBJECT::stream_stack_range(uint32_t thread,
   // spawn は stack 窓の揃えのぶん余分に取って揃える (確保した範囲の内側に収まる)。
   constexpr uintptr_t kStackSlack =
       ARCH::STACK_WINDOW_ALIGN > BLOCK_ALIGN ? ARCH::STACK_WINDOW_ALIGN : 0;
-#if defined(__x86_64__)
-  const uintptr_t size = thread == 0 ? 16384u : THREAD_STACK_BYTES + kStackSlack;
-#else
-  const uintptr_t size = thread == 0 ? 8192u : THREAD_STACK_BYTES + kStackSlack;
-#endif
+  const uintptr_t size = thread == 0 ? BOOT_STACK_BYTES : THREAD_STACK_BYTES + kStackSlack;
   return base <= UINTPTR_MAX - size && address >= base &&
          address + bytes <= base + size;
 }

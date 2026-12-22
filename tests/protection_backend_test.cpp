@@ -129,6 +129,8 @@ struct valid_protected : fake_image_ops {
   static constexpr bool HAS_STACK_WINDOW = true;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
 
   static dummy_window encode_stack_window(uintptr_t, uintptr_t) { return {}; }
   static void switch_callee_protection(context_t &, exception_frame_t &, uint32_t, bool) {}
@@ -156,10 +158,27 @@ struct valid_unprotected {
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
 };
 static_assert(protection_backend<valid_unprotected>);
 static_assert(protection_config_ok<valid_unprotected, false>);
 static_assert(!protection_config_ok<valid_unprotected, true>);
+
+// CHECKS_USER_POINTERS は必須の宣言で、true なら判定の 2 口も必須。
+struct checks_without_functions : valid_unprotected {
+  static constexpr bool CHECKS_USER_POINTERS = true;
+};
+static_assert(!protection_backend<checks_without_functions>);
+struct checks_with_functions : checks_without_functions {
+  static bool caller_may_access(const context_t &, uintptr_t, uintptr_t, bool) { return false; }
+  static bool user_string_allowed(uintptr_t, uintptr_t) { return false; }
+};
+static_assert(protection_backend<checks_with_functions>);
+struct checks_wrong_type : valid_unprotected {
+  static constexpr int CHECKS_USER_POINTERS = 0;
+};
+static_assert(!protection_backend<checks_wrong_type>);
 
 // 保護が無くても非特権の再開フレームを作り直す型 (rv32_c5 相当)。2 関数があれば正常。
 struct valid_unprotected_rebuilds : valid_unprotected {
@@ -198,6 +217,8 @@ struct miss_has_prot {
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
 };
 struct miss_granule {
   using context_t = dummy_ctx_false;
@@ -213,6 +234,8 @@ struct miss_granule {
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
 };
 struct miss_code_range {
   using context_t = dummy_ctx_false;
@@ -228,6 +251,8 @@ struct miss_code_range {
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
 };
 struct miss_user_entry {
   using context_t = dummy_ctx_false;
@@ -243,6 +268,8 @@ struct miss_user_entry {
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
 };
 struct miss_grant_access {
   using context_t = dummy_ctx_false;
@@ -258,6 +285,8 @@ struct miss_grant_access {
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
 };
 struct miss_grant_rounds {
   using context_t = dummy_ctx_false;
@@ -273,6 +302,8 @@ struct miss_grant_rounds {
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
 };
 struct miss_grant_cleared {
   using context_t = dummy_ctx_false;
@@ -288,6 +319,8 @@ struct miss_grant_cleared {
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
 };
 struct miss_window_at_resume {
   using context_t = dummy_ctx_false;
@@ -303,6 +336,8 @@ struct miss_window_at_resume {
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
 };
 struct miss_stack_window {
   using context_t = dummy_ctx_false;
@@ -318,6 +353,8 @@ struct miss_stack_window {
   static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
 };
 struct miss_stack_align {
   using context_t = dummy_ctx_false;
@@ -333,6 +370,8 @@ struct miss_stack_align {
   static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
 };
 struct miss_restrict_create {
   using context_t = dummy_ctx_false;
@@ -385,6 +424,8 @@ template <class BASE> struct without_rebuild_decl {
   static constexpr bool HAS_STACK_WINDOW = BASE::HAS_STACK_WINDOW;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = BASE::STACK_WINDOW_ALIGN;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = BASE::RESTRICT_UNPRIVILEGED_CREATE;
+  static constexpr bool CHECKS_USER_POINTERS = BASE::CHECKS_USER_POINTERS;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = BASE::HAS_SUPERVISOR_PROBE_ADDRESS;
 };
 static_assert(!protection_backend<without_rebuild_decl<valid_unprotected>>);
 
@@ -406,6 +447,8 @@ struct miss_encode_stack : fake_image_ops {
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
   static void switch_callee_protection(context_t &, exception_frame_t &, uint32_t, bool) {}
   static void switch_caller_protection(uint32_t) {}
 };
