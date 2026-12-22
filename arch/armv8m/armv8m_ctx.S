@@ -42,6 +42,15 @@
 .equ CTX_PSPLIM,     104  // armv8m.hpp context_t::psplim と一致
 .equ CTX_CONTROL,    108  // armv8m.hpp context_t::control と一致
 
+#if defined(__ARM_FP)
+// コア別の「FP レジスタに前のスレッドの値が残っている」印 (CTX_SAVE が立て、CTX_RESTORE が下ろす)。
+.section .bss.shizuku_armv8m_fp_dirty, "aw", %nobits
+.global shizuku_armv8m_fp_dirty
+shizuku_armv8m_fp_dirty:
+    .space 2
+.text
+#endif
+
 // ---------------------------------------------------------------------------
 // CTX_SAVE — 現在スレッドの context_t へ {r4-r11, PSP, EXC_RETURN, 遅延 S16-S31}
 // を退避する。入口条件: lr = EXC_RETURN (例外入口直後)。出口: r0 = context 先頭。
@@ -72,6 +81,13 @@
     bne  1f                       // bit4=1 → FP 無し。退避スキップ
     add.w r1, r0, #CTX_FP         // r1 = &ctx->fp[0]
     vstmia r1!, {s16-s31}
+    // このコアの FP レジスタにはこのスレッドの値が残る。次に基本フレームへ復帰するとき消す。
+    movw r1, #:lower16:shizuku_armv8m_fp_dirty
+    movt r1, #:upper16:shizuku_armv8m_fp_dirty
+    mov.w r2, #0xd0000000         // SIO CPUID
+    ldr  r2, [r2]
+    movs r3, #1
+    strb r3, [r1, r2]
 1:
 #endif
 .endm
@@ -129,10 +145,25 @@
 #if defined(__ARM_FP)
     // 復帰対象が拡張(FP)フレームなら S16-S31 を復元する。
     tst.w r3, #0x10
-    bne  2f                       // bit4=1 → FP 無し。復元スキップ
+    bne  2f                       // bit4=1 → FP 無し
     add  r0, #4                   // r0 = base+40 = &ctx->fp[0]
     vldmia r0!, {s16-s31}
+    b    3f
 2:
+    // FPCA=0 で走るスレッドから見た s16-s31 は 0。このコアが汚れていれば s0-s31 を消す
+    // (汚れの印はコア別)。
+    movw r1, #:lower16:shizuku_armv8m_fp_dirty
+    movt r1, #:upper16:shizuku_armv8m_fp_dirty
+    mov.w r2, #0xd0000000         // SIO CPUID
+    ldr  r2, [r2]
+    ldrb r0, [r1, r2]
+    cbz  r0, 3f
+    movs r0, #0
+    strb r0, [r1, r2]
+    .irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+    vmov d\n, r0, r0
+    .endr
+3:
 #endif
 
     .if \svc
@@ -234,6 +265,8 @@ shizuku_armv8m_return_stub:
     vmsr  fpscr, r3
 .Lreturn_no_fp:
 .Lreturn_exit:
+    movw  r12, #0xA55A  // RETURN_STUB_MARKER
+.Lreturn_exit_marked:
     mov   r3, sp
     bic   r3, r3, #31
     mov   sp, r3          // EXIT does not return to this stack
@@ -242,7 +275,6 @@ shizuku_armv8m_return_stub:
     sub   sp, sp, #96
     movs  r1, #1        // legacy one-pop notification
     movs  r3, #0        // a3 = エラーコード 0 (成功)
-    movw  r12, #0xA55A  // RETURN_STUB_MARKER
     movs  r0, #2        // a0 = RETURN (kernel_abi.hpp と static_assert で両縛り)
     svc   0
     // 戻ってきた = 巻き戻しが弾かれた。r0/r1 (error, depth) はそのまま渡す。b だと到達距離の外 (コピー先から
@@ -288,6 +320,9 @@ shizuku_armv8m_return_double_stub:
     vmov  s14, r3
     vmov  s15, r3
     vmsr  fpscr, r3
+    movs  r2, #0
+    movw  r12, #0xA55B  // RETURN_STUB_MARKER_FP: s0 / s1 を caller へ渡す
+    b     .Lreturn_exit_marked
 .Lreturn_fp_exit:
     movs  r2, #0
     b     .Lreturn_exit

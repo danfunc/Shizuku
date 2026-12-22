@@ -45,6 +45,9 @@ enum struct primitive : uintptr_t {
 // RETURN stubs mark their trap so KOBJ can translate the single-pop
 // notification into the absolute depth immediately below its own dispatch frame.
 constexpr uintptr_t RETURN_STUB_MARKER = 0xA55Au;
+// ARMv8-M の float / double の return stub だけが載せる印 (s0 / s1 に戻り値がある)。FPCA=1 の SVC 経路が
+// 読んで RETURN_STUB_MARKER へ書き直すので、他の経路はこの値を知らない。
+constexpr uintptr_t RETURN_STUB_MARKER_FP = 0xA55Bu;
 
 // ===========================================================================
 //  オブジェクトの種別 (2026-09-05 に復活させた)

@@ -311,10 +311,115 @@ static_assert(shizuku::svc_direct_of((uintptr_t)shizuku::object_api::GET_CURRENT
 static_assert(shizuku::svc_direct_of((uintptr_t)shizuku::object_api::GET_CALLER_OBJECT) == shizuku::svc_direct_kind::GET_CALLER);
 static_assert(shizuku::svc_direct_of((uintptr_t)shizuku::object_api::SET_BUDGET) == shizuku::svc_direct_kind::SET_BUDGET);
 
+namespace shizuku::armv8m_svc_detail {
+
+[[gnu::always_inline]] inline void dispatch(uint32_t exc_return, uintptr_t psp, ARCH::core_num core) {
+  switch (reinterpret_cast<ARCH::exception_frame_t *>(psp)->r0) {
+  case (uint32_t)object_api::CALL_METHOD: return call_method(exc_return, psp, core);
+  case (uint32_t)object_api::CALL_METHOD_DESCRIPTOR: return call_descriptor(exc_return, psp, core);
+  case (uint32_t)object_api::EXIT_METHOD: return exit_method(exc_return, psp, core);
+  case (uint32_t)object_api::FORWARD_CHILD_EXIT: return forward_child_exit(exc_return, psp, core);
+  case (uint32_t)object_api::GET_CURRENT_OBJECT: return get_current(exc_return, psp, core);
+  case (uint32_t)object_api::GET_TIME_US: return get_time(exc_return, psp, core);
+  case (uint32_t)object_api::GET_CALLER_OBJECT: return get_caller(exc_return, psp, core);
+  case (uint32_t)object_api::SET_BUDGET: return set_budget(exc_return, psp, core);
+  default: return generic(exc_return, core);
+  }
+}
+
+#if defined(__ARM_FP)
+// s0-s31 を 0 にする。FPSCR は触らない (FPCA=0 からの最初の FP 命令で FPDSCR から作り直される)。
+[[gnu::always_inline]] inline void clear_fp_registers() {
+  asm volatile("vmov d0, %0, %0\n vmov d1, %0, %0\n vmov d2, %0, %0\n vmov d3, %0, %0\n"
+               "vmov d4, %0, %0\n vmov d5, %0, %0\n vmov d6, %0, %0\n vmov d7, %0, %0\n"
+               "vmov d8, %0, %0\n vmov d9, %0, %0\n vmov d10, %0, %0\n vmov d11, %0, %0\n"
+               "vmov d12, %0, %0\n vmov d13, %0, %0\n vmov d14, %0, %0\n vmov d15, %0, %0\n"
+               :: "r"(0) : "memory");
+}
+#endif
+
+} // namespace shizuku::armv8m_svc_detail
+
+#if defined(__ARM_FP)
+// SVC を出した側が FPCA=1 (拡張フレーム) のときだけの経路。戻り値は復帰に使う EXC_RETURN。
+// 性質: (1) 呼び先は基本フレーム (FPCA=0) で始まり s0-s31 は 0。(2) EXIT で callee の FP は
+// caller に移らない。float / double の戻りだけ拡張フレームのまま s0 / s1 を渡す。
+// (3) 活性化が変わったら、このコアの s0-s31 に前の活性化の値を残さない。
+// 呼び出し段を積む・落とすのは SVC だけなので (期限切れはスレッド切替え、fault はスレッドの終了)、ここ 1 か所で足りる。
+// dispatch の先は FPCA=0 の経路と同じ本体で、拡張フレームのまま段を移す。その後でフレームを直す。
+extern "C" SHIZUKU_SVC_RAM __attribute__((used)) uint32_t shizuku_armv8m_svc_fp(uint32_t exc_return) {
+  using namespace shizuku;
+  using namespace shizuku::armv8m_svc_detail;
+  // 遅延退避を、MPU の窓も EXC_RETURN も変える前に実体化する (LSPACT=0)。
+  ARCH::lazy_fp_state::materialize();
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+  const uint32_t entry_stamp = svc_inline_cnt::read_cyccnt();
+#endif
+  const ARCH::core_num core;
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+  svc_inline_cnt::record_svc_entry(core.index(), entry_stamp);
+#endif
+  uintptr_t psp;
+  asm volatile("mrs %0, psp" : "=r"(psp));
+  auto *frame = reinterpret_cast<ARCH::exception_frame_t *>(psp);
+  auto &thread = kernel_instance.current_thread_on(core.index());
+  auto *context = thread.context;
+  const uint32_t depth = thread.call_stack.depth;
+  const auto top = thread.call_stack.top;
+  const bool fp_result = frame->r0 == (uint32_t)object_api::EXIT_METHOD &&
+                         frame->r12 == RETURN_STUB_MARKER_FP;
+  if (fp_result) frame->r12 = RETURN_STUB_MARKER; // 以降の経路は普通の return stub として扱う
+  dispatch(exc_return, psp, core);
+  // 同じ活性化へ戻るなら、拡張フレームのまま (FP の中身はそのまま)。
+  if (thread.call_stack.depth == depth && thread.call_stack.top == top) return exc_return;
+  if ((context->exc_return & 0x10u) == 0) {
+    auto *words = reinterpret_cast<uint32_t *>(context->sp);
+    if (fp_result && thread.call_stack.depth < depth) {
+      // float / double の戻り: s0 / s1 (語 8, 9) 以外の s2-s15, FPSCR, 予約語を消す。
+      for (unsigned i = 10; i < 26; ++i) {
+        words[i] = 0;
+        __asm__ volatile("" ::: "memory"); // memset (flash) 呼出しへ書き戻させない
+      }
+    } else {
+      // 呼び先への入場、または呼び元への戻り: 8 語をこの活性化の SP の直下へ移し、基本フレームで復帰する。
+      // 復帰後の SP は変わらない (拡張 104B の上端 = 基本フレームの上端、xPSR bit9 もそのまま)。
+      constexpr unsigned fp_words = 18;
+      for (unsigned i = 0; i < 8; ++i) words[fp_words + i] = words[i];
+      for (unsigned i = 0; i < fp_words; ++i) {
+        words[i] = 0;
+        __asm__ volatile("" ::: "memory");
+      }
+      context->sp = reinterpret_cast<ARCH::exception_frame_t *>(words + fp_words);
+      context->exc_return |= 0x10u;
+      asm volatile("msr psp, %0" :: "r"(context->sp) : "memory");
+    }
+  }
+  clear_fp_registers();
+  return context->exc_return;
+}
+#endif
+
+// The vector. A basic frame (FPCA=0) goes straight to the ordinary C++ handler with LR =
+// EXC_RETURN untouched; an extended frame takes the FP function, which returns the
+// EXC_RETURN to use (a plain C++ return cannot change it).
+extern "C" SHIZUKU_SVC_RAM __attribute__((naked, used)) void shizuku_armv8m_svc_handler() {
+#if defined(__ARM_FP)
+  asm volatile("tst.w lr, #0x10\n"
+               "bne.w shizuku_armv8m_svc_body\n"
+               "push {r4, lr}\n"
+               "mov r0, lr\n"
+               "bl shizuku_armv8m_svc_fp\n"
+               "add sp, #8\n"
+               "bx r0\n");
+#else
+  asm volatile("b.w shizuku_armv8m_svc_body\n");
+#endif
+}
+
 // A normal C++ exception function. The compiler preserves its own MSP frame and
 // incoming return address. __builtin_return_address reads that original address
-// even when the prologue has saved LR; no naked asm-to-C call boundary is used.
-extern "C" SHIZUKU_SVC_RAM void shizuku_armv8m_svc_handler() {
+// even when the prologue has saved LR.
+extern "C" SHIZUKU_SVC_RAM __attribute__((used)) void shizuku_armv8m_svc_body() {
   using namespace shizuku;
   using namespace shizuku::armv8m_svc_detail;
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
@@ -327,17 +432,7 @@ extern "C" SHIZUKU_SVC_RAM void shizuku_armv8m_svc_handler() {
   const uint32_t exc_return = (uint32_t)(uintptr_t)__builtin_return_address(0);
   uintptr_t psp;
   asm volatile("mrs %0, psp" : "=r"(psp));
-  switch (reinterpret_cast<ARCH::exception_frame_t *>(psp)->r0) {
-  case (uint32_t)object_api::CALL_METHOD: return call_method(exc_return, psp, core);
-  case (uint32_t)object_api::CALL_METHOD_DESCRIPTOR: return call_descriptor(exc_return, psp, core);
-  case (uint32_t)object_api::EXIT_METHOD: return exit_method(exc_return, psp, core);
-  case (uint32_t)object_api::FORWARD_CHILD_EXIT: return forward_child_exit(exc_return, psp, core);
-  case (uint32_t)object_api::GET_CURRENT_OBJECT: return get_current(exc_return, psp, core);
-  case (uint32_t)object_api::GET_TIME_US: return get_time(exc_return, psp, core);
-  case (uint32_t)object_api::GET_CALLER_OBJECT: return get_caller(exc_return, psp, core);
-  case (uint32_t)object_api::SET_BUDGET: return set_budget(exc_return, psp, core);
-  default: return generic(exc_return, core);
-  }
+  return dispatch(exc_return, psp, core);
 }
 
 // SDK versions use either spelling in their stored vector table. Strong Thumb

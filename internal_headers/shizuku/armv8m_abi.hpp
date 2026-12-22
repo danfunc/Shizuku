@@ -144,7 +144,19 @@ template <bool Service = false, bool ObserveScratch = false, bool ObserveFP = fa
       "mrs r5, control\n"
       "tst r5, #4\n"
       "beq .Lshizuku_no_fp_save_%=\n"
+      // s16-s31 がビット列としてすべて 0 なら退避しない (-0.0 は非 0)。CALL / EXIT をまたいで
+      // 0 が保たれるのはカーネルの保証 (FPCA=0 で走るスレッドから見た s16-s31 は 0)。
+      "vmov r8, r9, s16, s17\n"  "orr r8, r8, r9\n"
+      "vmov r9, r10, s18, s19\n" "orr r8, r8, r9\n" "orr r8, r8, r10\n"
+      "vmov r9, r10, s20, s21\n" "orr r8, r8, r9\n" "orr r8, r8, r10\n"
+      "vmov r9, r10, s22, s23\n" "orr r8, r8, r9\n" "orr r8, r8, r10\n"
+      "vmov r9, r10, s24, s25\n" "orr r8, r8, r9\n" "orr r8, r8, r10\n"
+      "vmov r9, r10, s26, s27\n" "orr r8, r8, r9\n" "orr r8, r8, r10\n"
+      "vmov r9, r10, s28, s29\n" "orr r8, r8, r9\n" "orr r8, r8, r10\n"
+      "vmov r9, r10, s30, s31\n" "orr r8, r8, r9\n" "orrs r8, r8, r10\n"
+      "beq .Lshizuku_no_fp_save_%=\n"
       "vpush {s16-s31}\n"
+      "orr r5, r5, #256\n" // 「退避した」印。退避域の [sp, #4] (callee の窓の外) に CONTROL と一緒に置く
       ".Lshizuku_no_fp_save_%=:\n"
       "mov lr, sp\n"
       "bic lr, lr, #31\n"
@@ -214,7 +226,7 @@ template <bool Service = false, bool ObserveScratch = false, bool ObserveFP = fa
       "ldr r2, [sp, #0]\n"
       "ldr r3, [sp, #4]\n"
       "ldr r7, [sp, #12]\n"
-      "tst r3, #4\n"
+      "tst r3, #256\n"
       "beq .Lshizuku_no_fp_restore_%=\n"
       "sub r12, r2, #64\n"
       "mov sp, r12\n"
