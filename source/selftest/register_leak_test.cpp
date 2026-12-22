@@ -82,9 +82,13 @@ __attribute__((naked)) uintptr_t leak_callee_worker(uintptr_t, uintptr_t, uintpt
       "str r1, [r0, #36]\n"
       "mrs r1, control\n"
       "str r1, [r0, #40]\n"
+      // 呼び先は FPCA=0 で始まるので、入口の s0-s31 は CONTROL を記録した後で、命令 98 のときに読む。
       "tst r1, #4\n"
-      "beq 1f\n"
-      "add r0, #64\n"
+      "bne 2f\n"
+      "ldr r1, [sp]\n"
+      "cmp r1, #98\n"
+      "bne 1f\n"
+      "2: add r0, #64\n"
       "vstmia r0, {s0-s31}\n"
       "vmrs r1, fpscr\n"
       "str r1, [r0, #-20]\n"
@@ -114,7 +118,7 @@ __attribute__((noinline)) static uintptr_t leak_active_call(uintptr_t child) {
   asm volatile("" : "+r"(v4), "+r"(v5), "+r"(v6), "+r"(v7),
                     "+r"(v8), "+r"(v9), "+r"(v10), "+r"(v11));
   const auto result = shizuku::armv8m_abi::syscall<false, true>(
-      4, child, 0, 99, reinterpret_cast<uintptr_t>(leak_caller_data + 216));
+      4, child, 0, 98, reinterpret_cast<uintptr_t>(leak_caller_data + 216));
   asm volatile("" : "+r"(v4), "+r"(v5), "+r"(v6), "+r"(v7),
                     "+r"(v8), "+r"(v9), "+r"(v10), "+r"(v11));
   uint32_t *out = reinterpret_cast<uint32_t *>(leak_caller_data) + 20;
@@ -250,7 +254,7 @@ void register_leak_test() {
   }
   record_check("leak A callee entry", active.error == 0 && active.value == 42 &&
                c[9] == 0 && c[10] == 42 && d[9] == 0xcafebeefu &&
-               (d[10] & 4u) && gp_zero && fp_entry_zero && d[11] == 0, d[9], 0xcafebeefu);
+               (d[10] & 4u) == 0 && gp_zero && fp_entry_zero && d[11] == 0, d[9], 0xcafebeefu);
   record_check("leak B caller registers restored", gp_restored && fp_upper_restored,
                gp_restored | (fp_upper_restored << 1), 3);
   record_check("leak B return scratch zero", c[54] == 0 && c[55] == 0 &&

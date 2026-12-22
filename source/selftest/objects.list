@@ -65,3 +65,6 @@ leak_caller
 leak_callee
 
 
+# FPU を使い終わったスレッドが FPCA=0 に戻る試験。
+fpr_caller
+fpr_callee

@@ -191,6 +191,12 @@ SHIZUKU_U_COST_CODE uintptr_t u_cost_parent_worker_fp(uintptr_t cmd, uintptr_t, 
   const uintptr_t child = data[0];
   const uintptr_t rounds = data[3];
 
+  // 呼び先は FPCA=0 で始まるので、fpca=1 の条件 (cmd 30 番台) は P 自身が作る。s16 を非 0 にすると
+  // converter が退避・復元し、呼出しをまたいで FPCA=1 のまま (全部 0 だと FPCA=0 に戻る)。
+  // s16 は clobber に書かない (prologue の vpush は fpca=0 の条件も FPCA=1 にする)。戻る前に 0 へ戻す。
+  const bool with_fp = cmd >= 30;
+  if (with_fp) asm volatile("vmov s16, %0" : : "r"(1u));
+
   uint32_t ctrl_b = 0;
   asm volatile("mrs %0, control" : "=r"(ctrl_b));
 
@@ -235,6 +241,7 @@ SHIZUKU_U_COST_CODE uintptr_t u_cost_parent_worker_fp(uintptr_t cmd, uintptr_t, 
   data[base_idx + 2] = value;
   data[base_idx + 3] = error;
   data[base_idx + 4] = rounds;
+  if (with_fp) asm volatile("vmov s16, %0" : : "r"(0u));
 
   return rounds;
 }

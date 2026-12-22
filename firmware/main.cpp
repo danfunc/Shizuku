@@ -206,6 +206,7 @@ void shizuku::app_entry() {
   shizuku::selftest::rp2350_svc_inline_cnt();
 #endif
   shizuku::selftest::register_leak_test();
+  shizuku::selftest::fpca_reset_test();
 
 
 

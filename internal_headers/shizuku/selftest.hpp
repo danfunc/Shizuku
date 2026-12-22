@@ -41,6 +41,7 @@ void rp2350_svc_inline_cnt();
 void rp2350_svc_inline_cnt_replay();
 // レジスタ漏洩防止試験 (Register Leakage Prevention Test)
 void register_leak_test();
+void fpca_reset_test();
 
 
 // ★結果は生存表示にも載せる (起動時の出力はホストが繋ぐ前に消えるため)。
