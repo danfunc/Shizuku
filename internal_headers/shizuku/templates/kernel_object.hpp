@@ -796,7 +796,7 @@ public:
     if constexpr (GRANT_TWO_FACES) return return_region(id).limit == 0;
     const auto &row = m_objects[id];
     const uint32_t before = sequence_snapshot::read_begin(row.seq);
-    // A stable zero limit disables Region 5 regardless of base or created.
+    // A stable zero limit disables the grant region regardless of base or created.
     return !(before & 1u) && sequence_snapshot::load(row.region_limit) == 0 &&
            sequence_snapshot::read_end(row.seq, before);
   }

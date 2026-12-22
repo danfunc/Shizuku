@@ -111,7 +111,7 @@ void test_unprivileged_valid_ceilings() {
 void test_privileged_skips_u_ceiling_and_closes_region2() {
   const auto core = shizuku::core_num_test_access<ARCH::core_num>::make(0);
   // Privileged P->P path bypasses U ceiling calculation/validation even at depth != 0,
-  // while still closing Region 2 (PRIVILEGED_STACK_*) and syncing MPU.
+  // while still closing the stack window (PRIVILEGED_STACK_*) and syncing MPU.
   for (uint32_t depth : {0u, 1u, 2u}) {
     ARCH::context_t ctx{};
     auto thread = make_thread(ctx, ARCH::CONTROL_PRIV_PSP);

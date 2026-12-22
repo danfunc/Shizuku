@@ -17,7 +17,7 @@ template <class Objects>
 // 貸与窓が書き換わった後、このコアで走り続けている activation の MPU を書き直す (doorbell の
 // ハンドラから呼ぶ)。復帰だけに任せると、SVC も PendSV も通らない非特権 object に旧い窓が残る。
 // 非特権に割り込んだときは PendSV の非特権の再開と同じく現在行から引き直す (開く側も届く)。
-// 特権に割り込んだときは、MPU の region 5 が開いている場合だけ触る。context の窓が閉じている
+// 特権に割り込んだときは、MPU の貸与窓が開いている場合だけ触る。context の窓が閉じている
 // activation (dispatch など) は閉じたままにし、開き直さない。
 // どちらでもなければ current_thread を引かない (このコアがまだ thread を走らせていないことがある)。
 // SVC / PendSV はこのハンドラと重ならないので、thread の台帳は落ち着いている。
@@ -50,16 +50,16 @@ template <bool RefreshGrant = true, bool Measure = false, class Objects>
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
   if constexpr (Measure) svc_inline_cnt::begin_mpu(core.index(), true);
 #endif
-  // 窓が要るのは非特権が走るときだけ。特権は PRIVDEFENA で窓に制限されない (region 2 が覆わない
-  // stack も特権には届く) ので、特権の再開では Region 2 を無効 (ARCH::PRIVILEGED_STACK_*) にする。
+  // 窓が要るのは非特権が走るときだけ。特権は PRIVDEFENA で窓に制限されない (stack 窓が覆わない
+  // stack も特権には届く) ので、特権の再開では stack 窓を無効 (ARCH::PRIVILEGED_STACK_*) にする。
   // 無効は影の正規値 {0, 0} なので、特権 → 特権は影と同じで何も書かない。非特権の再開 (今が非特権) は
   // 従来どおり thread の窓 (呼び先なら shrink 済み) を張る — 非特権が絡む遷移は必ず影と比べて張り直す。
   // ★判定は context の特権だけで、前回の再開を覚える状態は持たない (非特権の経路に費用を足さない)。
-  //   遷移ごとの Region 2 の扱いは m2m-switch-20261117/report1.md の「4 回目 (W1 の採用)」の表。
-  // 閉じた窓の特権復帰は素通しする: stack 窓 (Region 2) と貸与窓 (Region 5) がどちらも無効で、
+  //   遷移ごとの stack 窓の扱いは m2m-switch-20261117/report1.md の「4 回目 (W1 の採用)」の表。
+  // 閉じた窓の特権復帰は素通しする: stack 窓と貸与窓がどちらも無効で、
   // 戻り先にも貸与が無ければ、書く値は影と同じで、待つ書込みも無い (直前の復帰が dsb を済ませて
-  // いる)。直前が U だった復帰は Region 2 が有効なので、必ず下の経路を通る。
-  // Region 2 を先に見る (U → 特権で増えるのはこの 1 語の判定だけになる)。
+  // いる)。直前が U だった復帰は stack 窓が有効なので、必ず下の経路を通る。
+  // stack 窓を先に見る (U → 特権で増えるのはこの 1 語の判定だけになる)。
   bool sync = true;
   if (ARCH::context_unprivileged(*context)) {
     // Dispatch activations always resume privileged.

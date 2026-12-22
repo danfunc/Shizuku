@@ -257,7 +257,7 @@ void reregister_under_user() {
         old_data == table::image_of(OBJECT_WINDOW).data.rlar && core1_rlar(ARCH::REGION_MMIO) != 0,
         old_data, table::image_of(OBJECT_WINDOW).data.rlar);
 
-  // 貸与窓: 走っているコアは自分では region 5 を書き直さない。GRANT_REGION が返った時点で
+  // 貸与窓: 走っているコアは自分では貸与窓を書き直さない。GRANT_REGION が返った時点で
   // 開く・移す・取り消すのそれぞれが core1 の MPU に届いていること。
   const uintptr_t lent = reinterpret_cast<uintptr_t>(&g_window_lent[0]);
   const auto grant_reaches = [&](uintptr_t from, uintptr_t to) {

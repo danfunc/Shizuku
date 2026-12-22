@@ -366,7 +366,7 @@ struct stack_probe_result {
   bool object_is_callee;
   bool chain_ok_before;
   bool u_window_excludes_record;   // 非特権の呼び先に張る窓 (shrink_stack_limit) の上端が record の 32B 下 (計算)
-  bool priv_region2_unprogrammed;  // 特権の呼び先では Region 2 は無効のまま (実機の RLAR を読む)
+  bool priv_stack_window_unprogrammed;  // 特権の呼び先では stack 窓は無効のまま (実機の RLAR を読む)
   bool callee_registers_clear_of_record;
 };
 stack_probe_result g_stack_probe{};
@@ -386,18 +386,18 @@ bool g_stack_probe_armed = false;
   probe.depth_matches = record->depth == kernel_instance.current_depth();
   probe.object_is_callee = record->object == OBJECT_DESC_TEST;
   probe.chain_ok_before = shizuku::stack_record_chain_ok(thread);
-  // ★この呼び先は特権。特権の再開では stack 窓 (Region 2) は張らず無効にする (armv8m_prepare_resume) ので、
+  // ★この呼び先は特権。特権の再開では stack 窓は張らず無効にする (armv8m_prepare_resume) ので、
   //   ここで読めるのは「無効のまま」であって、非特権の呼び先の窓ではない。窓の幾何は 2 つに分けて見る:
   //   (1) 非特権の呼び先に張る窓 = shrink_stack_limit(thread の窓, 記録から求めた ret_sp)。その排他的な
   //       上端が ret_sp と一致し、記録は窓の外 (ret_sp の 32B 上) にあること (prepare_resume と同じ式)。
-  //   (2) 特権の呼び先では Region 2 が無効 (RLAR の enable ビットが 0) であること。
+  //   (2) 特権の呼び先では stack 窓 (REGION_STACK) が無効 (RLAR の enable ビットが 0) であること。
   const uintptr_t return_sp = ARCH::record_return_sp((uintptr_t)record);
   const uintptr_t u_window_end =
       (uintptr_t)(ARCH::shrink_stack_limit(thread.stack_rlar, return_sp) & ~0x1Fu) + 32u;
   probe.u_window_excludes_record =
       u_window_end == return_sp && u_window_end + ARCH::CALL_RECORD_OFFSET == (uintptr_t)record;
-  shizuku::archs::ppb::mpu->rnr = ARCH::REGION_STACK;
-  probe.priv_region2_unprogrammed = (shizuku::archs::ppb::mpu->rlar & 1u) == 0;
+  probe.priv_stack_window_unprogrammed =
+      (shizuku::archs::ppb::mpu->region_alias[ARCH::REGION_STACK - ARCH::DYNAMIC_REGION_BASE].rlar & 1u) == 0;
 }
 #endif
 
@@ -1146,8 +1146,8 @@ void call_ladder() {
             g_stack_probe.chain_ok_before, 1);
       check("stack ledger: the window a U callee gets ends at ret_sp, 32 bytes below the record",
             g_stack_probe.u_window_excludes_record, g_stack_probe.u_window_excludes_record, 1);
-      check("stack ledger: a privileged callee leaves the stack window (region 2) unprogrammed",
-            g_stack_probe.priv_region2_unprogrammed, g_stack_probe.priv_region2_unprogrammed, 1);
+      check("stack ledger: a privileged callee leaves the stack window unprogrammed",
+            g_stack_probe.priv_stack_window_unprogrammed, g_stack_probe.priv_stack_window_unprogrammed, 1);
     }
 #endif
 #endif
