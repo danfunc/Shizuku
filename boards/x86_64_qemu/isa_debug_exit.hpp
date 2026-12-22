@@ -5,7 +5,7 @@
 
 #include "arch/x86_64/port_io.hpp"
 
-namespace shizuku::boards::x86_64_qemu {
+namespace shizuku::boards::qemu_exit {
 
 inline constexpr uint16_t kIsaDebugExitPort = 0x00F4;
 /* QEMU isa-debug-exit returns ((code << 1) | 1): 0x10 -> 33, 0x11 -> 35. */
@@ -19,6 +19,6 @@ inline constexpr uint8_t kQemuExitFailureCode = 0x11;
     }
 }
 
-}  // namespace shizuku::boards::x86_64_qemu
+}  // namespace shizuku::boards::qemu_exit
 
 #endif  // SHIZUKU_BOARDS_X86_64_QEMU_ISA_DEBUG_EXIT_HPP_

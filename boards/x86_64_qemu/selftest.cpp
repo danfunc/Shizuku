@@ -37,7 +37,7 @@ extern const uint8_t st_text_write_target[];
 extern const uint64_t st_rodata_write_target;
 }
 
-namespace shizuku::boards::x86_64_qemu::selftest {
+namespace shizuku::boards::qemu_selftest {
 namespace {
 
 namespace com1 = shizuku::arch::x86_64::com1;
@@ -392,4 +392,4 @@ bool run_all(uint32_t lapic_ticks_per_10ms) {
     return s.failed == 0;
 }
 
-}  // namespace shizuku::boards::x86_64_qemu::selftest
+}  // namespace shizuku::boards::qemu_selftest

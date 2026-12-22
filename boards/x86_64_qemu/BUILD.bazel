@@ -24,6 +24,8 @@ cc_library(
 cc_binary(
     name = "kernel.elf",
     srcs = [
+        "board.cpp",
+        "freestanding_heap.cpp",
         "kmain.cpp",
         "selftest.cpp",
         "selftest.hpp",
@@ -35,17 +37,20 @@ cc_binary(
         "$(location kernel.ld)",
     ],
     deps = [
+        ":headers",
         ":isa_debug_exit",
         "//arch/x86_64:boot_info",
         "//arch/x86_64:cpu",
         "//arch/x86_64:entry",
         "//arch/x86_64:frame_allocator",
+        "//arch/x86_64:freestanding_rt",
         "//arch/x86_64:gdt",
         "//arch/x86_64:idt",
         "//arch/x86_64:lapic",
         "//arch/x86_64:paging",
         "//arch/x86_64:pic8259",
         "//arch/x86_64:serial_com1",
+        "//arch/x86_64:softfp",
     ],
 )
 

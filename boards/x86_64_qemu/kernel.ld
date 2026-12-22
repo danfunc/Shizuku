@@ -15,6 +15,10 @@ SECTIONS
     .rodata ALIGN(4096) : {
         __rodata_start = .;
         *(.rodata .rodata.*)
+        . = ALIGN(8);
+        __init_array_start = .;
+        KEEP(*(.init_array .init_array.*))
+        __init_array_end = .;
         . = ALIGN(4096);
         __rodata_end = .;
     }
@@ -31,6 +35,10 @@ SECTIONS
         *(.bss.stack)
         *(.bss .bss.*)
         *(COMMON)
+        *(.noinit .noinit.*)
+        . = ALIGN(4096);
+        __unprivileged_floor = .;
+        *(.shizuku_heap .shizuku_heap.*)
         . = ALIGN(4096);
         __bss_end = .;
     }

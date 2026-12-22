@@ -267,15 +267,6 @@ InitResult init_identity(const ShizukuX86_64BootInfo* boot_info,
         return result;
     }
 
-    bool smep_supported = false;
-    bool smap_supported = false;
-    const cpu::CpuidResult std0 = cpu::cpuid(0);
-    if (std0.eax >= 7U) {
-        const cpu::CpuidResult feat7 = cpu::cpuid(7U, 0U);
-        smep_supported = (feat7.ebx & (1U << 7)) != 0;
-        smap_supported = (feat7.ebx & (1U << 20)) != 0;
-    }
-
     g_cr3_active = false;
     g_pml4_phys = frames::alloc_frame();
     if (g_pml4_phys == 0) {
@@ -379,18 +370,13 @@ InitResult init_identity(const ShizukuX86_64BootInfo* boot_info,
     cpu::write_cr0(cpu::read_cr0() | cpu::kCr0Wp);
     cpu::wrmsr(cpu::kMsrIa32Efer, cpu::rdmsr(cpu::kMsrIa32Efer) | cpu::kEferNxe);
 
+    /* Stage C/D policy (stage-c-map.md §4.6): keep WP=1 and NXE=1, but clear
+     * SMEP/SMAP so ring0 and future ring3 share code and kernel writes call records. */
     uint64_t cr4 = cpu::read_cr4();
-    if (smep_supported) {
-        cr4 |= cpu::kCr4Smep;
-        result.smep_enabled = true;
-    }
-    if (smap_supported) {
-        cr4 |= cpu::kCr4Smap;
-        result.smap_enabled = true;
-    }
-    if (smep_supported || smap_supported) {
-        cpu::write_cr4(cr4);
-    }
+    cr4 &= ~(cpu::kCr4Smep | cpu::kCr4Smap);
+    cpu::write_cr4(cr4);
+    result.smep_enabled = false;
+    result.smap_enabled = false;
 
     cpu::write_cr3(g_pml4_phys);
     g_cr3_active = true;

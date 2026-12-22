@@ -12,6 +12,7 @@
 #include "arch/x86_64/serial_com1.hpp"
 #include "boards/x86_64_qemu/isa_debug_exit.hpp"
 #include "boards/x86_64_qemu/selftest.hpp"
+#include "boards/x86_64_qemu/x86_64_qemu.hpp"
 
 extern "C" {
 extern uint8_t _shizuku_boot_stack_top[];
@@ -35,8 +36,8 @@ namespace idt = shizuku::arch::x86_64::idt;
 namespace lapic = shizuku::arch::x86_64::lapic;
 namespace paging = shizuku::arch::x86_64::paging;
 namespace pic8259 = shizuku::arch::x86_64::pic8259;
-namespace qemu = shizuku::boards::x86_64_qemu;
-namespace selftest = shizuku::boards::x86_64_qemu::selftest;
+namespace qemu = shizuku::boards::qemu_exit;
+namespace selftest = shizuku::boards::qemu_selftest;
 
 [[noreturn]] void on_fatal_exception() {
     qemu::exit_qemu(qemu::kQemuExitFailureCode);
@@ -205,9 +206,7 @@ extern "C" [[noreturn]] void shizuku_x86_64_kmain(
     com1::write_str(" free_frames=");
     com1::write_dec64(frames::free_count());
     com1::write_str("\n");
-    if (!pg.smep_enabled || !pg.smap_enabled) {
-        com1::write_str("paging: SMEP/SMAP not fully supported on this CPU; left disabled where absent\n");
-    }
+    com1::write_str("paging: SMEP/SMAP disabled by Stage C/D policy\n");
 
     pic8259::disable_all();
     if (!lapic::init()) {
@@ -217,6 +216,14 @@ extern "C" [[noreturn]] void shizuku_x86_64_kmain(
     if (ticks_per_10ms == 0) {
         fail_boot("LAPIC PIT calibration returned zero");
     }
+    const uint64_t tsc_start = cpu::rdtsc();
+    if (!lapic::wait_pit_10ms()) {
+        fail_boot("TSC PIT calibration failed");
+    }
+    const uint64_t tsc_end = cpu::rdtsc();
+    const uint64_t tsc_per_10ms = tsc_end >= tsc_start ? (tsc_end - tsc_start) : 0u;
+    shizuku::boards::x86_64_qemu::init_clock(ticks_per_10ms, tsc_per_10ms);
+
     com1::write_str("lapic: base=");
     com1::write_hex64(lapic_base);
     com1::write_str(" ticks_per_10ms=");
@@ -224,6 +231,26 @@ extern "C" [[noreturn]] void shizuku_x86_64_kmain(
     com1::write_str(" timer_vec=");
     com1::write_hex64(lapic::kTimerVector);
     com1::write_str("\n");
+
+    uint64_t t0 = 0;
+    uint64_t t1 = 0;
+    const bool t0_ok = shizuku::boards::x86_64_qemu::try_time_us(t0);
+    (void)lapic::wait_pit_10ms();
+    const bool t1_ok = shizuku::boards::x86_64_qemu::try_time_us(t1);
+    const uintptr_t floor = shizuku::boards::x86_64_qemu::unprivileged_floor();
+    shizuku::boards::x86_64_qemu::diag_printf(
+        "board: %-6s d=%d u=%lu hex=%08lx w=%5lu pct=%% floor=0x%lx tsc_10ms=%lu lapic_us=%u\n",
+        "ok",
+        -7,
+        42UL,
+        0x1a2bUL,
+        9UL,
+        static_cast<unsigned long>(floor),
+        static_cast<unsigned long>(tsc_per_10ms),
+        static_cast<unsigned>(shizuku::boards::x86_64_qemu::cycles_per_us()));
+    if (!t0_ok || !t1_ok || t1 <= t0 || floor == 0) {
+        fail_boot("board clock or unprivileged_floor check failed");
+    }
 
     const bool st_ok = selftest::run_all(ticks_per_10ms);
     if (!st_ok) {
