@@ -195,10 +195,13 @@ template <class Window, unsigned Count, class Acquire, class Load, class Apply>
   programmed = UINT32_MAX;
 }
 
+// 入口表は素の配列にする: std::array::operator[] は弱い最適化で関数呼出しになる。
+template <size_t Count> struct entry_array { void (*value[Count])(); };
+
 template <size_t Count>
-constexpr std::array<void (*)(), Count> filled_entries(void (*value)()) {
-  std::array<void (*)(), Count> entries{};
-  for (auto &entry : entries) entry = value;
+constexpr entry_array<Count> filled_entries(void (*value)()) {
+  entry_array<Count> entries{};
+  for (auto &entry : entries.value) entry = value;
   return entries;
 }
 
@@ -288,19 +291,19 @@ public:
   static constexpr size_t kEntrySlots = std::bit_ceil(N);
   // 変数 template: 入口を持たない arch では実体化しない。
   template <class A = ARCH>
-  static inline std::array<void (*)(), kEntrySlots> user_entry =
+  static inline object_bounds_detail::entry_array<kEntrySlots> user_entry =
       object_bounds_detail::filled_entries<kEntrySlots>(A::DEFAULT_USER_ENTRY);
 
   // entry == 0 で既定へ戻す。
   static bool set_user_entry(uint32_t id, uintptr_t entry) {
     static_assert(ARCH::HAS_OBJECT_USER_ENTRY);
     if (id >= N) return false;
-    user_entry<>[id] = entry == 0 ? ARCH::DEFAULT_USER_ENTRY : reinterpret_cast<void (*)()>(entry);
+    user_entry<>.value[id] = entry == 0 ? ARCH::DEFAULT_USER_ENTRY : reinterpret_cast<void (*)()>(entry);
     return true;
   }
   [[gnu::always_inline]] static inline uintptr_t user_entry_of(uint32_t id) {
     static_assert(ARCH::HAS_OBJECT_USER_ENTRY);
-    return reinterpret_cast<uintptr_t>(user_entry<>[id & (kEntrySlots - 1u)]);
+    return reinterpret_cast<uintptr_t>(user_entry<>.value[id & (kEntrySlots - 1u)]);
   }
 
 private:
