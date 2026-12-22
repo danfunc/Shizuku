@@ -1,7 +1,9 @@
 #ifndef SHIZUKU_OBJECT_BOUNDS_HPP
 #define SHIZUKU_OBJECT_BOUNDS_HPP
 
+#include <array>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include "shizuku/core_num.hpp"
 
@@ -192,5 +194,133 @@ template <class Window, unsigned Count, class Acquire, class Load, class Apply>
 }
 
 } // namespace shizuku::object_bounds_detail
+
+namespace shizuku {
+
+// object が触れる範囲。[base, limit)。limit == 0 は「無し」。
+struct address_range {
+  uintptr_t base = 0, limit = 0;
+};
+enum bounds_attribute : uint32_t { BOUNDS_NONE = 0, BOUNDS_DEVICE_ACCESS = 1 };
+struct object_bounds {
+  address_range code, data, mmio;
+  uint32_t attributes = BOUNDS_NONE;
+};
+enum class bounds_error : uint8_t { OK, BAD_ID, BUSY, EXHAUSTED, NOT_REPRESENTABLE, NOT_PERMITTED };
+
+// object の範囲の表。ARCH は範囲をレジスタ値 (protection_image) に直す encode_object_image と、
+// それを書く write_object_image だけを持つ。登録・版・「同じなら書かない」の判断はここ。
+//   version[id]: 0 = 未登録、奇数 = 書込み中、偶数 = 公開済み。image と bounds を同じ版で守る。
+//   programmed_*: いまこのコアに張ってある object と版。自コアの例外の中だけで触る。
+template <class ARCH, size_t N, unsigned CORES> class object_bounds_table {
+  static constexpr uint32_t kNone = UINT32_MAX;
+  static constexpr std::array<uint32_t, CORES> none() {
+    std::array<uint32_t, CORES> ids{};
+    for (auto &id : ids) id = kNone;
+    return ids;
+  }
+
+public:
+  using image_type = typename ARCH::protection_image;
+  static constexpr size_t kRows = N;
+  static inline uint32_t version[N] = {};
+  static inline image_type image[N] = {};
+  static inline object_bounds bounds[N] = {};
+  static inline std::array<uint32_t, CORES> programmed_id = none();
+  static inline std::array<uint32_t, CORES> programmed_version = {};
+
+  // 登録・登録し直し (特権、thread mode)。失敗したら表も版も変えない。
+  static bounds_error set(uint32_t id, const object_bounds &value) {
+    if (id >= N) return bounds_error::BAD_ID;
+    if (value.mmio.limit != 0 && (value.attributes & BOUNDS_DEVICE_ACCESS) == 0)
+      return bounds_error::NOT_PERMITTED;
+    image_type next{};
+    if (!ARCH::encode_object_image(value, next)) return bounds_error::NOT_REPRESENTABLE;
+    return publish(id, value, next);
+  }
+
+  // 空の image を新しい版で公開する。
+  static bounds_error revoke(uint32_t id) {
+    if (id >= N) return bounds_error::BAD_ID;
+    return publish(id, object_bounds{}, ARCH::EMPTY_IMAGE);
+  }
+
+  // 登録済みで書込み中でなければ、元の範囲と版を返す。
+  static bool read(uint32_t id, object_bounds &out, uint32_t &seen) {
+    if (id >= N) return false;
+    const uint32_t before = load(version[id]);
+    if (before == 0 || (before & 1u)) return false;
+    const object_bounds &row = bounds[id];
+    load_range(row.code, out.code);
+    load_range(row.data, out.data);
+    load_range(row.mmio, out.mmio);
+    out.attributes = load(row.attributes);
+    seen = load(version[id]);
+    return before == seen;
+  }
+
+  // 切替え (速い経路)。同じ object の同じ版なら何も書かない。書込み中・版の不一致・範囲外の id は
+  // 空の image を張り、次の呼出しで必ず張り直す。
+  // always_inline: 配置と inline の境界は、呼ぶ側 (arch の ensure_object_window) が決める。
+  [[gnu::always_inline]] static inline void activate(uint32_t id, uint32_t core) {
+    const auto acquire = [](const uint32_t &word) { return load(word); };
+    object_bounds_detail::ensure_window(
+        id, programmed_id[core], programmed_version[core], image, version, acquire, acquire,
+        [core](const image_type &next) { ARCH::write_object_image(next, core); });
+  }
+
+  // 保護レジスタを別の手段で書いた (消した) 後に呼ぶ。
+  static void invalidate(uint32_t core) { programmed_id[core] = kNone; }
+
+private:
+  [[gnu::always_inline]] static inline uint32_t load(const uint32_t &word) {
+    return ARCH::load_acquire32(const_cast<volatile uint32_t *>(&word));
+  }
+  static void load_range(const address_range &from, address_range &to) {
+    to.base = __atomic_load_n(&from.base, __ATOMIC_ACQUIRE);
+    to.limit = __atomic_load_n(&from.limit, __ATOMIC_ACQUIRE);
+  }
+  static void store_range(address_range &to, const address_range &from) {
+    __atomic_store_n(&to.base, from.base, __ATOMIC_RELEASE);
+    __atomic_store_n(&to.limit, from.limit, __ATOMIC_RELEASE);
+  }
+  static bounds_error publish(uint32_t id, const object_bounds &value, const image_type &next) {
+    volatile uint32_t *const seq = &version[id];
+    const uint32_t before = ARCH::load_acquire32(seq);
+    if (before & 1u) return bounds_error::BUSY;
+    if (before >= UINT32_MAX - 1u) return bounds_error::EXHAUSTED;
+    if (!ARCH::cas32(seq, before, before + 1u)) return bounds_error::BUSY;
+    object_bounds &row = bounds[id];
+    store_range(row.code, value.code);
+    store_range(row.data, value.data);
+    store_range(row.mmio, value.mmio);
+    ARCH::store_release32(&row.attributes, value.attributes);
+    image_type &out = image[id];
+    ARCH::store_release32(&out.data.rbar, next.data.rbar);
+    ARCH::store_release32(&out.data.rlar, next.data.rlar);
+    ARCH::store_release32(&out.mmio.rbar, next.mmio.rbar);
+    ARCH::store_release32(&out.mmio.rlar, next.mmio.rlar);
+    ARCH::store_release32(seq, before + 2u); // 公開点
+    return bounds_error::OK;
+  }
+};
+
+// data 範囲だけを登録する (selftest の口)。範囲の表を持たない構成 (保護なし、code の範囲も要る構成)
+// では何もせず false。
+template <class A>
+inline bool register_data_bounds(uint32_t id, uintptr_t base, uintptr_t limit) {
+  if constexpr (A::HAS_OBJECT_PROTECTION && !A::HAS_OBJECT_CODE_RANGE) {
+    object_bounds value{};
+    value.data = {base, limit};
+    return A::bounds_table::set(id, value) == bounds_error::OK;
+  } else {
+    (void)id;
+    (void)base;
+    (void)limit;
+    return false;
+  }
+}
+
+} // namespace shizuku
 
 #endif // SHIZUKU_OBJECT_BOUNDS_HPP

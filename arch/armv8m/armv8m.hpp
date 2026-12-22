@@ -588,8 +588,7 @@ public:
     uint32_t rlar = 0;
   };
 
-  struct object_protection_window {
-    uint32_t owner_id = 0;
+  struct protection_image {
     mpu_window_entry data{};
     mpu_window_entry mmio{};
   };
@@ -629,8 +628,15 @@ public:
   }
 
   static constexpr size_t kMaxObjectWindows = 72;  // OBJECT_COUNT (configs/kit.bzl) 以上にする
-  static inline object_protection_window s_object_windows[kMaxObjectWindows] = {};
-  static inline uint32_t s_object_window_seq[kMaxObjectWindows] = {};
+  // object の data / MMIO 窓の表 (版・張ってある object もそこ)。共通側の型に arch の値を入れる。
+  using bounds_table = object_bounds_table<armv8m, kMaxObjectWindows, 2>;
+  static constexpr protection_image EMPTY_IMAGE{};
+  // ★段 13 まで今の緩い動作を残す: 32B 未満の端は外へ丸め、許可しない MMIO は窓なしで成功する。
+  static bool encode_object_image(const object_bounds &bounds, protection_image &image) {
+    image.data = encode_data_window(bounds.data.base, bounds.data.limit);
+    image.mmio = encode_mmio_window(bounds.mmio.base, bounds.mmio.limit);
+    return true;
+  }
 
   // ---- オブジェクトごとの U 側 stub (call_entry) --------------------------------
   // 呼び先オブジェクトが U で実行する call_entry を、既定の flash 版ではなく、そのオブジェクト専用の
@@ -709,10 +715,6 @@ public:
     return true;
   }
 #endif
-  // MPU は core ごとに持つので、「今 region 3/4 に張ってある窓の持ち主」も core ごとに覚える。
-  static inline uint32_t s_programmed_object[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
-  static inline uint32_t s_programmed_object_seq[2] = {};
-
   // region 2..5 (stack / data / MMIO / 貸与窓) にいま張ってある (RBAR, RLAR) も core ごとに覚え、
   // 同じ値なら MPU へ書かない。無効な region は {0, 0} に正規化する (RLAR=0 のとき RBAR は意味を
   // 持たない)。初期値は「未知」(どの実値とも一致しない) で、最初の 1 回は必ず書く。
@@ -758,51 +760,11 @@ public:
     return apply_grant_window(base, end, core.index());
   }
 
-  static void invalidate_active_object(core_num core) {
-    invalidate_active_object(core.index());
-  }
-
-  static bool has_object_bounds(uint32_t object_id) {
-    object_protection_window copy{};
-    uint32_t version;
-    return snapshot_object_window(object_id, copy, version) && copy.owner_id != 0;
-  }
-
-  static bool set_object_bounds(uint32_t object_id, uintptr_t data_base, uintptr_t data_limit,
-                                uintptr_t mmio_base, uintptr_t mmio_limit) {
-    if (object_id >= kMaxObjectWindows) return false;
-    auto &seq = s_object_window_seq[object_id];
-    uint32_t version = __atomic_load_n(&seq, __ATOMIC_ACQUIRE);
-    if ((version & 1u) || version >= UINT32_MAX - 1u ||
-        !__atomic_compare_exchange_n(&seq, &version, version + 1u, false,
-                                     __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
-      return false;
-    auto &window = s_object_windows[object_id];
-    const auto data = encode_data_window(data_base, data_limit);
-    const auto mmio = encode_mmio_window(mmio_base, mmio_limit);
-    __atomic_store_n(&window.owner_id, object_id, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&window.data.rbar, data.rbar, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&window.data.rlar, data.rlar, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&window.mmio.rbar, mmio.rbar, __ATOMIC_SEQ_CST);
-    __atomic_store_n(&window.mmio.rlar, mmio.rlar, __ATOMIC_SEQ_CST);
-    // Keep both sequence transitions and snapshot payload accesses in one
-    // sequentially consistent order.
-    __atomic_store_n(&seq, version + 2u, __ATOMIC_SEQ_CST);
-    return true;
-  }
-
-  static bool snapshot_object_window(uint32_t id, object_protection_window &copy,
-                                     uint32_t &version) {
-    if (id >= kMaxObjectWindows) return false;
-    return object_bounds_detail::snapshot_window<true>(
-        s_object_windows[id], s_object_window_seq[id], copy, version,
-        [](const uint32_t &word) { return __atomic_load_n(&word, __ATOMIC_SEQ_CST); });
-  }
-
   // 窓の書込みは例外復帰の前にしか呼ばれない。例外復帰は文脈同期イベントなので ISB は要らず、
   // 書込みの完了待ち (DSB) は例外復帰の直前に mpu_sync が 1 度だけ打つ。
-  static void apply_object_window(const object_protection_window &win, core_num core) {
-    apply_object_window(win, core.index());
+  static void write_object_image(const protection_image &image, uint32_t core) {
+    region_program(core, REGION_DATA, image.data.rbar, image.data.rlar);
+    region_program(core, REGION_MMIO, image.mmio.rbar, image.mmio.rlar);
   }
 
   // 前回張った値と同じなら書かない (同じ thread へ戻る例外復帰は毎回ここを通る)。
@@ -978,26 +940,13 @@ private:
     return region_program(core, GRANT_REGION_INDEX, entry.rbar, entry.rlar);
   }
 
-  static void invalidate_active_object(uint32_t core) {
-    s_programmed_object[core] = 0xFFFFFFFFu;
-  }
-
-  static void apply_object_window(const object_protection_window &win, uint32_t core) {
-    region_program(core, REGION_DATA, win.data.rbar, win.data.rlar);
-    region_program(core, REGION_MMIO, win.mmio.rbar, win.mmio.rlar);
-  }
-
   static void apply_stack_window(uint32_t rbar, uint32_t rlar, uint32_t core) {
     region_program(core, REGION_STACK, rbar, rlar);
   }
 
+  // 速い経路の切替え。SRAM へ置く実体 (svc_ram_instances.hpp) はこの関数。
   static void ensure_object_window(uint32_t id, uint32_t core) {
-    object_bounds_detail::ensure_window(
-        id, s_programmed_object[core], s_programmed_object_seq[core],
-        s_object_windows, s_object_window_seq,
-        [](const uint32_t &word) { return __atomic_load_n(&word, __ATOMIC_ACQUIRE); },
-        [](const uint32_t &word) { return __atomic_load_n(&word, __ATOMIC_SEQ_CST); },
-        [core](const object_protection_window &window) { apply_object_window(window, core); });
+    bounds_table::activate(id, core);
   }
 
   template <class Frame>

@@ -431,18 +431,14 @@ void rp2350_u_cost() {
     ARCH::cycle_counter_enable();
 
     // 1. 親 P と子 C の保護窓を登録
-    if constexpr (requires { ARCH::set_object_bounds(0, 0, 0, 0, 0); }) {
-      ARCH::set_object_bounds(
-          OBJECT_U_COST_P,
-          reinterpret_cast<uintptr_t>(u_cost_p_data_pool),
-          reinterpret_cast<uintptr_t>(u_cost_p_data_pool) + sizeof(u_cost_p_data_pool),
-          0, 0);
-      ARCH::set_object_bounds(
-          OBJECT_U_COST_C,
-          reinterpret_cast<uintptr_t>(u_cost_c_data_pool),
-          reinterpret_cast<uintptr_t>(u_cost_c_data_pool) + sizeof(u_cost_c_data_pool),
-          0, 0);
-    }
+    register_data_bounds<ARCH>(
+        OBJECT_U_COST_P,
+        reinterpret_cast<uintptr_t>(u_cost_p_data_pool),
+        reinterpret_cast<uintptr_t>(u_cost_p_data_pool) + sizeof(u_cost_p_data_pool));
+    register_data_bounds<ARCH>(
+        OBJECT_U_COST_C,
+        reinterpret_cast<uintptr_t>(u_cost_c_data_pool),
+        reinterpret_cast<uintptr_t>(u_cost_c_data_pool) + sizeof(u_cost_c_data_pool));
 
     // 1b. U 側コードの SRAM window を検査して region 1 (REGION_UNUSED) に RO+X で張る。
     //     非特権に実行を開ける SRAM はこの 1 本だけで、計測が終わったら閉じる。

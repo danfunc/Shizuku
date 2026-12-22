@@ -24,6 +24,24 @@ static_assert(arch::HAS_STACK_WINDOW == false);
 static_assert(arch::STACK_WINDOW_ALIGN == 32u);
 static_assert(arch::RESTRICT_UNPRIVILEGED_CREATE == false);
 
+using table = arch::bounds_table;
+
+// 旧来の 5 引数の形で表へ登録する。mmio がある登録には BOUNDS_DEVICE_ACCESS を付ける。
+bool set_bounds(uint32_t id, uintptr_t data_base, uintptr_t data_limit, uintptr_t mmio_base,
+                uintptr_t mmio_limit) {
+  shizuku::object_bounds value{};
+  value.data = {data_base, data_limit};
+  value.mmio = {mmio_base, mmio_limit};
+  if (mmio_limit != 0) value.attributes = shizuku::BOUNDS_DEVICE_ACCESS;
+  return table::set(id, value) == shizuku::bounds_error::OK;
+}
+
+bool has_bounds(uint32_t id) {
+  shizuku::object_bounds out{};
+  uint32_t version = 0;
+  return table::read(id, out, version);
+}
+
 int main() {
   // ---- データ窓: 32B 単位に上丸め、RW_ALL・XN・Attr1 (通常メモリ) ----
   {
@@ -73,29 +91,29 @@ int main() {
 
   // ---- 窓の表: 上限内だけ登録でき、上限外は false (黙って空窓にしない) ----
   {
-    assert(arch::set_object_bounds(5, 0x20030000u, 0x20030100u, 0, 0));
-    assert(arch::has_object_bounds(5));
-    assert(!arch::has_object_bounds(6));
-    assert(!arch::set_object_bounds(arch::kMaxObjectWindows, 0x20030000u, 0x20030100u, 0, 0));
-    assert(!arch::has_object_bounds(arch::kMaxObjectWindows));
+    assert(set_bounds(5, 0x20030000u, 0x20030100u, 0, 0));
+    assert(has_bounds(5));
+    assert(!has_bounds(6));
+    assert(!set_bounds(arch::kMaxObjectWindows, 0x20030000u, 0x20030100u, 0, 0));
+    assert(!has_bounds(arch::kMaxObjectWindows));
 
-    arch::object_protection_window copy{};
+    shizuku::object_bounds copy{};
     uint32_t version = 0;
-    assert(arch::snapshot_object_window(5, copy, version));
+    assert(table::read(5, copy, version));
     assert((version & 1u) == 0 && version != 0);
-    assert(copy.owner_id == 5 && (copy.data.rbar & ~31u) == 0x20030000u);
+    assert(copy.data.base == 0x20030000u && (table::image[5].data.rbar & ~31u) == 0x20030000u);
     const uint32_t previous = version;
     // Same owner, new bounds: both cores' cache keys must see a new version.
-    assert(arch::set_object_bounds(5, 0x20030200u, 0x20030300u, 0, 0));
-    assert(arch::snapshot_object_window(5, copy, version));
+    assert(set_bounds(5, 0x20030200u, 0x20030300u, 0, 0));
+    assert(table::read(5, copy, version));
     assert(version == previous + 2u);
-    assert((copy.data.rbar & ~31u) == 0x20030200u);
-    __atomic_store_n(&arch::s_object_window_seq[5], version + 1u, __ATOMIC_RELEASE);
-    assert(!arch::snapshot_object_window(5, copy, version));
-    assert(!arch::set_object_bounds(5, 0, 0, 0, 0));
-    __atomic_store_n(&arch::s_object_window_seq[5], previous + 2u, __ATOMIC_RELEASE);
-    assert(arch::snapshot_object_window(5, copy, version));
-    assert(!arch::snapshot_object_window(arch::kMaxObjectWindows, copy, version));
+    assert(copy.data.base == 0x20030200u && (table::image[5].data.rbar & ~31u) == 0x20030200u);
+    __atomic_store_n(&table::version[5], version + 1u, __ATOMIC_RELEASE);
+    assert(!table::read(5, copy, version));
+    assert(!set_bounds(5, 0, 0, 0, 0));
+    __atomic_store_n(&table::version[5], previous + 2u, __ATOMIC_RELEASE);
+    assert(table::read(5, copy, version));
+    assert(!table::read(arch::kMaxObjectWindows, copy, version));
   }
 
   // ---- 貸与窓の値: region_set(GRANT, RO_ALL, XN なし, Attr0) が作っていた RBAR/RLAR と同じ ----

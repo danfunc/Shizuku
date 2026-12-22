@@ -34,6 +34,24 @@ static_assert(default_arch::HAS_STACK_WINDOW == false);
 static_assert(default_arch::STACK_WINDOW_ALIGN == 4096u);
 static_assert(default_arch::RESTRICT_UNPRIVILEGED_CREATE == false);
 
+using table = arch::bounds_table;
+
+// 旧来の 5 引数の形で表へ登録する。mmio がある登録には BOUNDS_DEVICE_ACCESS を付ける。
+bool set_bounds(uint32_t id, uintptr_t data_base, uintptr_t data_limit, uintptr_t mmio_base,
+                uintptr_t mmio_limit) {
+  shizuku::object_bounds value{};
+  value.data = {data_base, data_limit};
+  value.mmio = {mmio_base, mmio_limit};
+  if (mmio_limit != 0) value.attributes = shizuku::BOUNDS_DEVICE_ACCESS;
+  return table::set(id, value) == shizuku::bounds_error::OK;
+}
+
+bool has_bounds(uint32_t id) {
+  shizuku::object_bounds out{};
+  uint32_t version = 0;
+  return table::read(id, out, version);
+}
+
 int main() {
   // 既定の armv6m<8, 2> でも encode_* と揃え定数は一致する。
   assert(default_arch::STACK_WINDOW_ALIGN == arch::STACK_WINDOW_ALIGN);
@@ -79,19 +97,38 @@ int main() {
 
   // ---- 窓の表: 表現できる窓だけ登録し、できなければ false で何も残さない ----
   {
-    assert(arch::set_object_bounds(5, 0x20012100u, 0x20012200u, 0, 0));
-    assert(arch::has_object_bounds(5));
-    assert(arch::s_object_windows[5].data.rlar == 0x130C000Fu);
-    assert(arch::s_object_windows[5].mmio.rlar == 0);
-    assert(!arch::set_object_bounds(6, 0x20012100u, 0x20012300u, 0, 0));  // 表現できない data
-    assert(!arch::has_object_bounds(6));
-    assert(!arch::set_object_bounds(7, 0x20012100u, 0x20012200u, 0x50000000u, 0x50001000u));  // DMA
-    assert(!arch::has_object_bounds(7));
-    assert(!arch::set_object_bounds(arch::kMaxObjectWindows, 0x20012100u, 0x20012200u, 0, 0));
-    assert(!arch::has_object_bounds(arch::kMaxObjectWindows));
+    assert(set_bounds(5, 0x20012100u, 0x20012200u, 0, 0));
+    assert(has_bounds(5));
+    assert(table::image[5].data.rlar == 0x130C000Fu);
+    assert(table::image[5].mmio.rlar == 0);
+    assert(!set_bounds(6, 0x20012100u, 0x20012300u, 0, 0));  // 表現できない data
+    assert(!has_bounds(6));
+    assert(!set_bounds(7, 0x20012100u, 0x20012200u, 0x50000000u, 0x50001000u));  // DMA
+    assert(!has_bounds(7));
+    assert(!set_bounds(arch::kMaxObjectWindows, 0x20012100u, 0x20012200u, 0, 0));
+    assert(!has_bounds(arch::kMaxObjectWindows));
     // data と MMIO を両方持つ (ドライバ)。
-    assert(arch::set_object_bounds(8, 0x20012100u, 0x20012200u, 0x40034000u, 0x40035000u));
-    assert(arch::s_object_windows[8].mmio.rlar == 0x13050017u);
+    assert(set_bounds(8, 0x20012100u, 0x20012200u, 0x40034000u, 0x40035000u));
+    assert(table::image[8].mmio.rlar == 0x13050017u);
+    // read は元の範囲を返す。
+    shizuku::object_bounds out{};
+    uint32_t version = 0;
+    assert(table::read(8, out, version));
+    assert(out.data.base == 0x20012100u && out.data.limit == 0x20012200u);
+    assert(out.mmio.base == 0x40034000u && out.mmio.limit == 0x40035000u);
+    assert(out.attributes == shizuku::BOUNDS_DEVICE_ACCESS);
+    // 失敗した set の後も版と中身は変わらない。
+    const uint32_t before = table::version[8];
+    shizuku::object_bounds bad{};
+    bad.data = {0x20012100u, 0x20012300u};
+    assert(table::set(8, bad) == shizuku::bounds_error::NOT_REPRESENTABLE);
+    bad.data = {0x20012100u, 0x20012200u};
+    bad.mmio = {0x40034000u, 0x40035000u};  // BOUNDS_DEVICE_ACCESS 無し
+    assert(table::set(8, bad) == shizuku::bounds_error::NOT_PERMITTED);
+    assert(table::set(table::kRows, bad) == shizuku::bounds_error::BAD_ID);
+    assert(table::version[8] == before);
+    assert(table::image[8].data.rlar == 0x130C000Fu && table::image[8].mmio.rlar == 0x13050017u);
+    assert(table::bounds[8].data.limit == 0x20012200u);
   }
   return 0;
 }

@@ -970,8 +970,8 @@ void run_loop_and_u_modes(bool &pp_loop_ok, bool &up_ok, bool &uu_ok) {
   };
   if (u_cost_sram::check_code_window(code, {CHIP::kSramBase, CHIP::kSramEnd},
                                    entries, protected_ranges) != u_cost_sram::verdict::ok ||
-      !ARCH::set_object_bounds(OBJECT_INLINE_U_PARENT, p_data, p_data + sizeof(u_cost_p_data_pool), 0, 0) ||
-      !ARCH::set_object_bounds(OBJECT_INLINE_U_CHILD, c_data, c_data + sizeof(u_cost_c_data_pool), 0, 0) ||
+      !register_data_bounds<ARCH>(OBJECT_INLINE_U_PARENT, p_data, p_data + sizeof(u_cost_p_data_pool)) ||
+      !register_data_bounds<ARCH>(OBJECT_INLINE_U_CHILD, c_data, c_data + sizeof(u_cost_c_data_pool)) ||
       !ARCH::copy_stub_image(parent_stub, image_bytes) ||
       !ARCH::copy_stub_image(child_stub, image_bytes)) return;
 
@@ -1939,8 +1939,8 @@ void run_loop_only_modes(bool &pp_loop_ok, bool &up_ok, bool &uu_ok) {
   };
   if (u_cost_sram::check_code_window(code, {CHIP::kSramBase, CHIP::kSramEnd},
                                    entries, protected_ranges) != u_cost_sram::verdict::ok ||
-      !ARCH::set_object_bounds(OBJECT_INLINE_U_PARENT, p_data, p_data + sizeof(u_cost_p_data_pool), 0, 0) ||
-      !ARCH::set_object_bounds(OBJECT_INLINE_U_CHILD, c_data, c_data + sizeof(u_cost_c_data_pool), 0, 0) ||
+      !register_data_bounds<ARCH>(OBJECT_INLINE_U_PARENT, p_data, p_data + sizeof(u_cost_p_data_pool)) ||
+      !register_data_bounds<ARCH>(OBJECT_INLINE_U_CHILD, c_data, c_data + sizeof(u_cost_c_data_pool)) ||
       !ARCH::copy_stub_image(parent_stub, image_bytes) ||
       !ARCH::copy_stub_image(child_stub, image_bytes)) return;
 

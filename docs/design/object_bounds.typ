@@ -219,6 +219,7 @@ rbuild test --//configs:board=esp32_c6 <試験>                 # 試験の一�
 - 段 8 の前まで、C6 の selftest は「窓の表を持たない」側の枝を通る (`unprivileged.cpp:69`)。試験件数を変えないため、段 6 でこの条件を `HAS_OBJECT_PROTECTION && !HAS_OBJECT_CODE_RANGE` に替える。
 - 不変条件 1 が armv8m で完全に成り立つのは段 13 から。段 6 から 12 までは、armv8m の `encode_object_image` に今の緩い動作 (丸め、許可しない MMIO は空の窓で成功) を残す。
 - 段 6 の後の登録・切替えの口 (`set` / `activate` と arch の関数) が、x64 が合わせる対象になる。
+- 段 6 の実装で変えた点: (a) arch は表の型を `bounds_table` として持ち、行数は `kMaxObjectWindows` のまま (arch の切替え関数が `OBJECT_COUNT` を知れないため。`KERNEL_OBJECT::BOUNDS` は未追加)。(b) `activate` は always_inline で値を返さない。配置と inline の境界は arch の `ensure_object_window` に残した (呼ぶ側の命令数を変えないため)。`bool` が要るのは段 8。(c) `protection_backend` は encode / write をまだ要求しない (C6 が段 8 まで持たないため)。
 
 == この後に続く部分
 

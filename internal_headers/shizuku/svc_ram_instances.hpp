@@ -15,7 +15,7 @@
 SHIZUKU_SVC_EXTERN template SHIZUKU_SVC_INSTANCE(arg) uintptr_t shizuku::ARCH::arg(const shizuku::ARCH::exception_frame_t &, unsigned);
 SHIZUKU_SVC_EXTERN template SHIZUKU_SVC_INSTANCE(stack) void shizuku::ARCH::apply_stack_window(uint32_t, uint32_t, uint32_t);
 SHIZUKU_SVC_EXTERN template SHIZUKU_SVC_INSTANCE(window) void shizuku::ARCH::ensure_object_window(uint32_t, uint32_t);
-SHIZUKU_SVC_EXTERN template SHIZUKU_SVC_INSTANCE(object_window) void shizuku::ARCH::apply_object_window(const shizuku::ARCH::object_protection_window &, uint32_t);
+SHIZUKU_SVC_EXTERN template SHIZUKU_SVC_INSTANCE(object_window) void shizuku::ARCH::write_object_image(const shizuku::ARCH::protection_image &, uint32_t);
 SHIZUKU_SVC_EXTERN template SHIZUKU_SVC_INSTANCE(return_room) bool shizuku::ARCH::call_entry_has_return_room(const shizuku::ARCH::context_t &, uint32_t);
 SHIZUKU_SVC_EXTERN template SHIZUKU_SVC_INSTANCE(floor) uint32_t shizuku::KERNEL::current_unwind_floor() const;
 SHIZUKU_SVC_EXTERN template SHIZUKU_SVC_INSTANCE(request) shizuku::object_error shizuku::KERNEL_OBJECT::method_call_request(uintptr_t, uintptr_t, uintptr_t, shizuku::call_request &) const;

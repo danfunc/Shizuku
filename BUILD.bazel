@@ -169,6 +169,13 @@ cc_test(
 )
 
 cc_test(
+    name = "object_bounds_table_test",
+    srcs = ["tests/object_bounds_table_test.cpp"],
+    copts = ["-std=c++20"],
+    deps = [":internal_headers"],
+)
+
+cc_test(
     name = "protection_backend_test",
     srcs = [
         "tests/protection_backend_armv8m_test.cpp",

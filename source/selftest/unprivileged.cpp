@@ -66,12 +66,12 @@ uintptr_t win_b(uintptr_t selector, uintptr_t, uintptr_t, uintptr_t) {
 
 // 窓の表を arch が持つか (ARM)。持たない arch (C6) は項目を足さず、既存の件数を変えない。
 template <class A>
-constexpr bool has_window_table = requires { A::set_object_bounds(0u, 0, 0, 0, 0); };
+constexpr bool has_window_table = A::HAS_OBJECT_PROTECTION && !A::HAS_OBJECT_CODE_RANGE;
 
 template <class A>
 bool provision_data_window(uint32_t id, const void *base, uintptr_t bytes) {
-  if constexpr (requires { A::set_object_bounds(id, 0, 0, 0, 0); }) {
-    return A::set_object_bounds(id, (uintptr_t)base, (uintptr_t)base + bytes, 0, 0);
+  if constexpr (has_window_table<A>) {
+    return register_data_bounds<A>(id, (uintptr_t)base, (uintptr_t)base + bytes);
   } else {
     (void)id; (void)base; (void)bytes;
     return true;

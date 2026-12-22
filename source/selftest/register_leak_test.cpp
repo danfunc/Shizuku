@@ -189,12 +189,10 @@ void register_leak_test() {
 #if defined(__ARM_ARCH_8M_MAIN__) || defined(SHIZUKU_RP2350)
   constexpr uintptr_t caller = object_id::leak_caller;
   constexpr uintptr_t callee = object_id::leak_callee;
-  if constexpr (requires { ARCH::set_object_bounds(0, 0, 0, 0, 0); }) {
-    ARCH::set_object_bounds(caller, reinterpret_cast<uintptr_t>(leak_caller_data),
-                            reinterpret_cast<uintptr_t>(leak_caller_data) + sizeof(leak_caller_data), 0, 0);
-    ARCH::set_object_bounds(callee, reinterpret_cast<uintptr_t>(leak_callee_data),
-                            reinterpret_cast<uintptr_t>(leak_callee_data) + sizeof(leak_callee_data), 0, 0);
-  }
+  register_data_bounds<ARCH>(caller, reinterpret_cast<uintptr_t>(leak_caller_data),
+                             reinterpret_cast<uintptr_t>(leak_caller_data) + sizeof(leak_caller_data));
+  register_data_bounds<ARCH>(callee, reinterpret_cast<uintptr_t>(leak_callee_data),
+                             reinterpret_cast<uintptr_t>(leak_callee_data) + sizeof(leak_callee_data));
   auto *c = reinterpret_cast<volatile uint32_t *>(leak_caller_data);
   auto *d = reinterpret_cast<volatile uint32_t *>(leak_callee_data);
   for (unsigned i = 0; i < 64; ++i) { c[i] = 0; d[i] = 0; }
