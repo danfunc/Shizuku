@@ -428,8 +428,13 @@ assert '__atomic_store_n(&m_objects[target].generation, generation + 1u, __ATOMI
 assert '__atomic_store_n(&m_objects[self].generation, generation + 1u, __ATOMIC_RELEASE)' in hd
 assert 'm_objects[id].generation,\n                             current_generation + 1u' in hd or \
        'current_generation + 1u' in hd  # 生成・差し替え
-aff = hd.split('uintptr_t KERNEL_OBJECT::set_object_affinity(uintptr_t id, uintptr_t cores,')[1].split(
-    'template <> SHIZUKU_HOT SHIZUKU_SVC_RAM uint32_t KERNEL_OBJECT::object_region_base')[0]
+aff_parts = re.split(
+    r'template <> SHIZUKU_HOT SHIZUKU_SVC_RAM (?:uint32_t|KERNEL_OBJECT::region_addr_t) KERNEL_OBJECT::object_region_base',
+    hd.split('uintptr_t KERNEL_OBJECT::set_object_affinity(uintptr_t id, uintptr_t cores,')[1],
+    maxsplit=1,
+)
+assert len(aff_parts) == 2
+aff = aff_parts[0]
 assert 'generation' not in aff  # アフィニティの書き換えは版を上げない
 
 boot_src = (root / 'modules/esp_idf_support/c6/early_boot.cpp').read_text()
