@@ -2,12 +2,16 @@
 #include <stdint.h>
 
 #include "arch/x86_64/boot_info.h"
+#include "arch/x86_64/gdt.hpp"
 #include "arch/x86_64/serial_com1.hpp"
 #include "boards/x86_64_qemu/isa_debug_exit.hpp"
+
+extern "C" uint8_t _shizuku_boot_stack_top[];
 
 namespace {
 
 namespace com1 = shizuku::arch::x86_64::com1;
+namespace gdt = shizuku::arch::x86_64::gdt;
 namespace qemu = shizuku::boards::x86_64_qemu;
 
 [[noreturn]] void fail_boot(const char* msg) {
@@ -108,6 +112,25 @@ extern "C" [[noreturn]] void shizuku_x86_64_kmain(
     if (usable_ram_bytes == 0) {
         fail_boot("usable_ram_bytes is zero");
     }
+
+    const uint64_t boot_rsp0 = reinterpret_cast<uint64_t>(_shizuku_boot_stack_top);
+    gdt::init(boot_rsp0);
+    const gdt::StackRange ist1 = gdt::ist_stack_range(gdt::kIstDoubleFault);
+    com1::write_str("gdt: kcs=");
+    com1::write_hex64(gdt::kKernelCs);
+    com1::write_str(" kds=");
+    com1::write_hex64(gdt::kKernelDs);
+    com1::write_str(" uds=");
+    com1::write_hex64(gdt::kUserDs);
+    com1::write_str(" ucs=");
+    com1::write_hex64(gdt::kUserCs);
+    com1::write_str(" tss=");
+    com1::write_hex64(gdt::kTssSelector);
+    com1::write_str(" rsp0=");
+    com1::write_hex64(gdt::rsp0());
+    com1::write_str(" ist1_top=");
+    com1::write_hex64(ist1.top);
+    com1::write_str("\n");
 
     com1::write_str("SHIZUKU_STAGE_A_PASS\n");
     qemu::exit_qemu(qemu::kQemuExitSuccessCode);

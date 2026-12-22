@@ -26,3 +26,12 @@ cc_library(
     srcs = ["entry.S"],
     alwayslink = True,
 )
+
+cc_library(
+    name = "gdt",
+    srcs = [
+        "gdt.cpp",
+        "gdt_reload.S",
+    ],
+    hdrs = ["gdt.hpp"],
+)
