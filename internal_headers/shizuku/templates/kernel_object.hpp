@@ -182,8 +182,6 @@ public:
   static constexpr uintptr_t OBJECT_ROW_ALIGN = 128;
   static_assert((METHOD_DESCRIPTOR_CAPACITY & (METHOD_DESCRIPTOR_CAPACITY - 1)) == 0,
                 "descriptor capacity must be a power of two (index by shift)");
-private:
-public:
   static constexpr bool DIRECT_DESCRIPTORS =
       KERNEL::BOARD::QUIESCE_MODE != shizuku::quiescence::mode::NONE;
   // 逆リンクの先頭。呼び先の行の詰め物に置く (行は 2 の冪に揃えてあり、空きがある)。
@@ -709,8 +707,10 @@ public:
     return 0;
   }
   void audit_descriptors() const;
+  // 能力の宣言で選ぶ: arch は計数器の無いチップ向けにも cycle_counter_read を宣言するので、
+  // 宣言の有無では分けられない。
   template <class A> static uint32_t audit_clock() {
-    if constexpr (requires { A::cycle_counter_read(); })
+    if constexpr (A::HAS_CYCLE_COUNTER)
       return A::cycle_counter_read();
     else
       return 0;

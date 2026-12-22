@@ -323,7 +323,7 @@ cc_test(
         "SHIZUKU_C6_SKELETON_PERMITTED=1",
         "SHIZUKU_DESCRIPTOR_AUDIT=1",
     ],
-    deps = NATIVE_ROUTE_TEST_DEPS,
+    deps = NATIVE_ROUTE_TEST_DEPS + ["//chips/esp32_c5:headers"],
 )
 
 # カーネル本体のソース。//:kernel と //:shizuku_kernel (ESP32-C6 の .a) で共有する。

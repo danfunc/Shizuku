@@ -14,6 +14,8 @@
 #error "descriptor_revoke_test requires assertions"
 #endif
 
+#include "chips/esp32_c5/chip.hpp"
+
 namespace shizuku {
 KERNEL kernel_instance;
 extern KERNEL_OBJECT kernel_object_instance;
@@ -238,6 +240,10 @@ int main() {
     assert(tampered(row.native_route, false));
     assert(tampered(row.native_call_flags, KERNEL_OBJECT::ROW_FLAG_NATIVE_CALL_DENIED));
   }
+
+  // 計数器を持たない構成 (ESP32-C5) でも監査の時計は翻訳でき、時間を積まない。
+  static_assert(!shizuku::chips::esp32_c5::chip::arch_type::HAS_CYCLE_COUNTER);
+  assert(KERNEL_OBJECT::audit_clock<shizuku::chips::esp32_c5::chip::arch_type>() == 0);
 
   // GRANT_REGION: A を指す全項目が待ちに入る前に REVOKED (STALE)。無関係な項目は VALID のまま。
   run_as(APP);
