@@ -27,6 +27,8 @@ using KERNEL_OBJECT = shizuku::templates::kernel_object<KERNEL, 72, 16, 32, 32>;
 inline constexpr bool xip_cost_probe_enabled = false;
 inline constexpr bool route_cost_probe_enabled = false;
 inline constexpr unsigned layout_pad_bytes = 0;
+inline constexpr decltype(sizeof(0)) BOOKKEEPING_BYTES = 65536;
+inline constexpr decltype(sizeof(0)) OBJECT_ARENA_BYTES = 131072;
 #if defined(SHIZUKU_C6_UMODE)
 inline constexpr bool OBJECT_PROTECTION_REQUIRED = true;
 #else
