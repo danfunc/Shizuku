@@ -118,11 +118,22 @@ struct dispatcher_test_access {
     // 据え直しは一度無効にしてから (作成は VALID / REVOKED の項目へ書かない)。
     kernel_object_instance.invalidate_descriptor(desc);
     assert(kernel_object_instance.publish_descriptor(desc, target, target_entry, owner_generation));
-    // 試験は呼び先の version を任意の値に据えて STALE を作るので、写した版を書き換える。
-    desc.target_generation = target_generation;
+    // 版番号の構成の試験は呼び先の version を任意の値に据えて STALE を作るので、写した版を書き換える
+    // (状態語の構成ではこの語は逆リンク)。
+    if constexpr (!KERNEL_OBJECT::DIRECT_DESCRIPTORS)
+      desc.target_generation = target_generation;
+    else
+      (void)target_generation;
   }
   static void invalidate_descriptor(uint32_t owner, uint32_t index) {
     kernel_object_instance.invalidate_descriptor(kernel_object_instance.m_descriptors[owner][index]);
+  }
+  // 取り消した形 (逆リンクから外れて REVOKED) にする。
+  static void force_revoke(uint32_t owner, uint32_t index) {
+    auto &desc = kernel_object_instance.m_descriptors[owner][index];
+    kernel_object_instance.unlink_descriptor(kernel_object_instance.descriptor_number(desc),
+                                             desc.callee);
+    desc.state = KERNEL_OBJECT::DESCRIPTOR_REVOKED;
   }
   static void set_seq(uint32_t owner, uint32_t index, uint32_t seq) {
     kernel_object_instance.m_descriptors[owner][index].seq = seq;
@@ -1229,8 +1240,8 @@ static void run_dispatcher_tests() {
   access::invalidate_descriptor(ROOT_APP_ID, 12);                           // 無効化済み
   // 状態語の構成は呼出しが版を照合しない。版の合わない項目は、書き手が取り消した形で作る。
   if constexpr (KERNEL_OBJECT::DIRECT_DESCRIPTORS) {
-    access::set_seq(ROOT_APP_ID, 7, KERNEL_OBJECT::DESCRIPTOR_REVOKED);
-    access::set_seq(ROOT_APP_ID, 8, KERNEL_OBJECT::DESCRIPTOR_REVOKED);
+    access::force_revoke(ROOT_APP_ID, 7);
+    access::force_revoke(ROOT_APP_ID, 8);
   }
   struct descriptor_case {
     uintptr_t index;

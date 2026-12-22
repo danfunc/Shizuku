@@ -183,6 +183,13 @@ public:
   static_assert((METHOD_DESCRIPTOR_CAPACITY & (METHOD_DESCRIPTOR_CAPACITY - 1)) == 0,
                 "descriptor capacity must be a power of two (index by shift)");
 private:
+public:
+  static constexpr bool DIRECT_DESCRIPTORS =
+      KERNEL::BOARD::QUIESCE_MODE != shizuku::quiescence::mode::NONE;
+  // 逆リンクの先頭。呼び先の行の詰め物に置く (行は 2 の冪に揃えてあり、空きがある)。
+  template <bool ENABLED, class = void> struct row_links { uint16_t descriptors; };
+  template <class UNUSED> struct row_links<false, UNUSED> {};
+private:
   struct alignas(OBJECT_ROW_ALIGN) object_t {
     bool created;
     // ★名前はここではなく別配列に置く。object_t は呼び出し経路 (created / flags /
@@ -214,6 +221,7 @@ private:
     volatile uint32_t generation;
     volatile uint32_t instance_generation;
     uint32_t seq;
+    [[no_unique_address]] row_links<DIRECT_DESCRIPTORS> links;
   };
   static_assert(sizeof(uintptr_t) != 4 || sizeof(object_t) == OBJECT_ROW_ALIGN,
                 "an object row must be exactly OBJECT_ROW_ALIGN bytes on 32-bit targets");
@@ -324,11 +332,19 @@ public:
   // ★猶予期間のある構成 (QUIESCE_MODE != NONE) は seqlock を使わない。状態語 state が VALID の
   //   間だけ中身を読み、中身は「誰も VALID を見ていないと分かった項目」にしか書かない。
   //   NONE (RP2040) は従来の seqlock (seq) と版照合のまま。
+  // 逆リンクの前後。状態語の構成は呼び先の版を使わないので、その 4 バイトを共用する。
+  struct link_pair {
+    uint16_t next;
+    uint16_t prev;
+  };
   struct method_descriptor_entry {
     uintptr_t target_entry;
     uintptr_t parent_handler_entry;
     uint32_t owner_generation;
-    uint32_t target_generation;
+    union {
+      uint32_t target_generation; // seqlock の構成: 照合する呼び先の版
+      link_pair link;             // 状態語の構成: 同じ呼び先を指す項目の前後 (表の錠の中だけ)
+    };
     uint32_t instance_generation;
     uintptr_t region_base;
     uintptr_t region_limit;
@@ -340,8 +356,6 @@ public:
       uint32_t state; // DESCRIPTOR_EMPTY / VALID / REVOKED / DRAINING
     };
   };
-  static constexpr bool DIRECT_DESCRIPTORS =
-      KERNEL::BOARD::QUIESCE_MODE != shizuku::quiescence::mode::NONE;
   // EMPTY: 一度も使っていない (BAD)。VALID: 呼べる。REVOKED: 呼び先が変わった (STALE)。
   // この番号は持ち主の世代の中では再利用しない。DRAINING: 持ち主の差し替えで無効 (BAD)。
   // 猶予期間が終わるまで再利用しない。
@@ -353,11 +367,10 @@ public:
   //   項目番号 (持ち主 × 容量 + index) + 1。0 が「無し」なので、0 初期化のままで空の表になる。
   static constexpr uint16_t NO_LINK = 0;
   static_assert(OBJECT_COUNT_T * METHOD_DESCRIPTOR_CAPACITY < 0xFFFF);
+  // retired: 最後に項目を DRAINING にした差し替えの番号。持ち主ごとに持たず全体で 1 語にする
+  //   (別の持ち主の差し替えの分まで待つだけで、安全側)。
   template <bool ENABLED, class = void> struct descriptor_links {
-    uint16_t head[OBJECT_COUNT_T];
-    uint16_t next[OBJECT_COUNT_T * METHOD_DESCRIPTOR_CAPACITY];
-    uint16_t prev[OBJECT_COUNT_T * METHOD_DESCRIPTOR_CAPACITY];
-    uint32_t retired[OBJECT_COUNT_T]; // 持ち主ごとの、DRAINING を再利用してよくなる番号
+    uint32_t retired;
   };
   template <class UNUSED> struct descriptor_links<false, UNUSED> {};
   // 表を書き換えたメソッドが返る前の猶予期間。table_guard より先に宣言すると、
@@ -489,7 +502,7 @@ public:
                            (attributes & DESCRIPTOR_NATIVE_ROUTE) != 0};
     out.target_entry = desc.target_entry;
     out.owner_generation = desc.owner_generation;
-    out.target_generation = desc.target_generation;
+    out.target_generation = 0;
   }
   // 呼び先の行から入場の形を作る (CALL_METHOD と、作成時の写しの元)。
   template <class Row> callee_view view_of_row(uint32_t id, const Row &row) const {
@@ -529,7 +542,8 @@ public:
     store(desc.target_entry, target_entry);
     store(desc.parent_handler_entry, row.parent_handler_entry);
     store(desc.owner_generation, owner_generation);
-    store(desc.target_generation, row_version(row));
+    if constexpr (!DIRECT_DESCRIPTORS)
+      store(desc.target_generation, row_version(row));
     store(desc.instance_generation, instance_generation_of(row));
     store(desc.region_base, row.region_base);
     store(desc.region_limit, row.region_limit);
@@ -574,47 +588,39 @@ public:
   }
   void reset_descriptor_links() {
     if constexpr (DIRECT_DESCRIPTORS) {
-      for (auto &head : m_links.head) head = NO_LINK;
-      for (auto &next : m_links.next) next = NO_LINK;
-      for (auto &prev : m_links.prev) prev = NO_LINK;
-      for (auto &ticket : m_links.retired) ticket = 0;
+      for (auto &row : m_objects) row.links.descriptors = NO_LINK;
+      m_links.retired = 0;
     }
   }
   void link_descriptor(uint32_t number, uint32_t callee) {
     if constexpr (DIRECT_DESCRIPTORS) {
-      const uint16_t first = m_links.head[callee];
+      uint16_t &head = m_objects[callee].links.descriptors;
+      const uint16_t first = head;
       const uint16_t link = static_cast<uint16_t>(number + 1u);
-      m_links.next[number] = first;
-      m_links.prev[number] = NO_LINK;
-      if (first != NO_LINK) m_links.prev[first - 1u] = link;
-      m_links.head[callee] = link;
+      descriptor_at(number).link = link_pair{first, NO_LINK};
+      if (first != NO_LINK) descriptor_at(first - 1u).link.prev = link;
+      head = link;
     }
   }
   void unlink_descriptor(uint32_t number, uint32_t callee) {
     if constexpr (DIRECT_DESCRIPTORS) {
-      const uint16_t next = m_links.next[number];
-      const uint16_t prev = m_links.prev[number];
-      if (prev != NO_LINK) m_links.next[prev - 1u] = next;
-      else m_links.head[callee] = next;
-      if (next != NO_LINK) m_links.prev[next - 1u] = prev;
-      m_links.next[number] = NO_LINK;
-      m_links.prev[number] = NO_LINK;
+      const link_pair at = descriptor_at(number).link;
+      if (at.prev != NO_LINK) descriptor_at(at.prev - 1u).link.next = at.next;
+      else m_objects[callee].links.descriptors = at.next;
+      if (at.next != NO_LINK) descriptor_at(at.next - 1u).link.prev = at.prev;
     }
   }
   // 呼び先 callee を指す項目を全部 REVOKED にする。呼び先の写しの元を書き換える操作は
   // 必ずこれを呼び、猶予期間 (grace_period) を経てから返る。
   void revoke_descriptors_of(uint32_t callee) {
     if constexpr (DIRECT_DESCRIPTORS) {
-      uint16_t link = m_links.head[callee];
-      while (link != NO_LINK) {
-        const uint32_t number = link - 1u;
-        const uint16_t next = m_links.next[number];
-        __atomic_store_n(&descriptor_at(number).state, DESCRIPTOR_REVOKED, __ATOMIC_RELEASE);
-        m_links.next[number] = NO_LINK;
-        m_links.prev[number] = NO_LINK;
-        link = next;
+      uint16_t &head = m_objects[callee].links.descriptors;
+      for (uint16_t link = head; link != NO_LINK;) {
+        auto &desc = descriptor_at(link - 1u);
+        link = desc.link.next;
+        __atomic_store_n(&desc.state, DESCRIPTOR_REVOKED, __ATOMIC_RELEASE);
       }
-      m_links.head[callee] = NO_LINK;
+      head = NO_LINK;
     }
   }
   // 呼出しは呼び先を見ないので、取消し漏れは素通りになる。selftest の構成では書き手の後で表全体を
@@ -648,28 +654,29 @@ public:
       }
       for (uint32_t callee = 0; callee < OBJECT_COUNT_T; ++callee) {
         uint16_t before = NO_LINK;
-        for (uint16_t link = m_links.head[callee]; link != NO_LINK;
-             link = m_links.next[link - 1u]) {
+        uint16_t link = m_objects[callee].links.descriptors;
+        while (link != NO_LINK) {
           const uint32_t number = link - 1u;
           const auto &desc = m_descriptors[number / METHOD_DESCRIPTOR_CAPACITY]
                                           [number % METHOD_DESCRIPTOR_CAPACITY];
           if (++linked > valid || desc.state != DESCRIPTOR_VALID || desc.callee != callee ||
-              m_links.prev[number] != before)
+              desc.link.prev != before)
             return false;
           before = link;
+          link = desc.link.next;
         }
       }
       return valid == linked;
     }
     return true;
   }
-  void set_retired_ticket(uint32_t owner, uint32_t ticket) {
+  void set_retired_ticket(uint32_t ticket) {
     if constexpr (DIRECT_DESCRIPTORS)
-      __atomic_store_n(&m_links.retired[owner], ticket, __ATOMIC_RELEASE);
+      __atomic_store_n(&m_links.retired, ticket, __ATOMIC_RELEASE);
   }
-  uint32_t retired_ticket(uint32_t owner) const {
+  uint32_t retired_ticket() const {
     if constexpr (DIRECT_DESCRIPTORS)
-      return __atomic_load_n(&m_links.retired[owner], __ATOMIC_ACQUIRE);
+      return __atomic_load_n(&m_links.retired, __ATOMIC_ACQUIRE);
     return 0;
   }
   void audit_descriptors() const;

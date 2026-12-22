@@ -549,7 +549,7 @@ uintptr_t KERNEL_OBJECT::create_object(uintptr_t id, uintptr_t entry,
       if (replace) {
         audit_descriptors();
         const uint32_t ticket = grace.arm();
-        set_retired_ticket(id, ticket); // 持ち主の DRAINING はこの番号の後で再利用
+        set_retired_ticket(ticket); // DRAINING はこの番号の後で再利用
       }
       return id;
     }
@@ -714,7 +714,7 @@ uintptr_t KERNEL_OBJECT::create_method_descriptor(uintptr_t target_id,
       for (const auto &d : m_descriptors[owner])
         draining |= sequence_snapshot::load(d.state) == DESCRIPTOR_DRAINING;
     if (draining) {
-      const uint32_t ticket = retired_ticket(owner);
+      const uint32_t ticket = retired_ticket();
       if (!grace_period<DIRECT_DESCRIPTORS>::done(ticket))
         grace_period<DIRECT_DESCRIPTORS>::wait_for(ticket);
     }
@@ -777,7 +777,7 @@ uintptr_t KERNEL_OBJECT::create_method_descriptor(uintptr_t target_id,
     bool drained = false;
     for (auto &d : m_descriptors[caller_id]) {
       if (d.state != DESCRIPTOR_DRAINING) continue;
-      if (!drained && !grace_period<DIRECT_DESCRIPTORS>::done(retired_ticket(caller_id)))
+      if (!drained && !grace_period<DIRECT_DESCRIPTORS>::done(retired_ticket()))
         break;
       drained = true;
       sequence_snapshot::store(d.callee, DESCRIPTOR_NONE);

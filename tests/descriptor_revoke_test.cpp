@@ -65,8 +65,8 @@ struct dispatcher_test_access {
   static auto &row(uint32_t id) { return ko().m_objects[id]; }
   static uint32_t linked(uint32_t callee) {
     uint32_t n = 0;
-    for (uint16_t link = ko().m_links.head[callee]; link != K::NO_LINK;
-         link = ko().m_links.next[link - 1u])
+    for (uint16_t link = ko().m_objects[callee].links.descriptors; link != K::NO_LINK;
+         link = ko().descriptor_at(link - 1u).link.next)
       ++n;
     return n;
   }

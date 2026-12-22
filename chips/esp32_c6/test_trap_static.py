@@ -394,7 +394,7 @@ assert 'struct alignas(OBJECT_ROW_ALIGN) object_t' in ko
 assert 'sizeof(object_t) == OBJECT_ROW_ALIGN' in ko and 'sizeof(method_descriptor_entry) == 36' in ko
 assert 'method_descriptor_entry m_descriptors[OBJECT_COUNT][METHOD_DESCRIPTOR_CAPACITY];' in ko
 # 項目は前計算の写しを持つ (行への生ポインタは持たない)。
-entry_struct = ko.split('struct method_descriptor_entry {')[1].split('};')[0]
+entry_struct = ko.split('struct method_descriptor_entry {')[1].split('\n  };')[0]
 for field in ('target_entry', 'parent_handler_entry', 'owner_generation', 'target_generation',
               'instance_generation', 'region_base', 'region_limit', 'callee', 'attributes',
               'parent_handler_object'):
