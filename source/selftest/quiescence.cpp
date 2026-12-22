@@ -5,6 +5,7 @@
 //    ack すること、doorbell IRQ の優先度が前提どおりであること。
 //    1 回でも ack が欠ければ quiesce() は 2 秒で panic する (黙って通らない)。
 #include "shizuku/kernel.hpp"
+#include "shizuku/kernel_object.hpp"
 #include "shizuku/object_ids.hpp"
 #include "shizuku/object_api.hpp"
 #include "shizuku/method_entry.hpp"
@@ -29,6 +30,16 @@ volatile uint32_t g_done[2];
 volatile uint32_t g_wfi_stop;
 volatile uint32_t g_wfi_entered;
 
+// ---- 取消しと並走する呼出し ------------------------------------------------
+constexpr uintptr_t OBJECT_TARGET = object_id::quiesce_target;
+// 1 回ごとに持ち主の項目を 1 つ使い切る (REVOKED は再利用しない) ので、容量 16 より小さく。
+constexpr uint32_t REVOKE_ROUNDS = 12;
+constexpr uint32_t CALLS_BEFORE_REVOKE = 100;
+constexpr uint32_t CALLS_AFTER_REVOKE = 100;
+constexpr uint32_t ROUND_LIMIT_US = 1'000'000;
+uint32_t g_round, g_armed, g_revoked, g_acked;
+volatile uint32_t g_ok_calls, g_stale_after, g_ok_after, g_unexpected, g_caller_done;
+
 void check(const char *name, bool ok, unsigned long got, unsigned long want) {
   if (ok) {
     ++passed;
@@ -44,9 +55,64 @@ uintptr_t api(object_api number, uintptr_t a1 = 0, uintptr_t a2 = 0, uintptr_t a
   return ARCH::syscall((uintptr_t)number, a1, a2, a3).error;
 }
 
-// slot = 走っているコア (affinity で固定)。role 0 = 相互要求、1 = WFI で寝る。
+uintptr_t target(uintptr_t, uintptr_t, uintptr_t, uintptr_t) { return 0; }
+
+uint32_t load(const uint32_t &word) { return __atomic_load_n(&word, __ATOMIC_ACQUIRE); }
+void store(uint32_t &word, uint32_t value) { __atomic_store_n(&word, value, __ATOMIC_RELEASE); }
+
+// word が value になるのを上限つきで待つ。
+bool await(const uint32_t &word, uint32_t value) {
+  const uint64_t start = BOARD::time_us();
+  while (load(word) != value) {
+    if (BOARD::time_us() - start > ROUND_LIMIT_US)
+      return false;
+  }
+  return true;
+}
+
+// 別コアで記述子を呼び続ける側。取消しが返った (g_revoked を見た) 後に始めた呼出しは
+// 1 回も通ってはならない。
+void call_across_revokes() {
+  for (uint32_t round = 1; round <= REVOKE_ROUNDS; ++round) {
+    if (!await(g_round, round))
+      return;
+    const auto made = ARCH::syscall((uintptr_t)object_api::CREATE_METHOD_DESCRIPTOR,
+                                    OBJECT_TARGET, METHOD_MAIN, 0);
+    if (made.error != 0) {
+      g_unexpected = g_unexpected + 1;
+      return;
+    }
+    uint32_t ok = 0, after = 0;
+    const uint64_t start = BOARD::time_us();
+    while (after < CALLS_AFTER_REVOKE && BOARD::time_us() - start < ROUND_LIMIT_US) {
+      const bool returned = load(g_revoked) == round;
+      const uintptr_t error = api(object_api::CALL_METHOD_DESCRIPTOR, made.value);
+      if (error == 0) {
+        g_ok_calls = g_ok_calls + 1;
+        if (returned)
+          g_ok_after = g_ok_after + 1;
+        if (++ok == CALLS_BEFORE_REVOKE)
+          store(g_armed, round);
+      } else if (error != (uintptr_t)object_error::STALE_DESCRIPTOR) {
+        g_unexpected = g_unexpected + 1;
+      } else if (returned) {
+        g_stale_after = g_stale_after + 1;
+      }
+      after += returned ? 1u : 0u;
+    }
+    store(g_acked, round);
+  }
+}
+
+// slot = 走っているコア (affinity で固定)。role 0 = 相互要求、1 = WFI で寝る、
+// 2 = 取消しの間も呼び続ける。
 uintptr_t peer(uintptr_t role, uintptr_t, uintptr_t, uintptr_t) {
   const uint32_t core = BOARD::core_num();
+  if (role == 2) {
+    call_across_revokes();
+    g_caller_done = 1;
+    return 0;
+  }
   if (role == 1) {
     while (!g_wfi_stop) {
       g_wfi_entered = 1;
@@ -89,6 +155,48 @@ bool wait_for(const volatile uint32_t &flag) {
   return true;
 }
 
+// GRANT_REGION と REPLACE を交互に撃ち、返った後の呼出しが 0 回しか通らないことを確かめる。
+void revoke_under_calls() {
+  api(object_api::CREATE_OBJECT, OBJECT_TARGET, method_entry<ARCH, &target>(), OBJECT_PRIVILEGED);
+  const bool started = spawn_on(1, 2);
+  const bool timed = ARCH::cycle_counter_enable();
+  uint32_t lo = ~0u, hi = 0, revoked = 0;
+  for (uint32_t round = 1; started && round <= REVOKE_ROUNDS; ++round) {
+    store(g_round, round);
+    if (!await(g_armed, round))
+      break;
+    const bool replace = (round & 1u) == 0;
+    const uint32_t t0 = timed ? ARCH::cycle_counter_read() : 0;
+    // 成否は「この後の呼出しが STALE になる」で見る (下の stale の数)。
+    if (replace)
+      api(object_api::CREATE_OBJECT, OBJECT_TARGET, method_entry<ARCH, &target>(),
+          OBJECT_PRIVILEGED | OBJECT_REPLACE);
+    else
+      api(object_api::GRANT_REGION, OBJECT_TARGET, 0, 0);
+    const uint32_t cycles = timed ? ARCH::cycle_counter_read() - t0 : 0;
+    store(g_revoked, round);
+    lo = cycles < lo ? cycles : lo;
+    hi = cycles > hi ? cycles : hi;
+    if (!await(g_acked, round))
+      break;
+    ++revoked;
+  }
+  const bool finished = started && wait_for(g_caller_done);
+  check("quiescence: revoke rounds completed under calls",
+        finished && revoked == REVOKE_ROUNDS, revoked, REVOKE_ROUNDS);
+  check("quiescence: descriptor calls ran before each revoke",
+        g_ok_calls >= REVOKE_ROUNDS * CALLS_BEFORE_REVOKE, g_ok_calls,
+        REVOKE_ROUNDS * CALLS_BEFORE_REVOKE);
+  check("quiescence: no descriptor call succeeds after revoke returns", g_ok_after == 0,
+        g_ok_after, 0);
+  check("quiescence: calls after revoke return STALE",
+        g_stale_after == REVOKE_ROUNDS * CALLS_AFTER_REVOKE, g_stale_after,
+        REVOKE_ROUNDS * CALLS_AFTER_REVOKE);
+  check("quiescence: no unexpected descriptor error", g_unexpected == 0, g_unexpected, 0);
+  BOARD::diag_printf("[QUIESCE] revoke cycles min=%lu max=%lu (n=%lu)\n", (unsigned long)lo,
+                     (unsigned long)hi, (unsigned long)revoked);
+}
+
 } // namespace
 
 void quiescence_probe() {
@@ -98,8 +206,9 @@ void quiescence_probe() {
   if (joined != 0b11)
     return;
 
+  // kernel 役は、兄弟の quiesce_target への記述子を作るため。
   api(object_api::CREATE_OBJECT, OBJECT_PEER, method_entry<ARCH, &peer>(),
-      OBJECT_PRIVILEGED);
+      OBJECT_PRIVILEGED | KERNEL_OBJECT::INTERNAL_FLAG_KERNEL_ROLE);
 
   // ---- 2 コアが同時に要求し続ける -----------------------------------------
   // core1 を先に起こす: core0 の peer が先に走ると相手を待って core0 を塞ぐ。
@@ -147,6 +256,7 @@ void quiescence_probe() {
     BOARD::diag_printf("[QUIESCE] synchronize cycles min=%lu max=%lu (n=100)\n",
                        (unsigned long)lo, (unsigned long)hi);
   }
+  revoke_under_calls();
   BOARD::diag_printf("[SELFTEST] quiescence probe done\n");
 }
 
