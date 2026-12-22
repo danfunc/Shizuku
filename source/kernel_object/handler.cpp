@@ -672,13 +672,15 @@ uintptr_t KERNEL_OBJECT::grant_region(uintptr_t target, uintptr_t base,
         audit_descriptors();
         // 1 つの猶予期間が、取り消した記述子と貸与窓の旧面の両方を覆う。
         set_grant_retired_ticket(grace.arm());
-        return 1;
+        break; // 錠を外して猶予期間を待ってから、下で保存済みの像を捨てる
       }
       busy = grant_retired_ticket();
     }
     // 前の切替えの旧面を読んでいるコアが居るかもしれない。錠の外で待ってやり直す。
     grace_period<DIRECT_DESCRIPTORS>::wait_for(busy);
   }
+  retire_resume_images();
+  return 1;
 }
 
 template <>

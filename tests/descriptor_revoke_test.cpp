@@ -266,9 +266,9 @@ int main() {
                                SIZE = 0x80u;
     run_as(APP);
     assert(access::lent(OWNER, 0, 0) && access::faces_consistent());
-    // 返った時点で読み手に新しい組が見える。猶予期間を 1 回通る。
+    // 返った時点で読み手に新しい組が見える。猶予期間を 2 回通る (面の切替えと、保存済みの像の破棄)。
     waits = 0;
-    assert(access::grant_window(OWNER, W1, W1 + SIZE) == 1 && waits == 1);
+    assert(access::grant_window(OWNER, W1, W1 + SIZE) == 1 && waits == 2);
     assert(access::lent(OWNER, W1, W1 + SIZE) && access::faces_consistent());
     // 猶予期間の中 (応答前): 新しい組が公開済みで、旧面はそのまま。続く書換えは旧面を書く前に
     // この猶予期間を待つ。
@@ -283,14 +283,15 @@ int main() {
     };
     waits = 0;
     assert(access::grant_window(OWNER, W2, W2 + SIZE) == 1);
-    assert(at_wait == nullptr && waits == 3);
+    // 外側 2 回 + 内側 3 回 (旧面の待ち 1 回と、書き手の 2 回)。
+    assert(at_wait == nullptr && waits == 5);
     assert(access::lent(OWNER, W3, W3 + SIZE) && access::faces_consistent());
     // 差し替え (REPLACE) は貸与窓を変えない。面と行は一致したまま。
     assert(access::replace(OWNER) == OWNER);
     assert(access::lent(OWNER, W3, W3 + SIZE) && access::faces_consistent());
     // 取消し。
     waits = 0;
-    assert(access::grant_window(OWNER, 0, 0) == 1 && waits == 1);
+    assert(access::grant_window(OWNER, 0, 0) == 1 && waits == 2);
     assert(access::lent(OWNER, 0, 0) && access::faces_consistent());
     // 監査: 面を通さずに行の窓を書き換えると食い違いになる。
     auto &row = access::row(OWNER);
@@ -310,7 +311,7 @@ int main() {
   };
   assert(access::grant(A) == 1);
   at_wait = nullptr;
-  assert(waits == 1 && waited_ticket == requested);
+  assert(waits == 2 && waited_ticket == requested);
   assert(access::resolve(APP, 0) == STALE && access::resolve(APP, 2) == STALE &&
          access::resolve(A, 0) == STALE);
   assert(access::state(APP, 0) == KERNEL_OBJECT::DESCRIPTOR_REVOKED);
@@ -318,7 +319,7 @@ int main() {
   assert(access::linked(A) == 0 && access::consistent());
   // 誰も指していなくても猶予期間は待つ (先に取り消した別の書き手の分が残りうる)。
   waits = 0;
-  assert(access::grant(A) == 1 && waits == 1);
+  assert(access::grant(A) == 1 && waits == 2);
   // REVOKED の番号は持ち主の世代の中で再利用しない。
   assert(access::create(A, error) == 3 && error == OK);
   assert(access::resolve(APP, 0) == STALE && access::resolve(APP, 3) == OK);

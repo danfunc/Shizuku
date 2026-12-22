@@ -781,6 +781,16 @@ public:
   void set_grant_retired_ticket(uint32_t ticket) {
     if constexpr (GRANT_TWO_FACES) m_grant.retired = ticket;
   }
+  // 表の錠の外で、切替えの猶予期間が終わってから呼ぶ。再開は貸与窓を読んだ後で窓の世代を読むので、
+  // 切替えをまたいだ再開の影は「古い貸与窓 + 新しい世代」になり、その像は世代の照合を通る。
+  // 1 回目の待ちの後は古い窓を新しく読めないので、もう一度世代を進めるとそれまでの像は全部無効になる。
+  // 2 回目の待ちは、進める前に古い像を書き戻して走っているコアの MPU を doorbell に引き直させる。
+  static void retire_resume_images() {
+    if constexpr (GRANT_TWO_FACES) {
+      ARCH::bounds_table::advance_window_epoch();
+      grace_period<DIRECT_DESCRIPTORS>::synchronize();
+    }
+  }
   bool grant_faces_consistent() const {
     if constexpr (GRANT_TWO_FACES) {
       for (uint32_t id = 0; id < OBJECT_COUNT_T; ++id) {
