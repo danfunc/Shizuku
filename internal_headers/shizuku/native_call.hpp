@@ -45,6 +45,14 @@ constexpr bool arch_call_records_out_of_callee_reach() {
   return A::CALL_RECORDS_OUT_OF_CALLEE_REACH;
 }
 
+// in-place の arch は、記録の上に caller の再開の窓 (像) を残すかを宣言する。残す arch は
+// save_resume_image / clear_resume_image を持ち、exit がそれを書き戻す。
+template <class A>
+  requires std::same_as<decltype(A::CALL_RECORD_HOLDS_RESUME_IMAGE), const bool>
+constexpr bool arch_call_record_holds_resume_image() {
+  return A::CALL_RECORD_HOLDS_RESUME_IMAGE;
+}
+
 template <class A>
   requires std::same_as<decltype(A::OBJECT_WINDOW_AT_RESUME), const bool>
 constexpr bool arch_object_window_at_resume() {
@@ -111,7 +119,10 @@ template <class A, class Thread, class Context, class Frame>
     const uintptr_t return_sp = A::call_return_sp(context);
     if (!A::call_record_room_at(context, return_sp))
       return false;
-    stack_record_push<A>(thread, context, frame, return_sp, via, floor);
+    auto *record = stack_record_push<A>(thread, context, frame, return_sp, via, floor);
+    // dispatch 段は窓の像を残さない。同じ番地に前の像が残っていても exit で使われないようにする。
+    if constexpr (arch_call_record_holds_resume_image<A>())
+      A::clear_resume_image(reinterpret_cast<uintptr_t>(record));
     return true;
   } else {
     return false;
@@ -514,9 +525,9 @@ template <class K, class KObj, class View>
     const uint32_t depth = stack.depth; // 呼び先の unwind floor
     // caller の戻り SP は 1 回だけ求め、stack の余地の検査と記録の書出しで使い回す。
     const uintptr_t return_sp = A::call_return_sp(context);
-    // 記録は caller の stack 枠に置く。深さの上限は stack の大きさで決まり (記録 1 つにつき 64B 以上を使う)、
+    // 記録は caller の stack 枠に置く。深さの上限は stack の大きさで決まり (記録 1 つにつき 96B 以上を使う)、
     // 台帳の枠・MAX_DEPTH・16 bit の検査は要らない。残るのは「枠が caller の天井の内側にあり、PSPLIM との間に
-    // 余白がある」の 1 本だけ。depth / unwind_floor は 16 bit: RP2350 の SRAM 520KiB / 64B < 65535 で溢れない。
+    // 余白がある」の 1 本だけ。depth / unwind_floor は 16 bit: RP2350 の SRAM 520KiB / 96B < 65535 で溢れない。
     if (!A::call_record_room_at(context, return_sp))
       return kernel_error::NO_STACK;
     // U callee の窓を開く (窓を持つのは U callee の段だけ)。全検査の後で状態を変える。
@@ -539,6 +550,12 @@ template <class K, class KObj, class View>
     typename K::FRAME &frame = *context.sp;
     {
       auto *record = stack_record_push<A>(thread, context, frame, return_sp, via, depth);
+      // 非特権の caller の窓を記録へ写し、exit で丸ごと書き戻す。特権 caller は特権で再開する
+      // (exit は像を読まない) ので写さない。
+      if constexpr (arch_call_record_holds_resume_image<A>()) {
+        if (!A::context_privileged(context))
+          A::save_resume_image(reinterpret_cast<uintptr_t>(record), core.index());
+      }
       record->object = (uint16_t)view_id(view);
       record->handler_object = (uint16_t)view_parent_handler_object(view);
       record->handler_entry = view_parent_handler_entry(view);

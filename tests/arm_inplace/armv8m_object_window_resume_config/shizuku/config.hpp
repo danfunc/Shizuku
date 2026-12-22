@@ -78,6 +78,7 @@ struct armv8m_window_host_base {
   static constexpr bool IS_ARMV8M = true;
   static constexpr bool CALL_IN_PLACE = true;
   static constexpr bool CALL_RECORDS_OUT_OF_CALLEE_REACH = true;
+  static constexpr bool CALL_RECORD_HOLDS_RESUME_IMAGE = false;
   static constexpr bool HAS_OBJECT_PROTECTION = true;
   static constexpr uint32_t PROTECTION_GRANULE_BYTES = 32;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
@@ -423,6 +424,15 @@ struct armv8m_window_host_base {
   static void switch_caller_protection(uint32_t caller_object, core_num core) {
     ++s_switch_caller_calls;
     ensure_object_window(caller_object, core.index());
+  }
+
+  // 本物は 4 region を 1 度に書く。この鏡は 1 region ずつの経路で同じ値を張り、数えた回数を残す。
+  static void program_unprivileged_resume(core_num core, uint32_t stack_rbar, uint32_t stack_rlar,
+                                          uint32_t object, uintptr_t grant_base, uintptr_t grant_end) {
+    apply_grant_window(grant_base, grant_end, core);
+    apply_stack_window(stack_rbar, stack_rlar, core);
+    switch_caller_protection(object, core);
+    mpu_sync(core);
   }
 
   static void init_resume_frame(exception_frame_t &frame, uintptr_t pc, uintptr_t r0, uintptr_t r1) {

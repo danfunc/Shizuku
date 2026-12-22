@@ -237,9 +237,9 @@ shizuku_armv8m_return_stub:
     mov   r3, sp
     bic   r3, r3, #31
     mov   sp, r3          // EXIT does not return to this stack
-    // 64B の枠 (下半分 = converter 用、上半分 = カーネルの記録) を空けておく。最外の method の戻りは
-    // kobj へ回って dispatch の記録を積むことがあり、記録は ret_sp + 32 に書かれるため。
-    sub   sp, sp, #64
+    // converter と同じ 96B の枠 (converter の退避・カーネルの記録・caller の再開の像) を空けておく。
+    // 最外の method の戻りは kobj へ回って dispatch の記録を積むことがあり、記録と像は ret_sp + 32 から書かれるため。
+    sub   sp, sp, #96
     movs  r1, #1        // legacy one-pop notification
     movs  r3, #0        // a3 = エラーコード 0 (成功)
     movw  r12, #0xA55A  // RETURN_STUB_MARKER

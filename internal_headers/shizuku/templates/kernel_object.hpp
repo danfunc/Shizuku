@@ -773,6 +773,8 @@ public:
                                            : region_window{0, 0};
       // release: 対は return_region の acquire。新しい番号を見たコアは中身も見る。
       __atomic_store_n(&m_grant.current[id], back, __ATOMIC_RELEASE);
+      // 保存してある再開の像 (呼出しの記録の上) は、この切替え以前の貸与窓を持ち得る。
+      ARCH::bounds_table::advance_window_epoch();
     }
   }
   // 切り替えた後の番号を残す (次の書き手はこれが終わるまで旧面を書かない)。

@@ -105,8 +105,6 @@ public:
     static constexpr bool CALL_HEADER_ON_STACK = true;
     // in-place call (記録を caller の stack 枠に置く)。thread.hpp の call_in_place_of。ARCH::CALL_IN_PLACE と一致させる。
     static constexpr bool CALL_IN_PLACE = true;
-  // 記録は caller の stack 枠にあり、U callee の窓と重なり得るので、戻りで鎖・深さ・call_count を照合する。
-  static constexpr bool CALL_RECORDS_OUT_OF_CALLEE_REACH = false;
     // thread が U callee 用の stack 窓 (open/extend/zero) を持つか。C6 U-mode 構成だけ true。
     // (PMP が無い M-only 構成では窓は意味を持たない。)
     static constexpr bool HAS_STACK_WINDOW = IntMode::HAS_STACK_WINDOW;
@@ -263,6 +261,9 @@ public:
   // カーネルが持つのは先頭ヘッダへのポインタ (call_stack.top) と深さだけ。
   // 戻りでは caller の SP の直下に再開フレームを作る (a0/a1 以外は素通し。巻き戻しのときだけ消す)。
   static constexpr bool CALL_IN_PLACE = true;
+  // 記録は caller の stack 枠にあり、U callee の窓と重なり得るので、戻りで鎖・深さ・call_count を照合する。
+  static constexpr bool CALL_RECORDS_OUT_OF_CALLEE_REACH = false;
+  static constexpr bool CALL_RECORD_HOLDS_RESUME_IMAGE = false;
   struct call_header_t {
     uintptr_t prev;            // 一つ外側のヘッダのアドレス (0 = 最外)
     uintptr_t pc;              // caller の再開 pc (ecall の次の命令)

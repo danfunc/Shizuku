@@ -263,6 +263,7 @@ public:
   static inline object_bounds bounds[N] = {};
   static inline std::array<uint32_t, CORES == 1 ? 0 : CORES> programmed_id = none();
   static inline std::array<uint32_t, CORES == 1 ? 0 : CORES> programmed_version = {};
+  static inline uint32_t s_window_epoch = 1;
 
   // 行数は 2 の冪: 入口の添字 id & (kEntrySlots-1) に範囲検査の枝を足さないため。
   static constexpr size_t kEntrySlots = std::bit_ceil(N);
@@ -371,6 +372,25 @@ public:
     }
     programmed_id[core] = kNone;
     return ARCH::EMPTY_IMAGE;
+  }
+
+  // arch が保存しておいた窓 (再開の像) を書き戻したとき、その像の object をこのコアに張ったことにする。
+  // 像の世代が window_epoch と同じとき (= どの面もその後に切り替わっていない) だけ呼ぶ。
+  [[gnu::always_inline]] static inline void mark_programmed(uint32_t id, uint32_t core)
+    requires(two_faces())
+  {
+    programmed_id[core] = id < N ? id : kNone;
+  }
+
+  // 窓の世代: 2 面の構成で、どれかの窓の面 (この表の image、または貸与窓) を切り替えるたびに進む。
+  // arch が保存しておいた窓は、保存したときの世代が今と同じときだけ使える。0 は「保存なし」で取らない。
+  // 書き手は面を切り替えてから進める (release)。読み手は面より先に世代を読む (acquire)。
+  [[gnu::always_inline]] static inline uint32_t window_epoch() {
+    return __atomic_load_n(&s_window_epoch, __ATOMIC_ACQUIRE);
+  }
+  static void advance_window_epoch() {
+    if (__atomic_add_fetch(&s_window_epoch, 1u, __ATOMIC_RELEASE) == 0)
+      __atomic_add_fetch(&s_window_epoch, 1u, __ATOMIC_RELEASE);
   }
 
   // code の範囲と入口を持つ構成だけ: id が U へ入れる登録 (範囲と入口の両方) を持つか。入口は範囲を
@@ -508,6 +528,7 @@ private:
       faces<>[id][back] = next;
       // release: 対は image_ref の acquire。新しい番号を見たコアは中身も見る。
       __atomic_store_n(&current<>[id], back, __ATOMIC_RELEASE);
+      advance_window_epoch();
     } else {
       image_type &out = image_ref(id);
       if constexpr (CORES == 1) {

@@ -293,7 +293,7 @@ extern "C" __attribute__((naked, used)) void shizuku_svc_inline_cnt_call_entry()
       "mov r3, sp\n"
       "bic r3, r3, #31\n"
       "mov sp, r3\n"
-      "sub sp, sp, #64\n"
+      "sub sp, sp, #96\n"
       "movs r1, #1\n"
       "movw r12, #0xA55A\n"
       "ldr r0, .Licnt_cyccnt\n"
@@ -333,7 +333,7 @@ extern "C" __attribute__((naked, used)) void shizuku_svc_inline_cnt_call_entry()
       ".Licnt_no_fp_save_%=:\n"
       "mov lr, sp\n"
       "bic lr, lr, #31\n"
-      "sub lr, lr, #64\n"
+      "sub lr, lr, %[trap_frame]\n"
       "mov sp, lr\n"
       "str r4, [sp, #0]\n"
       "str r5, [sp, #4]\n"
@@ -391,7 +391,7 @@ extern "C" __attribute__((naked, used)) void shizuku_svc_inline_cnt_call_entry()
       "mov sp, r2\n"
       ".Licnt_done_%=:\n"
       : "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3), "+r"(r12)
-      :
+      : [trap_frame] "i" (shizuku::armv8m_abi::trap_frame_bytes)
       : "r4", "r5", "r6", "r8", "r9", "r10", "r11", "lr",
         "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7",
         "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15",
@@ -1193,7 +1193,7 @@ void run_mpu_microbench() {
   ARCH::region_get(ARCH::REGION_DATA, saved_data_rbar, saved_data_rlar);
   const auto saved_shadow_stack = ARCH::s_programmed_region[core_idx][ARCH::REGION_STACK];
   const auto saved_shadow_data = ARCH::s_programmed_region[core_idx][ARCH::REGION_DATA];
-  const bool saved_dirty = ARCH::s_mpu_dirty[core_idx];
+  const bool saved_dirty = ARCH::s_programmed_region[core_idx].mpu_dirty;
   const uint32_t saved_phase = g_svc_inline_cnt_scratch.phase;
   const uint32_t saved_active_window = g_svc_inline_cnt_scratch.active_window;
   const uint32_t saved_w0_writes = g_svc_inline_cnt_scratch.windows[0].writes;
@@ -1317,7 +1317,7 @@ void run_mpu_microbench() {
   archs::ppb::mpu->rnr = saved_rnr;
   ARCH::s_programmed_region[core_idx][ARCH::REGION_STACK] = saved_shadow_stack;
   ARCH::s_programmed_region[core_idx][ARCH::REGION_DATA] = saved_shadow_data;
-  ARCH::s_mpu_dirty[core_idx] = saved_dirty;
+  ARCH::s_programmed_region[core_idx].mpu_dirty = saved_dirty;
   g_svc_inline_cnt_scratch.phase = saved_phase;
   g_svc_inline_cnt_scratch.active_window = saved_active_window;
   g_svc_inline_cnt_scratch.windows[0].writes = saved_w0_writes;
@@ -1343,7 +1343,7 @@ void run_mpu_microbench() {
       ARCH::s_programmed_region[core_idx][ARCH::REGION_STACK].rlar == saved_shadow_stack.rlar &&
       ARCH::s_programmed_region[core_idx][ARCH::REGION_DATA].rbar == saved_shadow_data.rbar &&
       ARCH::s_programmed_region[core_idx][ARCH::REGION_DATA].rlar == saved_shadow_data.rlar &&
-      ARCH::s_mpu_dirty[core_idx] == saved_dirty;
+      ARCH::s_programmed_region[core_idx].mpu_dirty == saved_dirty;
 
   asm volatile("msr primask, %0" :: "r"(primask) : "memory");
 }

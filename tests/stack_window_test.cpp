@@ -214,6 +214,7 @@ struct mock_context {
 struct test_fake_arch {
   static constexpr bool CALL_IN_PLACE = true;
   static constexpr bool CALL_RECORDS_OUT_OF_CALLEE_REACH = false;
+  static constexpr bool CALL_RECORD_HOLDS_RESUME_IMAGE = false;
   static constexpr bool HAS_OBJECT_PROTECTION = false;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
   static constexpr bool HAS_OBJECT_USER_ENTRY = false;
@@ -963,6 +964,7 @@ struct nowin_context {
 struct nowin_arch {
   static constexpr bool CALL_IN_PLACE = true;
   static constexpr bool CALL_RECORDS_OUT_OF_CALLEE_REACH = false;
+  static constexpr bool CALL_RECORD_HOLDS_RESUME_IMAGE = false;
   static constexpr bool HAS_OBJECT_PROTECTION = false;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
   static constexpr bool HAS_OBJECT_USER_ENTRY = false;
