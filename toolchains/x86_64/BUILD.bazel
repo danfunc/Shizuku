@@ -18,8 +18,14 @@ filegroup(
 )
 
 filegroup(
+    name = "cxx_headers",
+    srcs = glob(["include/*"]),
+)
+
+filegroup(
     name = "all_files",
     srcs = [
+        ":cxx_headers",
         ":wrappers",
         "@x86_64_llvm_host//:all_files",
     ],

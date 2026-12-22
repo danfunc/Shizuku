@@ -63,6 +63,8 @@ def _impl(ctx):
                 actions = _CXX_ACTIONS,
                 flag_groups = [flag_group(flags = [
                     "-nostdinc++",
+                    "-isystem",
+                    "toolchains/x86_64/include",
                     "-fno-exceptions",
                     "-fno-rtti",
                     "-fno-threadsafe-statics",
@@ -99,7 +101,9 @@ def _impl(ctx):
         abi_libc_version = "none",
         tool_paths = tool_paths,
         features = [default_flags, supports_pic, dbg, opt, fastbuild],
-        cxx_builtin_include_directories = ctx.attr.builtin_include_directories,
+        cxx_builtin_include_directories = ctx.attr.builtin_include_directories + [
+            "toolchains/x86_64/include",
+        ],
     )
 
 x86_64_elf_cc_toolchain_config = rule(
