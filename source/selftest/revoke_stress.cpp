@@ -14,6 +14,7 @@
 #include "shizuku/method_entry.hpp"
 #include "shizuku/object_api.hpp"
 #include "shizuku/object_ids.hpp"
+#include "shizuku/revoke_stress_retry.hpp"
 #include "shizuku/selftest.hpp"
 #include "hardware/structs/watchdog.h"
 #include "hardware/watchdog.h"
@@ -91,7 +92,9 @@ struct mail_t {
   volatile uint32_t stage, returns[2], nest_no_time;
   volatile uint32_t inflight;    // 呼んでいる最中の取消しの数 (revoking_t)
   volatile uint32_t after_calls; // 取消しが返った後に K が leaf を呼んだ回数
-  volatile uint32_t nest_bad_object[2]; // 既知の挙動: [0] = 内側 (K -> C), [1] = 外側 (C -> K)
+  // 呼び先に入った回数 / 成功して返った CALL の回数 / 実在する相手に返った BAD_OBJECT
+  volatile uint32_t entered, succeeded, bad_object;
+  revoke_stress_retry::stats_t retry;
   site_t site[AT_SITES]; // 場所ごとの最後の 1 件と回数
 };
 constexpr uint32_t WORDS = 8;
@@ -144,6 +147,22 @@ alignas(128) volatile uint32_t g_grant_b[WORDS];
 [[gnu::always_inline]] inline void bump(volatile uint32_t &word, uint32_t by = 1) {
   word = word + by;
 }
+// 両コアが同時に数え、合否が一致を見る数。
+[[gnu::always_inline]] inline void count(volatile uint32_t &word) {
+  __atomic_add_fetch(&word, 1u, __ATOMIC_SEQ_CST);
+}
+// CALL と記述子の作成。RETRY は呼び直し、呼び手には最後の結果だけを見せる。
+constexpr uint32_t RETRY_LIMIT = 100'000; // 1 回 1 us 前後。行の書換えはこれよりずっと短い
+[[gnu::always_inline]] inline auto sys_retry(object_api number, uintptr_t a1 = 0,
+                                             uintptr_t a2 = 0, uintptr_t a3 = 0) {
+  const auto r = revoke_stress_retry::call(MAIL.retry, RETRY_LIMIT,
+                                           revoke_stress_retry::retry_code(),
+                                           [&] { return sys(number, a1, a2, a3); });
+  if (r.error == 0 && number != object_api::CREATE_METHOD_DESCRIPTOR) count(MAIL.succeeded);
+  // この試験の呼び先はいつも実在するので、BAD_OBJECT は誤り。
+  if (r.error == (uintptr_t)object_error::BAD_OBJECT) count(MAIL.bad_object);
+  return r;
+}
 constexpr uint32_t pattern(uint32_t sel) { return sel == 0 ? 0xA5A50000u : 0x5A5A0000u; }
 
 // 取消しの呼出しを囲む。両コアと非特権の呼び先が使うので atomic で数える。
@@ -154,13 +173,6 @@ struct revoking_t {
 
 [[gnu::always_inline]] inline void unexpected(uint32_t at, object_api api, uint32_t error,
                                               uint32_t round) {
-  // 行の書き直し中の CALL_METHOD は再試行せず BAD_OBJECT を返す (resolve_method_view_into、既知)。
-  // 入れ子の段のこの 1 通りだけを専用の判定へ分ける。ほかは共通の判定で落とす。
-  if ((at == AT_NEST_INNER || at == AT_NEST_OUTER) && api == object_api::CALL_METHOD &&
-      error == (uint32_t)object_error::BAD_OBJECT) {
-    bump(MAIL.nest_bad_object[at == AT_NEST_OUTER]);
-    return;
-  }
   bump(MAIL.unexpected);
   MAIL.last_error = error;
   site_t &site = MAIL.site[at];
@@ -197,6 +209,7 @@ template <unsigned TAG>
 uintptr_t callee(uintptr_t arg, uintptr_t, uintptr_t, uintptr_t) {
   const uintptr_t command = arg & 0xFFu;
   const uint32_t value = (uint32_t)(arg >> 8);
+  count(MAIL.entered); // RETRY を返した呼出しはここへ来ない
   if (command == K_EXPORT) {
     const revoking_t revoking;
     return sys(object_api::EXPORT_METHOD, 1, method_entry<ARCH, &callee<TAG>>()).error == 0 ? 0 : 1;
@@ -237,7 +250,7 @@ uintptr_t callee(uintptr_t arg, uintptr_t, uintptr_t, uintptr_t) {
     uint32_t after = 0;
     for (uint32_t i = 0; after < 32 && i < 200'000u && !MAIL.stop; ++i) {
       const bool returned = MAIL.done == value && MAIL.inflight == 0;
-      const auto inner = sys(object_api::CALL_METHOD, OBJECT_C, 0, C_QUICK);
+      const auto inner = sys_retry(object_api::CALL_METHOD, OBJECT_C, 0, C_QUICK);
       if (inner.error != 0)
         unexpected(AT_NEST_INNER, object_api::CALL_METHOD, inner.error, value);
       else if (returned)
@@ -248,7 +261,7 @@ uintptr_t callee(uintptr_t arg, uintptr_t, uintptr_t, uintptr_t) {
     return value + 1u;
   }
   if (command == K_NEST) { // 入口直後に入れ子で呼ぶ。戻ったら公開中の貸与窓を読む
-    const auto inner = sys(object_api::CALL_METHOD, OBJECT_C, 0, C_LEAF | ((uintptr_t)value << 8));
+    const auto inner = sys_retry(object_api::CALL_METHOD, OBJECT_C, 0, C_LEAF | ((uintptr_t)value << 8));
     if (inner.error != 0) unexpected(AT_NEST_INNER, object_api::CALL_METHOD, inner.error, value);
     if (MAIL.done == value) touch_current_grant();
     return value + 1u;
@@ -273,7 +286,7 @@ void race_rounds(uint32_t first) {
     for (uint32_t w = 0; MAIL.go != round; ++w)
       if (MAIL.stop || w > 40'000'000u) return;
     if (!have) {
-      const auto made = sys(object_api::CREATE_METHOD_DESCRIPTOR, OBJECT_K, 0);
+      const auto made = sys_retry(object_api::CREATE_METHOD_DESCRIPTOR, OBJECT_K, 0);
       if (made.error != 0) {
         unexpected(AT_RACE_CREATE, object_api::CREATE_METHOD_DESCRIPTOR, made.error, round);
         return;
@@ -283,8 +296,8 @@ void race_rounds(uint32_t first) {
     }
     const bool by_descriptor = (round & 1u) != 0;
     const auto call = [&](uintptr_t arg) {
-      return by_descriptor ? sys(object_api::CALL_METHOD_DESCRIPTOR, desc, arg)
-                           : sys(object_api::CALL_METHOD, OBJECT_K, 0, arg);
+      return by_descriptor ? sys_retry(object_api::CALL_METHOD_DESCRIPTOR, desc, arg)
+                           : sys_retry(object_api::CALL_METHOD, OBJECT_K, 0, arg);
     };
     const object_api api =
         by_descriptor ? object_api::CALL_METHOD_DESCRIPTOR : object_api::CALL_METHOD;
@@ -338,7 +351,7 @@ void window_rounds(uint32_t first) {
     touch_current_grant();
     touch_current_data();
     MAIL.phase = 1;
-    const auto r = sys(object_api::CALL_METHOD, OBJECT_K, 0, K_HOLD | ((uintptr_t)round << 8));
+    const auto r = sys_retry(object_api::CALL_METHOD, OBJECT_K, 0, K_HOLD | ((uintptr_t)round << 8));
     MAIL.phase = 4;
     if (r.error != 0) unexpected(AT_WINDOW_CALL, object_api::CALL_METHOD, r.error, round);
     else if (r.value != round + 1u) bump(MAIL.bad_value);
@@ -363,7 +376,7 @@ void nest_rounds(uint32_t first, uintptr_t k_command) {
     for (uint32_t w = 0; MAIL.go != round; ++w)
       if (MAIL.stop || w > 40'000'000u) return;
     spin(MAIL.delay_call);
-    const auto r = sys(object_api::CALL_METHOD, OBJECT_K, 0, k_command | ((uintptr_t)round << 8));
+    const auto r = sys_retry(object_api::CALL_METHOD, OBJECT_K, 0, k_command | ((uintptr_t)round << 8));
     if (r.error != 0) unexpected(AT_NEST_OUTER, object_api::CALL_METHOD, r.error, round);
     else if (r.value != round + 1u) bump(MAIL.bad_value);
     for (uint32_t w = 0; MAIL.done != round; ++w)
@@ -382,7 +395,7 @@ void expiry_loop() {
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
     while (desc_gen == ~0u) {
       const uint32_t gen = MAIL.revoked_gen;
-      const auto d = sys(object_api::CREATE_METHOD_DESCRIPTOR, OBJECT_K, 0);
+      const auto d = sys_retry(object_api::CREATE_METHOD_DESCRIPTOR, OBJECT_K, 0);
       if (d.error != 0) {
         unexpected(AT_EXPIRY_CREATE, object_api::CREATE_METHOD_DESCRIPTOR, d.error, n);
         return;
@@ -397,8 +410,8 @@ void expiry_loop() {
     const bool stale_due = desc_gen != MAIL.revoked_gen;
     const bool by_descriptor = (n & 1u) != 0 || stale_due;
     const uintptr_t arg = K_SPIN | ((uintptr_t)(n & 0xFFFFu) << 8);
-    const auto r = by_descriptor ? sys(object_api::CALL_METHOD_DESCRIPTOR, desc, arg)
-                                 : sys(object_api::CALL_METHOD, OBJECT_K, 0, arg);
+    const auto r = by_descriptor ? sys_retry(object_api::CALL_METHOD_DESCRIPTOR, desc, arg)
+                                 : sys_retry(object_api::CALL_METHOD, OBJECT_K, 0, arg);
     MAIL.phase = 4;
     if (by_descriptor && stale_due) {
       bump(MAIL.stale_expected);
@@ -432,7 +445,7 @@ void expiry_loop() {
 // 貸与窓を持たない caller が、貸与窓を開いた呼び先を呼んで戻り続ける。
 void return_rounds(uint32_t which) {
   while (!MAIL.stop) {
-    const auto r = sys(object_api::CALL_METHOD, OBJECT_K, 0, K_TOUCH);
+    const auto r = sys_retry(object_api::CALL_METHOD, OBJECT_K, 0, K_TOUCH);
     if (r.error != 0) unexpected(AT_RETURN_CALL, object_api::CALL_METHOD, r.error, which);
     else if (r.value != 7u) bump(MAIL.bad_value);
     touch_current_data();
@@ -444,10 +457,12 @@ uintptr_t caller(uintptr_t arg, uintptr_t, uintptr_t, uintptr_t) {
   const uintptr_t command = arg & 0xFFu;
   const uint32_t value = (uint32_t)(arg >> 8);
   if (command == C_QUICK) {
+    count(MAIL.entered);
     spin(MAIL.leaf_spin);
     return 0;
   }
   if (command == C_LEAF) {
+    count(MAIL.entered);
     MAIL.phase = 2;
     spin(MAIL.leaf_spin);
     (void)call_leaf(value);
@@ -667,7 +682,7 @@ bool prepare(bool callee_privileged) {
   step(20);
   errors += replace_callee(true);
   step(21);
-  const auto made = sys(object_api::CALL_METHOD, OBJECT_K, 0, K_MAKE | ((created ? 1u : 0u) << 8));
+  const auto made = sys_retry(object_api::CALL_METHOD, OBJECT_K, 0, K_MAKE | ((created ? 1u : 0u) << 8));
   errors += made.error || made.value ? 1 : 0;
   created = true;
   step(22);
@@ -774,7 +789,7 @@ void race_stage(uint64_t until) {
         MAIL.expect_tag = g_tag;
         break;
       case REV_EXPORT: {
-        const auto r = sys(object_api::CALL_METHOD, OBJECT_K, 0, K_EXPORT);
+        const auto r = sys_retry(object_api::CALL_METHOD, OBJECT_K, 0, K_EXPORT);
         revoke_errors += r.error || r.value ? 1 : 0;
         break;
       }
@@ -875,7 +890,7 @@ void both_stage(uint64_t until) {
     for (uint32_t n = 0; n < 16; ++n) {
       errors += revoke_target(mine, n % 3u == 1u ? REV_BOUNDS_SET : REV_GRANT, n + 1);
       // 互いに相手が取り消している呼び先を呼ぶ。
-      const auto r = sys(object_api::CALL_METHOD, crossed ? OBJECT_Y : OBJECT_K, 0, K_PLAIN);
+      const auto r = sys_retry(object_api::CALL_METHOD, crossed ? OBJECT_Y : OBJECT_K, 0, K_PLAIN);
       errors += r.error != 0;
     }
     if (!agent_idle()) { ++stuck; break; }
@@ -1095,8 +1110,6 @@ void persist_stage(uint64_t until) {
 #endif
   zero("persist: caller died", dead);
   zero("persist: revoke errors", errors);
-  zero("nest: CALL_METHOD returned BAD_OBJECT while the row was being rewritten (known issue)",
-       MAIL.nest_bad_object[0] + MAIL.nest_bad_object[1]);
 }
 
 // ---- 項目 5・6・8: 期限切れ -------------------------------------------------
@@ -1343,6 +1356,11 @@ void report_common() {
   zero("common: wrong window contents", MAIL.bad_window);
   zero("common: caller thread died (fault)", g_total.dead);
   zero("common: setup failed", g_total.setup);
+  zero("retry: BAD_OBJECT returned for an existing object", MAIL.bad_object);
+  zero("retry: still RETRY after the retry limit", MAIL.retry.exhausted);
+  check("retry: callee ran exactly once per successful call (never on a RETRY)",
+        MAIL.entered == MAIL.succeeded, MAIL.entered, MAIL.succeeded);
+  hit("retry: RETRY returned at least once", MAIL.retry.total);
 }
 
 void report_expiry() {
@@ -1432,8 +1450,10 @@ void print_report() {
   REPORT("[STRESS] rounds=%lu calls_ok=%lu calls_stale=%lu iterations=%lu returns=%lu/%lu\n",
          (ul)g_total.rounds, (ul)MAIL.calls_ok, (ul)MAIL.calls_stale, (ul)MAIL.iterations,
          (ul)MAIL.returns[0], (ul)MAIL.returns[1]);
-  REPORT("[STRESS] nest BAD_OBJECT (known) inner=%lu outer=%lu persist after_calls=%lu\n",
-         (ul)MAIL.nest_bad_object[0], (ul)MAIL.nest_bad_object[1], (ul)MAIL.after_calls);
+  REPORT("[STRESS] retry total=%lu max=%lu exhausted=%lu BAD_OBJECT=%lu\n", (ul)MAIL.retry.total,
+         (ul)MAIL.retry.max, (ul)MAIL.retry.exhausted, (ul)MAIL.bad_object);
+  REPORT("[STRESS] retry entered=%lu succeeded=%lu persist after_calls=%lu\n", (ul)MAIL.entered,
+         (ul)MAIL.succeeded, (ul)MAIL.after_calls);
   const auto &e = g_expiry;
   REPORT("[STRESS] expiry lends=%lu expired=%lu pre=%lu callee=%lu exit=%lu after=%lu\n",
          (ul)e.lends, (ul)e.expired, (ul)e.at[1], (ul)e.at[2], (ul)e.at[3], (ul)e.at[4]);
