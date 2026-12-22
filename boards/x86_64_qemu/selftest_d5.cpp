@@ -174,6 +174,8 @@ void expect_fault(const char* name, uintptr_t object, uintptr_t arg, uint32_t st
   const bool stopped = spawned.error == 0 && record.count == before + 1 &&
                        record.thread == spawned.value;
   const bool address_ok = address == 0 || record.address == address;
+  /* Returns the stopped thread's slot and stack. */
+  if (stopped) ARCH::syscall(static_cast<uintptr_t>(object_api::YIELD));
   report(name, stopped && address_ok && record.status == status,
          address_ok ? record.status : record.address, address_ok ? status : address);
 }
@@ -187,6 +189,7 @@ bool mmio_window(uintptr_t object, uintptr_t base) {
   shizuku::object_bounds bounds{};
   bounds.data = {addr(&g_box), addr(&g_box) + sizeof(g_box)};
   bounds.mmio = {base, base + 4096};
+  bounds.attributes = shizuku::BOUNDS_DEVICE_ACCESS;
   return ARCH::bounds_table::set(object, bounds) == shizuku::bounds_error::OK;
 }
 

@@ -124,6 +124,9 @@ uintptr_t run_for_us(uintptr_t thread, uint32_t us) {
       .value;
 }
 
+/* A stopped thread's slot and stack come back on the next scheduling pass. */
+void reap() { ARCH::syscall(static_cast<uintptr_t>(object_api::YIELD)); }
+
 /* Spawns `object` and runs it until level 0 spins; 0 on failure. */
 uintptr_t start(uintptr_t object, uintptr_t depth, uintptr_t parent) {
   g_box.ready = 0;
@@ -153,8 +156,14 @@ bool release(uintptr_t thread, uintptr_t operation, uintptr_t target) {
   const uint32_t before = shizuku::kernel_instance.faults().count;
   for (uint32_t i = 0; i < 10; ++i) {
     const uintptr_t done = run_for_us(thread, 2000);
-    if (shizuku::kernel_instance.faults().count != before) return false;
-    if (done == 1) return true;
+    if (shizuku::kernel_instance.faults().count != before) {
+      reap();
+      return false;
+    }
+    if (done == 1) {
+      reap();
+      return true;
+    }
   }
   return false;
 }
@@ -235,6 +244,7 @@ void check_exhaustion() {
   bool finished = false;
   for (uint32_t i = 0; spawned.error == 0 && i < 20 && !finished; ++i)
     finished = run_for_us(spawned.value, 5000) == 1;
+  reap();
   report("a nest that runs out of stack is refused and unwinds",
          finished && shizuku::kernel_instance.faults().count == before &&
              g_box.refused == static_cast<uintptr_t>(object_error::NO_STACK) &&
