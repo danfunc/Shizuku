@@ -80,6 +80,9 @@ static_assert(c6::RESTRICT_UNPRIVILEGED_CREATE == true);
 using c5 = shizuku::archs::rv32_c5;
 static_assert(protection_backend<c5>);
 static_assert(protection_config_ok<c5, false>);
+// 貸与窓は丸めずに PMP の TOR で張る: rv32 はどの範囲も受け付ける。
+static_assert(c5::region_range_representable(0x40800001u, 0x40800003u));
+static_assert(c6::region_range_representable(0x40800001u, 0x40800003u));
 static_assert(!protection_config_ok<c5, true>);
 static_assert(c5::HAS_OBJECT_PROTECTION == false);
 static_assert(c5::PROTECTION_GRANULE_BYTES == 0u);

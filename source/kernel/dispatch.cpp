@@ -515,10 +515,8 @@ SHIZUKU_SVC_RAM kernel_error KERNEL::do_call(KERNEL::THREAD &thread, KERNEL::CON
                              core_arg_t<ARCH> core) {
   if (request.entry_pc == 0)
     return kernel_error::BAD_REQUEST;
-#if defined(SHIZUKU_RP2040)
   if (!ARCH::region_range_representable(request.region_base, request.region_limit))
     return kernel_error::BAD_REQUEST;
-#endif
 #if defined(SHIZUKU_DEEP_DIAG)
   shizuku_push_diag_kind = 1; // do_call 経由の push
 #endif

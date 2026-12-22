@@ -80,6 +80,7 @@ public:
   static void store_release32(volatile uint32_t *address, uint32_t value) {
     *address = value;
   }
+  static bool region_range_representable(uintptr_t, uintptr_t) { return true; }
   static uint32_t load_acquire32(volatile uint32_t *address) {
     return *address;
   }

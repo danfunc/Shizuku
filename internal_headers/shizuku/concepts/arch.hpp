@@ -47,6 +47,7 @@ namespace concepts {
 // - cas32 / store_release32 / load_acquire32 :
 //                       マルチコア atomic の継ぎ目 (DESIGN §14.5.3)。同一ベンダでも
 //                       チップで実現手段が真逆になるため、必ずここを経由する
+// - region_range_representable : 貸与窓 [base, limit) を丸めずに張れるか (丸めて張る arch は常に true)
 // - syscall           : オブジェクト側から見た syscall の発行口 (a0 = 番号)
 // - enter_thread_mode : ブート時にスレッドスタックへ移り entry を呼ぶ (戻らない)
 // - prepare_thread_entry : スレッドの最初の 1 回を「例外から復帰してきた」形に
@@ -96,6 +97,7 @@ concept arch_requires =
       { ARCH::cas32(shared_word, value, value) } -> std::same_as<bool>;
       { ARCH::store_release32(shared_word, value) };
       { ARCH::load_acquire32(shared_word) } -> std::same_as<uint32_t>;
+      { ARCH::region_range_representable(address, address) } -> std::same_as<bool>;
       { ARCH::syscall(address, address, address, address, address) };
       { ARCH::prepare_thread_entry(context, address, address, address, address) };
       { ARCH::timer_oneshot(value) };

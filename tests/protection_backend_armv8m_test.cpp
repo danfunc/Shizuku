@@ -15,6 +15,9 @@ using v8m = shizuku::archs::armv8m_rp2350;
 static_assert(protection_backend<v8m>);
 static_assert(protection_config_ok<v8m, true>);
 static_assert(!protection_config_ok<v8m, false>);
+// 貸与窓は丸めて張るので、端が揃わない範囲も受け付ける (armv6m の値は arch/armv6m/region_range_test)。
+static_assert(v8m::region_range_representable(0x20000001u, 0x20000003u));
+static_assert(v8m::region_range_representable(0, 0));
 static_assert(v8m::HAS_OBJECT_PROTECTION == true);
 static_assert(v8m::PROTECTION_GRANULE_BYTES == 32u);
 static_assert(v8m::HAS_OBJECT_CODE_RANGE == false);

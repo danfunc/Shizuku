@@ -623,6 +623,11 @@ public:
     __atomic_store_n((uint32_t *)address, value, __ATOMIC_RELEASE);
   }
 
+  // 貸与窓の番地と長さ (base, limit) は丸めて張るので、どの値も受け付ける。
+  // always_inline: 呼ぶ側の条件を -Og でも呼出しにしない。
+  [[gnu::always_inline]] static constexpr bool region_range_representable(uintptr_t, uintptr_t) {
+    return true;
+  }
   static uint32_t load_acquire32(volatile uint32_t *address) {
     return __atomic_load_n((uint32_t *)address, __ATOMIC_ACQUIRE);
   }

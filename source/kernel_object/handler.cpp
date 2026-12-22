@@ -612,14 +612,12 @@ uintptr_t KERNEL_OBJECT::grant_region(uintptr_t target, uintptr_t base,
     error = object_error::BAD_OBJECT;
     return 0;
   }
-#if defined(SHIZUKU_RP2040)
   // Reject an unrepresentable grant before replacing the object's current
   // window. A zero limit remains the existing revoke operation.
   if (limit != 0 && !ARCH::region_range_representable(base, limit)) {
     error = object_error::BAD_MEMORY;
     return 0;
   }
-#endif
   table_guard guard;
   if (!m_objects[target].created) {
     error = object_error::BAD_OBJECT;
@@ -1206,14 +1204,10 @@ template <> KERNEL_OBJECT::stream_entry *KERNEL_OBJECT::stream_lookup(uintptr_t 
   if (slot >= STREAM_COUNT || generation == 0)
     return nullptr;
   stream_entry &entry = m_streams[slot];
-#if defined(SHIZUKU_RP2040)
   // Pico SDK lowers ARMv6-M __atomic_load_4 to PICO_SPINLOCK_ID_ATOMIC.
   // This lookup runs inside the SVC handler; use the aligned lock-free acquire
-  // load supplied by the RP2040 arch instead of nesting another global lock.
+  // load supplied by the arch instead of nesting another global lock.
   const uint32_t active = ARCH::load_acquire32(&entry.active);
-#else
-  const uint32_t active = __atomic_load_n(&entry.active, __ATOMIC_ACQUIRE);
-#endif
   return active == 1u &&
                  entry.generation == generation ? &entry : nullptr;
 }
@@ -1229,11 +1223,7 @@ template <> bool KERNEL_OBJECT::stream_pin(uintptr_t id, stream_entry *&entry) {
       return false;
     }
   } while (!ARCH::cas32(&entry->users, users, users + 1));
-#if defined(SHIZUKU_RP2040)
   const uint32_t active = ARCH::load_acquire32(&entry->active);
-#else
-  const uint32_t active = __atomic_load_n(&entry->active, __ATOMIC_ACQUIRE);
-#endif
   if (active != 1u ||
       entry->generation != (uint32_t)(id >> STREAM_SLOT_BITS)) {
     stream_unpin(*entry);
