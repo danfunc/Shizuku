@@ -11,6 +11,7 @@
 #include "arch/x86_64/pic8259.hpp"
 #include "arch/x86_64/serial_com1.hpp"
 #include "boards/x86_64_qemu/isa_debug_exit.hpp"
+#include "boards/x86_64_qemu/selftest.hpp"
 
 extern "C" {
 extern uint8_t _shizuku_boot_stack_top[];
@@ -35,6 +36,7 @@ namespace lapic = shizuku::arch::x86_64::lapic;
 namespace paging = shizuku::arch::x86_64::paging;
 namespace pic8259 = shizuku::arch::x86_64::pic8259;
 namespace qemu = shizuku::boards::x86_64_qemu;
+namespace selftest = shizuku::boards::x86_64_qemu::selftest;
 
 [[noreturn]] void on_fatal_exception() {
     qemu::exit_qemu(qemu::kQemuExitFailureCode);
@@ -223,6 +225,13 @@ extern "C" [[noreturn]] void shizuku_x86_64_kmain(
     com1::write_hex64(lapic::kTimerVector);
     com1::write_str("\n");
 
+    const bool st_ok = selftest::run_all(ticks_per_10ms);
+    if (!st_ok) {
+        com1::write_str("SHIZUKU_STAGE_B_FAIL\n");
+        qemu::exit_qemu(qemu::kQemuExitFailureCode);
+    }
+
     com1::write_str("SHIZUKU_STAGE_A_PASS\n");
+    com1::write_str("SHIZUKU_STAGE_B_PASS\n");
     qemu::exit_qemu(qemu::kQemuExitSuccessCode);
 }

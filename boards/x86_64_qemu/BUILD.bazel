@@ -10,7 +10,12 @@ cc_library(
 
 cc_binary(
     name = "kernel.elf",
-    srcs = ["kmain.cpp"],
+    srcs = [
+        "kmain.cpp",
+        "selftest.cpp",
+        "selftest.hpp",
+        "selftest_probes.S",
+    ],
     additional_linker_inputs = ["kernel.ld"],
     linkopts = [
         "-T",

@@ -6,9 +6,11 @@ usage() {
 Usage: boot_test.sh [options]
   --efi <path>         Path to BOOTX64.EFI
   --kernel <path>      Path to kernel.elf
-  --expect <line>      Required pass line in COM1 log (default: SHIZUKU_STAGE_A_PASS)
-  --omit-kernel        Do not copy kernel.elf into the ESP (negative test)
-  --log-file <path>    Write QEMU serial output to this path
+  --expect <line>           Required pass line in COM1 log (default: SHIZUKU_STAGE_A_PASS)
+  --cpu <model>             QEMU CPU model (default: qemu64)
+  --expect-st-total <N>     Expected self-test count in [ST] summary (default: 11)
+  --omit-kernel             Do not copy kernel.elf into the ESP (negative test)
+  --log-file <path>         Write QEMU serial output to this path
 EOF
 }
 
@@ -16,6 +18,8 @@ EFI_PATH=""
 KERNEL_PATH=""
 EXPECTED_PASS_LINE="${EXPECTED_PASS_LINE:-SHIZUKU_STAGE_A_PASS}"
 EXPECTED_EXIT_CODE="${EXPECTED_EXIT_CODE:-33}"
+EXPECTED_ST_TOTAL="${EXPECTED_ST_TOTAL:-11}"
+QEMU_CPU="${QEMU_CPU:-qemu64}"
 OMIT_KERNEL="${OMIT_KERNEL:-0}"
 QEMU_TIMEOUT="${QEMU_TIMEOUT:-20}"
 SERIAL_LOG="${SERIAL_LOG_OUT:-}"
@@ -32,6 +36,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         --expect)
             EXPECTED_PASS_LINE="$2"
+            shift 2
+            ;;
+        --cpu)
+            QEMU_CPU="$2"
+            shift 2
+            ;;
+        --expect-st-total)
+            EXPECTED_ST_TOTAL="$2"
             shift 2
             ;;
         --omit-kernel)
@@ -163,11 +175,11 @@ if [[ "${OMIT_KERNEL}" != "1" ]]; then
     cp "${KERNEL_PATH}" "${ESP_DIR}/kernel.elf"
 fi
 
-echo "Running QEMU boot test (timeout=${QEMU_TIMEOUT}s, log=${SERIAL_LOG}, omit_kernel=${OMIT_KERNEL})"
+echo "Running QEMU boot test (cpu=${QEMU_CPU}, timeout=${QEMU_TIMEOUT}s, log=${SERIAL_LOG}, omit_kernel=${OMIT_KERNEL})"
 set +e
 "${TIMEOUT_BIN}" "${QEMU_TIMEOUT}" "${QEMU_BIN}" \
     -machine q35 \
-    -cpu qemu64 \
+    -cpu "${QEMU_CPU}" \
     -m 256M \
     -drive "if=pflash,format=raw,readonly=on,file=${OVMF_CODE}" \
     -drive "format=raw,file=fat:rw:${ESP_DIR}" \
@@ -211,6 +223,22 @@ check_fixed "boot_info: magic=ok version=1"
 check_regex "usable_ram_bytes=[1-9][0-9]*" "non-zero usable RAM"
 check_regex "acpi_rsdp: rev=[12] addr=0x[0-9a-fA-F]+" "valid ACPI RSDP"
 check_fixed "${EXPECTED_PASS_LINE}"
+check_fixed "SHIZUKU_STAGE_B_PASS"
+check_fixed "[ST] total=${EXPECTED_ST_TOTAL} passed=${EXPECTED_ST_TOTAL} failed=0"
+
+if [[ -f "${SERIAL_LOG}" ]] && grep -Fq -- "[ST] FAIL " "${SERIAL_LOG}"; then
+    echo "FAIL: found [ST] FAIL line in serial log" >&2
+    FAILED=1
+fi
+
+ST_PASS_COUNT=0
+if [[ -f "${SERIAL_LOG}" ]]; then
+    ST_PASS_COUNT="$(grep -Fc -- "[ST] PASS " "${SERIAL_LOG}" || true)"
+fi
+if [[ "${ST_PASS_COUNT}" -ne "${EXPECTED_ST_TOTAL}" ]]; then
+    echo "FAIL: [ST] PASS count mismatch (got ${ST_PASS_COUNT}, expected ${EXPECTED_ST_TOTAL})" >&2
+    FAILED=1
+fi
 
 if [[ "${FAILED}" -ne 0 ]]; then
     echo "--- SERIAL LOG CONTENTS ---" >&2
