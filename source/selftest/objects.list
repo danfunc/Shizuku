@@ -65,3 +65,5 @@ leak_caller
 leak_callee
 
 
+# 猶予期間の検査でコアごとに 1 本起こす (doorbell を持つ構成)
+quiesce_peer

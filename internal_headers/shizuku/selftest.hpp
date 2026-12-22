@@ -74,6 +74,10 @@ extern uintptr_t privileged_control;
 // 2 コア目が本当にスレッドを走らせているかを、そのスレッド自身に申告させる。
 void multicore_probe();
 
+// 猶予期間: 2 コアの同時要求、doorbell の優先度、WFI からの起床。
+// doorbell を持つ構成 (RP2350) だけがビルドする。
+void quiescence_probe();
+
 // ストリームの梯子: 2 コアで押し引きして、1 個も落とさず順序どおりに届くかを見る。
 void stream_ladder();
 

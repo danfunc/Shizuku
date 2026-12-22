@@ -462,7 +462,10 @@ cc_library(
     ] + select({
         # mailbox_switch は DWT CYCCNT (cycle_counter_read) を使う。RP2040 (armv6m) には無いので入れない。
         "//configs:rp2040": [],
-        "//conditions:default": ["source/selftest/mailbox_switch.cpp"],
+        "//conditions:default": [
+            "source/selftest/mailbox_switch.cpp",
+            "source/selftest/quiescence.cpp",
+        ],
     }),
     visibility = ["//visibility:public"],
     # flash_stream はカーネルの stream と flash_ops / flash_map を直接試す (FlashFS は使わない)。

@@ -231,6 +231,10 @@ void shizuku::app_entry() {
   boot_stage(kMulticore);
 #endif
   shizuku::selftest::multicore_probe();
+#if !defined(SHIZUKU_RP2040)
+  if (secondary_core_ready)
+    shizuku::selftest::quiescence_probe();
+#endif
 #if defined(SHIZUKU_RP2040) && defined(SHIZUKU_BOOT_STAGE_TRACE) && SHIZUKU_BOOT_STAGE_TRACE > 0
   boot_stage(kStreamLadder);
 #endif
