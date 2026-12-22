@@ -235,12 +235,12 @@ namespace shizuku {
 // object の範囲の表。ARCH は範囲をレジスタ値 (protection_image) に直す encode_object_image と、
 // それを書く write_object_image だけを持つ。登録・版・「同じなら書かない」の判断はここ。
 //   version[id]: 0 = 未登録、奇数 = 書込み中、偶数 = 公開済み。image と bounds を同じ版で守る。
-//   programmed_*: いまこのコアに張ってある object と版。自コアの例外の中だけで触る。
+//   programmed_*: いまこのコアに張ってある object と版 (1 コアは programmed_one)。自コアの例外の中だけで触る。
 //   行を書き換える口は set と revoke だけ (入口は set_user_entry)。arch / chip は列を直接書かない。
 template <class ARCH, size_t N, unsigned CORES> class object_bounds_table {
   static constexpr uint32_t kNone = UINT32_MAX;
-  static constexpr std::array<uint32_t, CORES> none() {
-    std::array<uint32_t, CORES> ids{};
+  static constexpr std::array<uint32_t, CORES == 1 ? 0 : CORES> none() {
+    std::array<uint32_t, CORES == 1 ? 0 : CORES> ids{};
     for (auto &id : ids) id = kNone;
     return ids;
   }
@@ -248,11 +248,22 @@ template <class ARCH, size_t N, unsigned CORES> class object_bounds_table {
 public:
   using image_type = typename ARCH::protection_image;
   static constexpr size_t kRows = N;
-  static inline uint32_t version[N] = {};
-  static inline image_type image[N] = {};
+  // 版・image の列は version_of / image_of で引く。2 コアの構成はこの 2 つの配列が実体。
+  // 1 コアの構成は実体を one_core に置き、この 2 つは使わない (大きさ 1、定義も出ない)。
+  static inline uint32_t version[CORES == 1 ? 1 : N] = {};
+  static inline image_type image[CORES == 1 ? 1 : N] = {};
   static inline object_bounds bounds[N] = {};
-  static inline std::array<uint32_t, CORES> programmed_id = none();
-  static inline std::array<uint32_t, CORES> programmed_version = {};
+  static inline std::array<uint32_t, CORES == 1 ? 0 : CORES> programmed_id = none();
+  static inline std::array<uint32_t, CORES == 1 ? 0 : CORES> programmed_version = {};
+
+  // 行数は 2 の冪: 入口の添字 id & (kEntrySlots-1) に範囲検査の枝を足さないため。
+  static constexpr size_t kEntrySlots = std::bit_ceil(N);
+
+  [[gnu::always_inline]] static inline uint32_t &version_of(uint32_t id) {
+    if constexpr (CORES == 1) return one_core<>.version[id];
+    else return version[id];
+  }
+  static const image_type &image_of(uint32_t id) { return image_ref(id); }
 
   // 登録・登録し直し (特権、thread mode)。失敗したら表も版も変えない。
   static bounds_error set(uint32_t id, const object_bounds &value) {
@@ -278,14 +289,14 @@ public:
   // 登録済みで書込み中でなければ、元の範囲と版を返す。
   static bool read(uint32_t id, object_bounds &out, uint32_t &seen) {
     if (id >= N) return false;
-    const uint32_t before = load(version[id]);
+    const uint32_t before = load(version_of(id));
     if (before == 0 || (before & 1u)) return false;
     const object_bounds &row = bounds[id];
     load_range(row.code, out.code);
     load_range(row.data, out.data);
     load_range(row.mmio, out.mmio);
     out.attributes = load(row.attributes);
-    seen = load(version[id]);
+    seen = load(version_of(id));
     return before == seen;
   }
 
@@ -300,19 +311,19 @@ public:
   [[gnu::always_inline]] static inline auto activate(uint32_t id, uint32_t core, OnWrite on_write = {}) {
     if constexpr (CORES == 1) {
       if (__builtin_expect(id < N, 1)) {
-        const uint32_t seen = load(version[id]);
-        if (__builtin_expect(programmed_id[core] == id && programmed_version[core] == seen, 1))
+        const uint32_t seen = load(version_of(id));
+        if (__builtin_expect(programmed_one.id == id && programmed_one.version == seen, 1))
           return true;
         if (seen != 0 && !(seen & 1u)) {
-          ARCH::write_object_image(image[id], core);
-          programmed_id[core] = id;
-          programmed_version[core] = seen;
+          ARCH::write_object_image(image_ref(id), core);
+          programmed_one.id = id;
+          programmed_one.version = seen;
           on_write(id, seen);
           return true;
         }
       }
       ARCH::write_object_image(ARCH::EMPTY_IMAGE, core);
-      programmed_id[core] = kNone;
+      programmed_one.id = kNone;
       return false;
     } else {
       activate_shared(id, core);
@@ -338,13 +349,15 @@ private:
 public:
 
   // 保護レジスタを別の手段で書いた (消した) 後に呼ぶ。
-  static void invalidate(uint32_t core) { programmed_id[core] = kNone; }
+  static void invalidate(uint32_t core) {
+    if constexpr (CORES == 1) programmed_one.id = kNone;
+    else programmed_id[core] = kNone;
+  }
 
   // ---- object ごとの U 側入口 (HAS_OBJECT_USER_ENTRY の構成だけが使う) ----
-  // 行数は 2 の冪: 速い経路の添字 id & (kEntrySlots-1) に範囲検査の枝を足さないため。
   // id < N だけを登録できるので別名の衝突は起きない。未登録の行は ARCH::DEFAULT_USER_ENTRY。
   // 登録は特権の setup だけが、そのオブジェクトの走る前に行う (1 語の書込みだけ)。
-  static constexpr size_t kEntrySlots = std::bit_ceil(N);
+  // 2 コアの構成の実体 (1 コアは one_core の中)。
   // 変数 template: 入口を持たない arch では実体化しない。
   template <class A = ARCH>
   static inline object_bounds_detail::entry_array<kEntrySlots> user_entry =
@@ -357,20 +370,54 @@ public:
     if (id >= N) return false;
     if constexpr (ARCH::HAS_OBJECT_CODE_RANGE) {
       // 取り消した行は code が 0..0 なので、どの入口も外れる。
-      const uint32_t seen = load(version[id]);
+      const uint32_t seen = load(version_of(id));
       if (entry != 0 && (seen == 0 || (seen & 1u) || entry < bounds[id].code.base ||
                          entry >= bounds[id].code.limit))
         return false;
     }
-    user_entry<>.value[id] = entry == 0 ? ARCH::DEFAULT_USER_ENTRY : reinterpret_cast<void (*)()>(entry);
+    entry_ref(id) = entry == 0 ? ARCH::DEFAULT_USER_ENTRY : reinterpret_cast<void (*)()>(entry);
     return true;
   }
   [[gnu::always_inline]] static inline uintptr_t user_entry_of(uint32_t id) {
     static_assert(ARCH::HAS_OBJECT_USER_ENTRY);
-    return reinterpret_cast<uintptr_t>(user_entry<>.value[id & (kEntrySlots - 1u)]);
+    return reinterpret_cast<uintptr_t>(entry_ref(id & (kEntrySlots - 1u)));
   }
 
 private:
+  // 1 コアの構成の速い経路が読む列は 1 つの塊に置く: 番地を 1 回作れば 3 列を引ける
+  // (別々の変数だと RV32 では列ごとに上位番地を作り直す)。2 コアの構成は列ごとの配列のまま。
+  struct one_core_rows {
+    uint32_t version[N];
+    void (*entry[kEntrySlots])();
+    image_type image[N];
+  };
+  template <class A>
+  static constexpr one_core_rows initial_rows() {
+    one_core_rows rows{};
+    if constexpr (A::HAS_OBJECT_USER_ENTRY) {
+      for (auto &entry : rows.entry) entry = A::DEFAULT_USER_ENTRY;
+    }
+    return rows;
+  }
+  // 1 コアの「いま張ってある object と版」。2 語を 1 つに置き、番地を 1 回で引く。
+  struct programmed_row {
+    uint32_t id = kNone;
+    uint32_t version = 0;
+  };
+  static inline programmed_row programmed_one{};
+  // 変数 template: 使うとき (1 コア) だけ定義が出る。
+  template <class A = ARCH>
+  static inline one_core_rows one_core = initial_rows<A>();
+
+  [[gnu::always_inline]] static inline image_type &image_ref(uint32_t id) {
+    if constexpr (CORES == 1) return one_core<>.image[id];
+    else return image[id];
+  }
+  [[gnu::always_inline]] static inline auto &entry_ref(uint32_t id) {
+    if constexpr (CORES == 1) return one_core<>.entry[id];
+    else return user_entry<>.value[id];
+  }
+
   [[gnu::always_inline]] static inline uint32_t load(const uint32_t &word) {
     if constexpr (CORES == 1) {
       // 他コアがいないので順序はコンパイラの並べ替えだけを止める。
@@ -390,7 +437,7 @@ private:
     __atomic_store_n(&to.limit, from.limit, __ATOMIC_RELEASE);
   }
   static bounds_error publish(uint32_t id, const object_bounds &value, const image_type &next) {
-    volatile uint32_t *const seq = &version[id];
+    volatile uint32_t *const seq = &version_of(id);
     const uint32_t before = ARCH::load_acquire32(seq);
     if (before & 1u) return bounds_error::BUSY;
     if (before >= UINT32_MAX - 1u) return bounds_error::EXHAUSTED;
@@ -400,7 +447,7 @@ private:
     store_range(row.data, value.data);
     store_range(row.mmio, value.mmio);
     ARCH::store_release32(&row.attributes, value.attributes);
-    image_type &out = image[id];
+    image_type &out = image_ref(id);
     if constexpr (CORES == 1) {
       // image の形は arch が決める。読み手は版が偶数のときだけ読み、並走もしない。
       out = next;
@@ -412,7 +459,7 @@ private:
     }
     if constexpr (ARCH::HAS_OBJECT_USER_ENTRY) {
       if constexpr (ARCH::HAS_OBJECT_CODE_RANGE)
-        user_entry<>.value[id] = ARCH::DEFAULT_USER_ENTRY;
+        entry_ref(id) = ARCH::DEFAULT_USER_ENTRY;
     }
     ARCH::store_release32(seq, before + 2u); // 公開点
     return bounds_error::OK;

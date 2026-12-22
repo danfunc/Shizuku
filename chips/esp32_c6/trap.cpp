@@ -548,8 +548,8 @@ SHIZUKU_HOT void context_to_frame(arch::context_t &c) {
       stop(0xE004); // 未認可または未知の U object
     }
 
-    const uintptr_t code_base = c6_bounds_table::image[cur_obj].code_base;
-    const uintptr_t code_limit = c6_bounds_table::image[cur_obj].code_limit;
+    const uintptr_t code_base = c6_bounds_table::image_of(cur_obj).code_base;
+    const uintptr_t code_limit = c6_bounds_table::image_of(cur_obj).code_limit;
     const uintptr_t trampoline = c6_bounds_table::user_entry_of(cur_obj);
     // 入口を登録していない object (登録し直して入口を入れ直していないものを含む) は U へ戻さない。
     if (__builtin_expect(trampoline == 0, 0)) {

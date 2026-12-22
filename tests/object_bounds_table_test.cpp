@@ -126,10 +126,10 @@ void single_core_with_code_range() {
   assert(code_arch::code_writes == 5 && code_arch::hw.code_base == 0x3000 && checked_version == 4);
 
   // 書込み中は false。取消し後は空の image と入口なし。
-  code_table::version[3] = 5;
+  code_table::version_of(3) = 5;
   assert(!code_table::activate(3, 0));
   assert(code_arch::hw.code_limit == 0);
-  code_table::version[3] = 4;
+  code_table::version_of(3) = 4;
   assert(code_table::set_user_entry(3, 0x3000));
   assert(code_table::revoke(3) == bounds_error::OK);
   assert(!code_table::enterable(3) && !code_table::set_user_entry(3, 0x3000));

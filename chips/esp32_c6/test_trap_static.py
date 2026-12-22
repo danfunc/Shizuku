@@ -188,7 +188,7 @@ assert 'stop(0xE004)' in act  # 未登録・書込み中の object は止まる
 assert 'if (__builtin_expect(trampoline == 0, 0)) {' in c2f and 'if (f.mepc < code_base || f.mepc >= code_limit) {' in c2f
 # 表を書き換える口は set / revoke / set_user_entry だけ。chip 側と selftest は列へ代入しない
 # (登録し直すと版が進むので、古い窓は残らない。版の照合は object_bounds_table_test)。
-column_store = r'c6_bounds_table::(version|image|bounds|programmed_id|programmed_version|user_entry)(\[[^\]]*\]|<>)*(\.\w+(\[[^\]]*\])?)*\s*=(?!=)'
+column_store = r'c6_bounds_table::(version|image|bounds|programmed_id|programmed_version|user_entry|version_of|image_of)(\[[^\]]*\]|\([^()]*\)|<>)*(\.\w+(\[[^\]]*\])?)*\s*=(?!=)'
 for rel in ('chips/esp32_c6/trap.cpp', 'source/selftest/c6_stage1_safety.cpp'):
     assert not re.search(column_store, (root / rel).read_text()), rel
 # M へ戻る側は context_to_frame_to_m に分けてある (U へ入る側の枠を太らせない)。固有・固定の shadow は

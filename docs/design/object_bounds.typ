@@ -221,6 +221,7 @@ rbuild test --//configs:board=esp32_c6 <試験>                 # 試験の一�
 - 段 6 の後の登録・切替えの口 (`set` / `activate` と arch の関数) が、x64 が合わせる対象になる。
 - 段 6 の実装で変えた点: (a) arch は表の型を `bounds_table` として持ち、行数は `kMaxObjectWindows` のまま (arch の切替え関数が `OBJECT_COUNT` を知れないため。`KERNEL_OBJECT::BOUNDS` は未追加)。(b) `activate` は always_inline で値を返さない。配置と inline の境界は arch の `ensure_object_window` に残した (呼ぶ側の命令数を変えないため)。`bool` が要るのは段 8。(c) `protection_backend` は encode / write をまだ要求しない (C6 が段 8 まで持たないため)。
 - 段 8 の実装で変えた点: (a) `activate` が `bool` を返すのは 1 コアの構成だけで、写しを取らず表の image を直接書き、書き直したときに `on_write(id, version)` を呼ぶ (thread stack の検査を置く)。(b) C6 の image は code の範囲も持つ (ECALL のたびに 28 B の行の番地を計算しないため)。(c) U へ入れるかの判定は入口の 1 語 (`enterable`)。`set` / `revoke` が入口を消し、`set_user_entry` は公開済みの code の内側だけを受け付ける。(d) 表を書き換える口は `set` / `revoke` / `set_user_entry` だけで、chip と selftest は列へ代入しない。
+- 段 8 の後の修正: 1 コアの構成は、速い経路が読む版・入口・image を 1 つの塊 (`one_core`) に、いま張ってある object と版を 1 組 (`programmed_one`) に置く。列ごとの別々の変数だと RV32 は列ごとに上位番地を作り直す。表の外からは `version_of` / `image_of` で引く。2 コアの構成の配置は変えない。
 - 段 13 の実装: arch は `mmio_permitted(address_range)` を宣言する (armv8m は DMA / PIO / PPB にかかる範囲を false、他は true)。`set` は false なら `NOT_PERMITTED`。armv8m の `encode_object_image` は data / MMIO の端が 32 B に揃わなければ false (`NOT_REPRESENTABLE`)。`limit <= base` と `base == 0` は今までどおり窓なしで成功する。
 
 == この後に続く部分
