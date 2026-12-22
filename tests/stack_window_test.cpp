@@ -219,6 +219,8 @@ struct test_fake_arch {
   static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
   static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
+  // The C6 shape: the window follows the unprivileged call depth and is zeroed.
+  static constexpr bool STACK_WINDOW_FIXED_BOTTOM = false;
   static constexpr uintptr_t CALL_RECORD_OFFSET = 0;
   static constexpr uintptr_t CALL_RECORD_BYTES = 32;
   static constexpr uintptr_t record_return_sp(uintptr_t record) { return record - CALL_RECORD_OFFSET; }
