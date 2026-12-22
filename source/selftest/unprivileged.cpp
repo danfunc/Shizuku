@@ -151,8 +151,16 @@ uintptr_t krole_probe(uintptr_t arg, uintptr_t, uintptr_t, uintptr_t) {
 //   (a) 落ちること (b) 落ちるのはこのスレッドだけで系は続くこと、を確かめる。
 //   触る先は region の外にあり、かつ読んでも副作用の無い場所を選ぶ:
 //   SIO の CPUID レジスタ (読み出し専用) — 万一通っても何も壊さない。
+// arch が「必ず特権のみ」の番地を持てばそれ、無ければ従来の SIO CPUID。
+template <class A> uintptr_t forbidden_address() {
+  if constexpr (requires { A::forbidden_probe_address(); })
+    return A::forbidden_probe_address();
+  else
+    return 0xD0000000u;
+}
+
 uintptr_t trespass(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
-  const volatile uint32_t *forbidden = (const volatile uint32_t *)0xD0000000u;
+  const volatile uint32_t *forbidden = (const volatile uint32_t *)forbidden_address<ARCH>();
   return *forbidden; // ここで落ちるのが正しい
 }
 
