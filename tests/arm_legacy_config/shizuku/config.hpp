@@ -18,6 +18,10 @@ namespace shizuku::boards {
 class arm_legacy_host_board {
  public:
   static constexpr uint32_t CORE_COUNT = 2;
+  // 模しているのは RP2350 の 2 コア (boards/rp2350_pico2 と同じ DOORBELL)。
+  // この試験は猶予期間を使わないので、呼ばれたら他の未対応の口と同じく落とす。
+  static constexpr auto QUIESCE_MODE = shizuku::quiescence::mode::DOORBELL;
+  static bool quiesce() { std::abort(); }
   static void init(uint32_t) {}
   static uint32_t core_num() { return 0; }
   static void launch_core(void (*)()) {}
