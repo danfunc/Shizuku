@@ -62,6 +62,7 @@ struct dispatcher_test_access {
   static uint32_t state(uint32_t owner, uint32_t index) { return ko().m_descriptors[owner][index].state; }
   static uint32_t lock_word() { return ko().m_table_lock; }
   static bool consistent() { return ko().descriptors_consistent(); }
+  static auto &row(uint32_t id) { return ko().m_objects[id]; }
   static uint32_t linked(uint32_t callee) {
     uint32_t n = 0;
     for (uint16_t link = ko().m_links.head[callee]; link != K::NO_LINK;
@@ -140,6 +141,7 @@ host_rv32::syscall_result host_rv32::syscall(uintptr_t, uintptr_t, uintptr_t,
 }  // namespace shizuku::archs
 
 namespace shizuku::chips::esp32_c6 {
+uint32_t plic_vector_mode::cycle_counter_read() { return 0; }
 void plic_vector_mode::debug_step(bool) {}
 uint32_t plic_vector_mode::debug_reason_take() { return 0; }
 uint32_t plic_vector_mode::fault_status() { return 0; }
@@ -215,6 +217,27 @@ int main() {
   assert(access::linked(A) == 3 && access::linked(B) == 1 && access::linked(APP) == 1);
   assert(access::resolve(APP, 0) == OK && access::resolve(APP, 2) == OK && access::resolve(A, 0) == OK);
   assert(access::consistent());
+
+  // 監査: 呼び先の行の欄を取消し無しで書き換えると、どの欄でも食い違いとして見つける。
+  {
+    const auto tampered = [](auto &field, auto value) {
+      const auto saved = field;
+      field = value;
+      const bool detected = !access::consistent();
+      field = saved;
+      return detected && access::consistent();
+    };
+    auto &row = access::row(A);
+    assert(tampered(row.methods[0], reinterpret_cast<KERNEL_OBJECT::method_t>(uintptr_t{0x42090010u})));
+    assert(tampered(row.parent_handler_entry, uintptr_t{0x42010020u}));
+    assert(tampered(row.parent_handler_object, APP));
+    assert(tampered(row.region_base, uintptr_t{0x40800000u}));
+    assert(tampered(row.region_limit, uintptr_t{0x40801000u}));
+    assert(tampered(row.instance_generation, 2u));
+    assert(tampered(row.flags, static_cast<uint32_t>(OBJECT_UNPRIVILEGED)));
+    assert(tampered(row.native_route, false));
+    assert(tampered(row.native_call_flags, KERNEL_OBJECT::ROW_FLAG_NATIVE_CALL_DENIED));
+  }
 
   // GRANT_REGION: A を指す全項目が待ちに入る前に REVOKED (STALE)。無関係な項目は VALID のまま。
   run_as(APP);

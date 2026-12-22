@@ -319,7 +319,10 @@ cc_test(
         "tests/descriptor_revoke_config/shizuku/config.hpp",
     ] + NATIVE_ROUTE_TEST_SRCS[2:],
     copts = ["-std=c++20", "-iquote", "tests/descriptor_revoke_config"],
-    local_defines = ["SHIZUKU_C6_SKELETON_PERMITTED=1"],
+    local_defines = [
+        "SHIZUKU_C6_SKELETON_PERMITTED=1",
+        "SHIZUKU_DESCRIPTOR_AUDIT=1",
+    ],
     deps = NATIVE_ROUTE_TEST_DEPS,
 )
 
@@ -351,6 +354,9 @@ cc_library(
             "SHIZUKU_BOOT_LOG_WAIT=1",
         ],
         "//conditions:default": [],
+    }) + select({
+        "//firmware:skip_selftest": [],
+        "//conditions:default": ["SHIZUKU_DESCRIPTOR_AUDIT=1"],
     }),
     visibility = ["//visibility:public"],
     deps = [
@@ -412,6 +418,9 @@ cc_library(
             "SHIZUKU_BOOT_LOG_WAIT=1",
         ],
         "//conditions:default": [],
+    }) + select({
+        "//firmware:skip_selftest": [],
+        "//conditions:default": ["SHIZUKU_DESCRIPTOR_AUDIT=1"],
     }),
 )
 
@@ -495,6 +504,7 @@ cc_library(
 cc_library(
     name = "shizuku_kernel_c5",
     copts = RV_KERNEL_COPTS,
+    local_defines = ["SHIZUKU_DESCRIPTOR_AUDIT=1"],  # selftest を同じ .a に積む
     srcs = KERNEL_SRCS + KERNEL_OBJECT_SRCS + C5_SELFTEST_SRCS + [
         "source/memory_manager/freestanding.cpp",
         "//modules/esp_idf_support/c5:early_boot.cpp",
@@ -549,6 +559,7 @@ cc_library(
 cc_library(
     name = "shizuku_kernel",
     copts = RV_KERNEL_COPTS,
+    local_defines = ["SHIZUKU_DESCRIPTOR_AUDIT=1"],  # selftest を同じ .a に積む
     srcs = KERNEL_SRCS + KERNEL_OBJECT_SRCS + C6_SELFTEST_SRCS + [
         "source/selftest/call_cost.cpp",
         "source/memory_manager/freestanding.cpp",

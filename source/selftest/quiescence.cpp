@@ -166,6 +166,7 @@ void revoke_under_calls() {
     if (!await(g_armed, round))
       break;
     const bool replace = (round & 1u) == 0;
+    const uint32_t audit0 = g_descriptor_audit_cycles;
     const uint32_t t0 = timed ? ARCH::cycle_counter_read() : 0;
     // 成否は「この後の呼出しが STALE になる」で見る (下の stale の数)。
     if (replace)
@@ -173,7 +174,9 @@ void revoke_under_calls() {
           OBJECT_PRIVILEGED | OBJECT_REPLACE);
     else
       api(object_api::GRANT_REGION, OBJECT_TARGET, 0, 0);
-    const uint32_t cycles = timed ? ARCH::cycle_counter_read() - t0 : 0;
+    // 監査 (selftest の構成だけ) の時間は取消しの所要に含めない。
+    const uint32_t cycles =
+        timed ? ARCH::cycle_counter_read() - t0 - (g_descriptor_audit_cycles - audit0) : 0;
     store(g_revoked, round);
     lo = cycles < lo ? cycles : lo;
     hi = cycles > hi ? cycles : hi;

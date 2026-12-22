@@ -174,16 +174,19 @@ static_assert(KERNEL::thread_record_bytes() * KERNEL_OBJECT::THREAD_COUNT +
               sizeof(g_bookkeeping_storage),
               "bookkeeping arena must fit thread table and all per-thread ledgers");
 
-// 版が不一致なのに VALID な記述子と、逆リンクの壊れを見つけたら止まる。自己テストを
-// 同じ像に積むので既定で有効 (管理側の操作だけが払う)。-DSHIZUKU_DESCRIPTOR_AUDIT=0 で外す。
+// 呼び先の行と食い違う VALID な記述子と、逆リンクの壊れを見つけたら止まる。表の錠を持ったまま
+// 全項目を歩くので、selftest を積む構成だけが -DSHIZUKU_DESCRIPTOR_AUDIT=1 で有効にする。
 #if !defined(SHIZUKU_DESCRIPTOR_AUDIT)
-#define SHIZUKU_DESCRIPTOR_AUDIT 1
+#define SHIZUKU_DESCRIPTOR_AUDIT 0
 #endif
 template <> void KERNEL_OBJECT::audit_descriptors() const {
   if constexpr (DIRECT_DESCRIPTORS) {
 #if SHIZUKU_DESCRIPTOR_AUDIT
+    const uint32_t start = audit_clock<KERNEL::ARCH>();
     if (!descriptors_consistent())
       KERNEL::BOARD::panic("descriptor table: stale VALID entry or broken reverse link");
+    // 取消しの所要を測る側が監査の分を引けるように積む。
+    g_descriptor_audit_cycles = g_descriptor_audit_cycles + (audit_clock<KERNEL::ARCH>() - start);
 #endif
   }
 }

@@ -13,6 +13,8 @@ namespace selftest {
 struct compat_probe_access;
 struct dispatcher_test_access;
 }
+// 記述子の監査 (selftest の構成) が使った cycles の累計。
+inline volatile uint32_t g_descriptor_audit_cycles;
 namespace templates {
 
 // ===========================================================================
@@ -505,6 +507,11 @@ public:
   }
   // object が特権で走るか (表の flags から。STACK 方式の戻りで caller の特権を引く)。
   bool privileged_of(uint32_t id) const { return (m_objects[id].flags & OBJECT_UNPRIVILEGED) == 0; }
+  template <class Row> static uint8_t attributes_of(const Row &row) {
+    return static_cast<uint8_t>(row.kind) |
+        ((row.flags & OBJECT_UNPRIVILEGED) == 0 ? DESCRIPTOR_PRIVILEGED : 0) |
+        (row.native_route ? DESCRIPTOR_NATIVE_ROUTE : 0);
+  }
   // 項目に呼び先の前計算を書き、最後に偶数 seq を release で公開する (作成と試験の据付けが共有する)。
   // 書く側は seq を奇数にしてから中身を書き、書き終えたら偶数に進めて store-release で公開。
   // 呼び先は created・入口 0 でないことを呼出し側が確かめてあること。
@@ -526,10 +533,7 @@ public:
     store(desc.instance_generation, instance_generation_of(row));
     store(desc.region_base, row.region_base);
     store(desc.region_limit, row.region_limit);
-    const uint8_t attributes = static_cast<uint8_t>(row.kind) |
-        ((row.flags & OBJECT_UNPRIVILEGED) == 0 ? DESCRIPTOR_PRIVILEGED : 0) |
-        (row.native_route ? DESCRIPTOR_NATIVE_ROUTE : 0);
-    store(desc.attributes, attributes);
+    store(desc.attributes, attributes_of(row));
     store(desc.parent_handler_object, static_cast<uint8_t>(row.parent_handler_object));
     store(desc.callee, static_cast<uint8_t>(callee_id));
     if constexpr (DIRECT_DESCRIPTORS) {
@@ -613,8 +617,24 @@ public:
       m_links.head[callee] = NO_LINK;
     }
   }
-  // 版照合を外すと取消し漏れが素通りになるので、書き手の後で表全体を確かめる (管理側の費用)。
-  // 「呼び先の版が写しと違うのに VALID」と、逆リンクの欠落・過剰を見つけたら false。
+  // 呼出しは呼び先を見ないので、取消し漏れは素通りになる。selftest の構成では書き手の後で表全体を
+  // 確かめる (SHIZUKU_DESCRIPTOR_AUDIT)。「写しのどれかの欄が呼び先の行と違うのに VALID」と、
+  // 逆リンクの欠落・過剰を見つけたら false。
+  // 入口は呼び先がいま持つ method のどれかであること (項目は method 番号を持たない)。
+  bool copy_matches_row(const method_descriptor_entry &desc) const {
+    if (desc.callee >= OBJECT_COUNT_T) return false;
+    const object_t &row = m_objects[desc.callee];
+    bool exported = false;
+    for (const method_t method : row.methods)
+      exported |= method != nullptr && desc.target_entry == (uintptr_t)method;
+    return exported && row.created &&
+           (row.native_call_flags & ROW_FLAG_NATIVE_CALL_DENIED) == 0 &&
+           desc.parent_handler_entry == row.parent_handler_entry &&
+           desc.parent_handler_object == static_cast<uint8_t>(row.parent_handler_object) &&
+           desc.region_base == row.region_base && desc.region_limit == row.region_limit &&
+           desc.instance_generation == row.instance_generation &&
+           desc.attributes == attributes_of(row);
+  }
   bool descriptors_consistent() const {
     if constexpr (DIRECT_DESCRIPTORS) {
       uint32_t valid = 0, linked = 0;
@@ -622,8 +642,7 @@ public:
         for (const auto &desc : m_descriptors[owner]) {
           if (desc.state != DESCRIPTOR_VALID) continue;
           ++valid;
-          if (desc.callee >= OBJECT_COUNT_T ||
-              desc.target_generation != m_objects[desc.callee].generation)
+          if (!copy_matches_row(desc))
             return false;
         }
       }
@@ -654,6 +673,12 @@ public:
     return 0;
   }
   void audit_descriptors() const;
+  template <class A> static uint32_t audit_clock() {
+    if constexpr (requires { A::cycle_counter_read(); })
+      return A::cycle_counter_read();
+    else
+      return 0;
+  }
   // そのオブジェクトを走らせるときの保護指定 (PROTECTION_*)。直接 call (記述子経路) も
   // 通常の CALL と同じく、呼び先オブジェクトの設定を呼び出し時に引く。
   uint32_t object_protection(uintptr_t id) const;

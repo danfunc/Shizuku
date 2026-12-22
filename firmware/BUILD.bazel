@@ -73,6 +73,7 @@ genrule(
 config_setting(
     name = "skip_selftest",
     define_values = {"skip_selftest": "true"},
+    visibility = ["//visibility:public"],
 )
 
 # 生バイナリ (選択中の pico-sdk C++ toolchain の objcopy)。OTA 転送用。
