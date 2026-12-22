@@ -1,0 +1,18 @@
+# replay.py / run.py need unicorn, capstone and pyelftools from a venv outside
+# Bazel, so only the pure aggregation is built and tested here.
+exports_files([
+    "replay.py",
+    "run.py",
+])
+
+py_library(
+    name = "report",
+    srcs = ["report.py"],
+    imports = ["."],
+)
+
+py_test(
+    name = "report_test",
+    srcs = ["report_test.py"],
+    deps = [":report"],
+)
