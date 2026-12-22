@@ -30,6 +30,15 @@ cc_test(
 )
 
 cc_test(
+    name = "closed_window_test",
+    srcs = ["closed_window_test.cpp"],
+    deps = [
+        ":headers",
+        "//:internal_headers",
+    ],
+)
+
+cc_test(
     name = "object_window_direct_trim_test",
     srcs = ["object_window_direct_trim_test.cpp"],
     copts = ["-std=c++20"],
