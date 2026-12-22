@@ -206,6 +206,8 @@ void revoke_under_calls() {
 constexpr uintptr_t OBJECT_WINDOW = object_id::cost_dinner;
 // [0] = 止める合図、[1] = 回った回数。窓の中にある。
 alignas(128) volatile uint32_t g_window_data[32];
+// 貸与に使うだけで誰も触らない (object の窓と重ねない)。
+alignas(128) volatile uint32_t g_window_lent[32];
 
 uintptr_t window_spinner(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
   while (g_window_data[0] == 0)
@@ -254,6 +256,24 @@ void reregister_under_user() {
   check("quiescence: core1 holds the object's data and mmio windows",
         old_data == table::image_of(OBJECT_WINDOW).data.rlar && core1_rlar(ARCH::REGION_MMIO) != 0,
         old_data, table::image_of(OBJECT_WINDOW).data.rlar);
+
+  // 貸与窓: 走っているコアは自分では region 5 を書き直さない。GRANT_REGION が返った時点で
+  // 開く・移す・取り消すのそれぞれが core1 の MPU に届いていること。
+  const uintptr_t lent = reinterpret_cast<uintptr_t>(&g_window_lent[0]);
+  const auto grant_reaches = [&](uintptr_t from, uintptr_t to) {
+    const bool granted = api(object_api::GRANT_REGION, OBJECT_WINDOW, from, to) == 0;
+    const auto want = ARCH::grant_window_entry(from, to);
+    const auto &held = ARCH::s_programmed_region[1][ARCH::GRANT_REGION_INDEX];
+    const uint32_t rbar = __atomic_load_n(&held.rbar, __ATOMIC_RELAXED);
+    const uint32_t rlar = __atomic_load_n(&held.rlar, __ATOMIC_RELAXED);
+    return granted && rlar == want.rlar && (want.rlar == 0 || rbar == want.rbar);
+  };
+  const bool opened = grant_reaches(lent, lent + 32);
+  check("quiescence: grant reaches the running core before it returns", opened, opened, 1);
+  const bool moved = grant_reaches(lent + 64, lent + 96);
+  check("quiescence: moved grant replaces the old window on the running core", moved, moved, 1);
+  const bool closed = grant_reaches(0, 0);
+  check("quiescence: revoked grant is gone from the running core", closed, closed, 1);
 
   object_bounds narrow{};
   narrow.data = {base, base + 128};

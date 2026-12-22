@@ -37,6 +37,16 @@ extern "C" SHIZUKU_SVC_RAM shizuku_armv8m_context *shizuku_arm_prepare_restore()
       shizuku::armv8m_prepare_resume(thread, core, shizuku::kernel_object_instance));
 }
 
+extern "C" void shizuku_armv8m_refresh_grant_window() {
+  const shizuku::ARCH::core_num core;
+  uint32_t control;
+  asm volatile("mrs %0, control" : "=r"(control)); // handler 中も thread mode の nPRIV
+  shizuku::armv8m_refresh_running_grant(
+      (control & 1u) != 0,
+      [&core]() -> auto & { return shizuku::kernel_instance.current_thread_on(core.index()); },
+      core, shizuku::kernel_object_instance);
+}
+
 extern "C" SHIZUKU_SVC_RAM void shizuku_svc_dispatch(shizuku_armv8m_context *context) {
   const shizuku::ARCH::core_num core;
   shizuku::kernel_instance.svc_dispatch(

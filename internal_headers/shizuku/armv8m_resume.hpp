@@ -14,6 +14,27 @@ template <class Objects>
   ARCH::set_region_window(context, window.base, window.limit);
 }
 
+// 貸与窓が書き換わった後、このコアで走り続けている activation の MPU を書き直す (doorbell の
+// ハンドラから呼ぶ)。復帰だけに任せると、SVC も PendSV も通らない非特権 object に旧い窓が残る。
+// 非特権に割り込んだときは PendSV の非特権の再開と同じく現在行から引き直す (開く側も届く)。
+// 特権に割り込んだときは、MPU の region 5 が開いている場合だけ触る。context の窓が閉じている
+// activation (dispatch など) は閉じたままにし、開き直さない。
+// どちらでもなければ current_thread を引かない (このコアがまだ thread を走らせていないことがある)。
+// SVC / PendSV はこのハンドラと重ならないので、thread の台帳は落ち着いている。
+template <class Current, class Objects>
+inline void armv8m_refresh_running_grant(bool unprivileged, Current &&current_thread,
+                                         ARCH::core_num core, const Objects &objects) {
+  if (!unprivileged &&
+      ARCH::s_programmed_region[core.index()][ARCH::GRANT_REGION_INDEX].rlar == 0)
+    return;
+  auto &thread = current_thread();
+  auto &context = *thread.context;
+  if (unprivileged || context.region_limit != 0)
+    armv8m_refresh_resume_grant(context, thread.identity_object(), objects);
+  ARCH::apply_grant_window(context.region_base, context.region_limit, core);
+  ARCH::mpu_sync(core);
+}
+
 // The only window/step preparation shared by SVC and PendSV. The caller has
 // already selected the final activation/thread; intermediate unwind steps do
 // not touch the hardware stack window.

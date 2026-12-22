@@ -1198,6 +1198,80 @@ void test_closed_privileged_resume() {
   printf("  closed privileged resume: PASS\n");
 }
 
+// ---------------------------------------------------------------------------
+// 貸与窓を書き換えた後の doorbell: 走り続けている activation の region 5 を書き直す。
+// ---------------------------------------------------------------------------
+void test_running_grant_refresh() {
+  window_test_kobj kobj;
+  configure_objects(kobj);
+  stack_arena arena, a2, a3;
+  const auto core = make_test_core<NewArch>(0);
+  const uint32_t c = core.index();
+  const auto region5 = [&] { return BaseArch::s_fake_mpu_hw[c][BaseArch::GRANT_REGION_INDEX]; };
+  const auto lends = [&](uint32_t object) {
+    const auto want = BaseArch::grant_window_entry(kobj.m_region_base[object],
+                                                   kobj.m_region_limit[object]);
+    return region5().rlar == want.rlar && (want.rlar == 0 || region5().rbar == want.rbar);
+  };
+  mock_kernel<NewArch>::THREAD u, p_plain, p_grant;
+  BaseArch::context_t u_ctx{}, p1_ctx{}, p2_ctx{};
+  init_thread_at(u, u_ctx, arena, kObjU1, false, kobj, core);
+  init_thread_at(p_plain, p1_ctx, a2, kObjP1, true, kobj, core);
+  init_thread_at(p_grant, p2_ctx, a3, kObjP2, true, kobj, core);
+
+  unsigned asked = 0;
+  auto *running = &u;
+  const auto current = [&]() -> auto & {
+    ++asked;
+    return *running;
+  };
+  const auto doorbell = [&](bool unprivileged) {
+    shizuku::armv8m_refresh_running_grant(unprivileged, current, core, kobj);
+  };
+
+  // 非特権が走っている: 縮める・移す・取り消す、のどれもその場で MPU に届き、DSB まで済む。
+  drive_prepare_resume(u, core, kobj, arena);
+  assert(region5().rlar != 0 && lends(kObjU1));
+  kobj.m_region_base[kObjU1] = 0x10108000u;
+  kobj.m_region_limit[kObjU1] = 0x10108100u;
+  assert(!lends(kObjU1));
+  doorbell(true);
+  assert(lends(kObjU1) && !BaseArch::s_mpu_dirty[c]);
+  assert(u_ctx.region_base == 0x10108000u && u_ctx.region_limit == 0x10108100u);
+  kobj.m_region_limit[kObjU1] = 0;
+  doorbell(true);
+  assert(region5().rlar == 0 && u_ctx.region_limit == 0);
+  // 閉じた後に開き直しても、走ったままの非特権に届く。
+  kobj.m_region_limit[kObjU1] = 0x10108100u;
+  doorbell(true);
+  assert(region5().rlar != 0 && lends(kObjU1));
+
+  // 特権で貸与窓が閉じている: thread を引かず、何も書かない。
+  drive_prepare_resume(p_plain, core, kobj, a2);
+  running = &p_plain;
+  asked = 0;
+  const unsigned sync = BaseArch::s_mpu_sync_calls[c];
+  doorbell(false);
+  assert(asked == 0 && region5().rlar == 0 && BaseArch::s_mpu_sync_calls[c] == sync);
+
+  // 特権で貸与窓が開いている: 取消しが届く。
+  drive_prepare_resume(p_grant, core, kobj, a3);
+  running = &p_grant;
+  assert(region5().rlar != 0);
+  kobj.m_region_limit[kObjP2] = 0;
+  doorbell(false);
+  assert(asked == 1 && region5().rlar == 0);
+
+  // 特権で context の窓は閉じているが region 5 には前の窓が残る (dispatch の activation など):
+  // MPU を閉じ、context の窓は開き直さない。
+  kobj.m_region_limit[kObjP2] = kobj.m_region_base[kObjP2] + 0x100u;
+  BaseArch::apply_grant_window(kobj.m_region_base[kObjP2], kobj.m_region_limit[kObjP2], core);
+  assert(region5().rlar != 0 && p2_ctx.region_limit == 0);
+  doorbell(false);
+  assert(region5().rlar == 0 && p2_ctx.region_limit == 0);
+  printf("  running grant refresh: PASS\n");
+}
+
 int main() {
   printf("Starting armv8m_object_window_resume_test...\n");
   test_four_privilege_transitions();
@@ -1211,6 +1285,7 @@ int main() {
   test_multicore_isolation();
   test_unprivileged_resume_metadata_preserved();
   test_closed_privileged_resume();
+  test_running_grant_refresh();
   printf("All armv8m_object_window_resume_test checks PASSED!\n");
   return 0;
 }

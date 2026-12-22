@@ -64,6 +64,20 @@ struct dispatcher_test_access {
   static uint32_t state(uint32_t owner, uint32_t index) { return ko().m_descriptors[owner][index].state; }
   static uint32_t lock_word() { return ko().m_table_lock; }
   static bool consistent() { return ko().descriptors_consistent(); }
+  static uintptr_t grant_window(uint32_t target, uintptr_t base, uintptr_t limit) {
+    object_error error{};
+    return ko().grant_region(target, base, limit, error);
+  }
+  // 読み手 (戻り側) が見る値と、使っていない面の値。
+  static bool lent(uint32_t id, uintptr_t base, uintptr_t limit) {
+    const auto window = ko().return_region(id);
+    return window.base == base && window.limit == limit;
+  }
+  static bool back_face(uint32_t id, uintptr_t base, uintptr_t limit) {
+    const auto &face = ko().m_grant.slot[id][ko().m_grant.current[id] ^ 1u];
+    return face.base == base && face.limit == limit;
+  }
+  static bool faces_consistent() { return ko().grant_faces_consistent(); }
   static auto &row(uint32_t id) { return ko().m_objects[id]; }
   static uint32_t linked(uint32_t callee) {
     uint32_t n = 0;
@@ -244,6 +258,47 @@ int main() {
   // 計数器を持たない構成 (ESP32-C5) でも監査の時計は翻訳でき、時間を積まない。
   static_assert(!shizuku::chips::esp32_c5::chip::arch_type::HAS_CYCLE_COUNTER);
   assert(KERNEL_OBJECT::audit_clock<shizuku::chips::esp32_c5::chip::arch_type>() == 0);
+
+  // ---- 貸与窓の 2 面公開 -------------------------------------------------------
+  static_assert(KERNEL_OBJECT::GRANT_TWO_FACES);
+  {
+    static constexpr uintptr_t W1 = 0x40800000u, W2 = 0x40800100u, W3 = 0x40800200u,
+                               SIZE = 0x80u;
+    run_as(APP);
+    assert(access::lent(OWNER, 0, 0) && access::faces_consistent());
+    // 返った時点で読み手に新しい組が見える。猶予期間を 1 回通る。
+    waits = 0;
+    assert(access::grant_window(OWNER, W1, W1 + SIZE) == 1 && waits == 1);
+    assert(access::lent(OWNER, W1, W1 + SIZE) && access::faces_consistent());
+    // 猶予期間の中 (応答前): 新しい組が公開済みで、旧面はそのまま。続く書換えは旧面を書く前に
+    // この猶予期間を待つ。
+    at_wait = [] {
+      assert(access::lent(OWNER, W2, W2 + SIZE) && access::back_face(OWNER, W1, W1 + SIZE));
+      // 2 つ目の書き手が最初に待ちに入った時点では、旧面はまだ書かれていない。
+      at_wait = [] {
+        at_wait = nullptr;
+        assert(access::lent(OWNER, W2, W2 + SIZE) && access::back_face(OWNER, W1, W1 + SIZE));
+      };
+      assert(access::grant_window(OWNER, W3, W3 + SIZE) == 1);
+    };
+    waits = 0;
+    assert(access::grant_window(OWNER, W2, W2 + SIZE) == 1);
+    assert(at_wait == nullptr && waits == 3);
+    assert(access::lent(OWNER, W3, W3 + SIZE) && access::faces_consistent());
+    // 差し替え (REPLACE) は貸与窓を変えない。面と行は一致したまま。
+    assert(access::replace(OWNER) == OWNER);
+    assert(access::lent(OWNER, W3, W3 + SIZE) && access::faces_consistent());
+    // 取消し。
+    waits = 0;
+    assert(access::grant_window(OWNER, 0, 0) == 1 && waits == 1);
+    assert(access::lent(OWNER, 0, 0) && access::faces_consistent());
+    // 監査: 面を通さずに行の窓を書き換えると食い違いになる。
+    auto &row = access::row(OWNER);
+    row.region_base = W1;
+    assert(!access::faces_consistent());
+    row.region_base = 0;
+    assert(access::faces_consistent());
+  }
 
   // GRANT_REGION: A を指す全項目が待ちに入る前に REVOKED (STALE)。無関係な項目は VALID のまま。
   run_as(APP);

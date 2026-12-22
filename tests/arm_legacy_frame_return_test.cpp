@@ -31,6 +31,8 @@ struct dispatcher_test_access {
     row.methods[0] = (KERNEL_OBJECT::method_t)entry;
     row.region_base = (uint32_t)region_base;
     row.region_limit = (uint32_t)region_limit;
+    // 行の窓を書く側は貸与窓の面も公開する (戻り側は面を読む)。
+    kernel_object_instance.publish_grant(id);
   }
 };
 }  // namespace selftest

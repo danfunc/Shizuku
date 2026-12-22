@@ -29,6 +29,8 @@ void shizuku_armv8m_pendsv_entry();
 void shizuku_armv8m_systick_entry();
 // object 窓の表を書き換えた側が、全コアへの反映を待つ (board が定義する。thread mode・割込み可)。
 void shizuku_armv8m_object_image_quiesce();
+// doorbell のハンドラから、このコアで走っている activation の貸与窓を書き直す (kernel 側が定義する)。
+void shizuku_armv8m_refresh_grant_window();
 // フォールト入口 (退避 → 判断 → 復帰。普通の例外と同じ経路)。
 void shizuku_armv8m_fault_entry();
 struct shizuku_armv8m_context;

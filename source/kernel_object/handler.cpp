@@ -185,6 +185,8 @@ template <> void KERNEL_OBJECT::audit_descriptors() const {
     const uint32_t start = audit_clock<KERNEL::ARCH>();
     if (!descriptors_consistent())
       KERNEL::BOARD::panic("descriptor table: stale VALID entry or broken reverse link");
+    if (!grant_faces_consistent())
+      KERNEL::BOARD::panic("grant faces: a published window differs from its row");
     // 取消しの所要を測る側が監査の分を引けるように積む (計数器の無い構成は 0 のまま)。
     g_descriptor_audit_cycles = g_descriptor_audit_cycles + (audit_clock<KERNEL::ARCH>() - start);
 #endif
@@ -193,6 +195,7 @@ template <> void KERNEL_OBJECT::audit_descriptors() const {
 
 template <> void KERNEL_OBJECT::init() {
   reset_descriptor_links();
+  reset_grant_faces(); // 全部の行がこの後 created でないか窓なしなので {0,0}
   for (uintptr_t id = 0; id < OBJECT_COUNT; ++id) {
     m_objects[id].seq = 0;
     m_objects[id].created = false;
@@ -641,29 +644,41 @@ uintptr_t KERNEL_OBJECT::grant_region(uintptr_t target, uintptr_t base,
     error = object_error::BAD_MEMORY;
     return 0;
   }
-  grace_period<DIRECT_DESCRIPTORS> grace; // guard より先 = 錠を外してから待つ
-  table_guard guard;
-  if (!m_objects[target].created) {
-    error = object_error::BAD_OBJECT;
-    return 0;
+  for (;;) {
+    uint32_t busy;
+    {
+      grace_period<DIRECT_DESCRIPTORS> grace; // guard より先 = 錠を外してから待つ
+      table_guard guard;
+      if (!m_objects[target].created) {
+        error = object_error::BAD_OBJECT;
+        return 0;
+      }
+      const uint32_t generation = row_version(m_objects[target]);
+      if (generation == UINT32_MAX) {
+        error = object_error::BAD_OBJECT;
+        return 0;
+      }
+      if (grant_back_face_free()) {
+        if (!row_write_begin(m_objects[target])) {
+          error = object_error::BAD_OBJECT;
+          return 0;
+        }
+        row_store(m_objects[target].region_base, base);
+        row_store(m_objects[target].region_limit, limit);
+        __atomic_store_n(&m_objects[target].generation, generation + 1u, __ATOMIC_RELEASE);
+        row_write_end(m_objects[target]);
+        publish_grant(static_cast<uint32_t>(target));
+        revoke_descriptors_of(static_cast<uint32_t>(target));
+        audit_descriptors();
+        // 1 つの猶予期間が、取り消した記述子と貸与窓の旧面の両方を覆う。
+        set_grant_retired_ticket(grace.arm());
+        return 1;
+      }
+      busy = grant_retired_ticket();
+    }
+    // 前の切替えの旧面を読んでいるコアが居るかもしれない。錠の外で待ってやり直す。
+    grace_period<DIRECT_DESCRIPTORS>::wait_for(busy);
   }
-  const uint32_t generation = row_version(m_objects[target]);
-  if (generation == UINT32_MAX) {
-    error = object_error::BAD_OBJECT;
-    return 0;
-  }
-  if (!row_write_begin(m_objects[target])) {
-    error = object_error::BAD_OBJECT;
-    return 0;
-  }
-  row_store(m_objects[target].region_base, base);
-  row_store(m_objects[target].region_limit, limit);
-  __atomic_store_n(&m_objects[target].generation, generation + 1u, __ATOMIC_RELEASE);
-  row_write_end(m_objects[target]);
-  revoke_descriptors_of(static_cast<uint32_t>(target));
-  audit_descriptors();
-  grace.arm();
-  return 1;
 }
 
 template <>

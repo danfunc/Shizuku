@@ -735,8 +735,65 @@ public:
   call_request callee_request(uintptr_t id, uintptr_t entry_pc) const;
 
   struct region_window { uintptr_t base; uintptr_t limit; };
+  // ---- 貸与窓の 2 面公開 (DOORBELL の構成) ------------------------------------
+  // 戻り側 (return_region) は current の面を acquire で 1 回引き、面の 2 語を読むだけ。
+  // 不変条件: 面の中身は「created の行なら行の region_base/limit、そうでなければ {0,0}」。
+  // 行の窓か created を変える経路は publish_grant を通すか、値が変わらないことを保つ
+  // (grant_faces_consistent が確かめる)。書くのは使っていない面だけで、前の切替えの猶予期間
+  // (retired) が終わるまで書かない。版も再試行も無い。
+  static constexpr bool GRANT_TWO_FACES =
+      KERNEL::BOARD::QUIESCE_MODE == shizuku::quiescence::mode::DOORBELL;
+  template <bool ENABLED, class = void> struct grant_faces {
+    region_window slot[OBJECT_COUNT_T][2];
+    uint8_t current[OBJECT_COUNT_T];
+    uint32_t retired; // 最後の切替えの番号。行ごとに持たず全体で 1 語 (余計に待つだけ)
+  };
+  template <class UNUSED> struct grant_faces<false, UNUSED> {};
+  void reset_grant_faces() {
+    if constexpr (GRANT_TWO_FACES) m_grant = {};
+  }
+  // 表の錠の中。false の間は使っていない面を読んでいるコアが居るかもしれない
+  // (呼び手は錠を外して grant_retired_ticket を待つ)。
+  bool grant_back_face_free() const {
+    if constexpr (GRANT_TWO_FACES)
+      return grace_period<DIRECT_DESCRIPTORS>::done(m_grant.retired);
+    return true;
+  }
+  uint32_t grant_retired_ticket() const {
+    if constexpr (GRANT_TWO_FACES) return m_grant.retired;
+    return 0;
+  }
+  // 行の値を使っていない面に書き、release で切り替える。表の錠の中で、
+  // grant_back_face_free() を確かめてから呼び、返る前に猶予期間を経ること。
+  void publish_grant(uint32_t id) {
+    if constexpr (GRANT_TWO_FACES) {
+      const object_t &row = m_objects[id];
+      const uint8_t back = m_grant.current[id] ^ 1u;
+      m_grant.slot[id][back] = row.created ? region_window{row.region_base, row.region_limit}
+                                           : region_window{0, 0};
+      // release: 対は return_region の acquire。新しい番号を見たコアは中身も見る。
+      __atomic_store_n(&m_grant.current[id], back, __ATOMIC_RELEASE);
+    }
+  }
+  // 切り替えた後の番号を残す (次の書き手はこれが終わるまで旧面を書かない)。
+  void set_grant_retired_ticket(uint32_t ticket) {
+    if constexpr (GRANT_TWO_FACES) m_grant.retired = ticket;
+  }
+  bool grant_faces_consistent() const {
+    if constexpr (GRANT_TWO_FACES) {
+      for (uint32_t id = 0; id < OBJECT_COUNT_T; ++id) {
+        const object_t &row = m_objects[id];
+        const region_window &face = m_grant.slot[id][m_grant.current[id]];
+        if (face.base != (row.created ? row.region_base : 0) ||
+            face.limit != (row.created ? row.region_limit : 0))
+          return false;
+      }
+    }
+    return true;
+  }
   [[gnu::always_inline]] inline bool return_region_is_closed(uintptr_t id) const {
     if (id >= OBJECT_COUNT_T) return true;
+    if constexpr (GRANT_TWO_FACES) return return_region(id).limit == 0;
     const auto &row = m_objects[id];
     const uint32_t before = sequence_snapshot::read_begin(row.seq);
     // A stable zero limit disables Region 5 regardless of base or created.
@@ -746,7 +803,12 @@ public:
 
   template <bool ClosedFastPath = false>
   [[gnu::always_inline]] inline region_window return_region(uintptr_t id) const {
-    if constexpr (KERNEL::CORE_COUNT == 1) {
+    if constexpr (GRANT_TWO_FACES) {
+      if (id >= OBJECT_COUNT_T) return {0, 0};
+      const uint8_t face = __atomic_load_n(&m_grant.current[id], __ATOMIC_ACQUIRE);
+      // 素の load でよい: この面は、ここを走る例外が抜ける (猶予期間が終わる) まで書かれない。
+      return m_grant.slot[id][face];
+    } else if constexpr (KERNEL::CORE_COUNT == 1) {
       if (id >= OBJECT_COUNT_T || !m_objects[id].created) return {0, 0};
       return {m_objects[id].region_base, m_objects[id].region_limit};
     } else {
@@ -1169,6 +1231,7 @@ private:
   // (持ち主 × 16 + index) × 16 バイトのシフトだけで項目に届く。
   method_descriptor_entry m_descriptors[OBJECT_COUNT][METHOD_DESCRIPTOR_CAPACITY];
   [[no_unique_address]] descriptor_links<DIRECT_DESCRIPTORS> m_links;
+  [[no_unique_address]] grant_faces<GRANT_TWO_FACES> m_grant;
   // スレッドごとの「どのオブジェクトのために作ったか」。方針側の台帳なのでここ。
   uint16_t m_thread_object[THREAD_COUNT];
   // 停止要求が出ているスレッド。★要求と回収を分けるための旗 (D55)。

@@ -88,9 +88,12 @@ struct quiesce_port {
   static void fail(const char *message) { rp2350_pico2::panic(message); }
 };
 
-// ack の前に、このコアの MPU に張ってある object の窓を公開中のものへ書き直す。
+// ack の前に、このコアの MPU に張ってある object の窓と貸与窓を公開中のものへ書き直す。
 struct object_window_shadow {
-  static void invalidate(uint32_t core) { ARCH_TYPE::object_image_refresh(core); }
+  static void invalidate(uint32_t core) {
+    ARCH_TYPE::object_image_refresh(core);
+    shizuku_armv8m_refresh_grant_window();
+  }
 };
 
 quiescence::domain<rp2350_pico2::QUIESCE_MODE, rp2350_pico2::CORE_COUNT, quiesce_port,
