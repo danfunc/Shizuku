@@ -7,6 +7,7 @@
 #include "arch/x86_64/cpu.hpp"
 #include "arch/x86_64/gdt.hpp"
 #include "arch/x86_64/trap_frame.hpp"
+#include "arch/x86_64/trap_policy.hpp"
 #include "arch/x86_64/x86_64_abi.hpp"
 #include "shizuku/concepts/arch.hpp"
 #include "shizuku/object_api.hpp"
@@ -58,6 +59,9 @@ public:
     exception_frame_t frame{};
     exception_frame_t* sp = nullptr;
     uintptr_t stack_limit = 0;
+    /* Top of the thread's stack (exclusive). Set by prepare_thread_entry from
+     * kernel data only; never derived from a user rsp. 0 refuses every CALL. */
+    uintptr_t stack_ceiling = 0;
     bool privileged = true;
     uintptr_t region_base = 0;
     uintptr_t region_limit = 0;
@@ -176,6 +180,7 @@ public:
     *reinterpret_cast<uintptr_t*>(sp) = lr;
     frame.rsp = sp;
     frame.rip = pc;
+    frame.rflags = shizuku::arch::x86_64::policy::normalize_rflags(frame.rflags);
   }
 
   static uintptr_t return_stub() {
@@ -205,21 +210,19 @@ public:
 
   static bool call_record_room_at(const context_t& context,
                                   uintptr_t return_sp) {
-    const uintptr_t limit = stack_limit(context);
-    if (limit == 0) {
-      return true;
-    }
     constexpr uintptr_t kRequired = 2u * sizeof(exception_frame_t) +
                                     EXC_FRAME_MAX_BYTES + FAULT_CONTEXT_BYTES +
                                     CALL_HEADROOM;
-    return return_sp >= limit && (return_sp - limit) >= kRequired;
+    return shizuku::arch::x86_64::policy::call_record_fits(
+        return_sp, stack_limit(context), context.stack_ceiling,
+        CALL_RECORD_BYTES, kRequired);
   }
 
   static bool call_entry_has_return_room(const context_t& context,
                                          uint32_t header_bytes) {
     const uintptr_t limit = stack_limit(context);
-    if (limit == 0 || context.sp == nullptr) {
-      return true;
+    if (context.sp == nullptr) {
+      return false;
     }
     const uintptr_t frame_bytes = exc_frame_bytes(context);
     const uintptr_t unaligned =
@@ -228,7 +231,8 @@ public:
     const uintptr_t dispatch_reserve = unaligned + EXC_FRAME_MAX_BYTES +
                                        FAULT_CONTEXT_BYTES + CALL_HEADROOM;
     const uintptr_t sp = context.sp->rsp;
-    return sp >= limit && (sp - limit) >= 2u * total + dispatch_reserve;
+    return shizuku::arch::x86_64::policy::call_record_fits(
+        sp, limit, context.stack_ceiling, 0, 2u * total + dispatch_reserve);
   }
 
   [[gnu::always_inline]] static exception_frame_t* call_resume_at(
@@ -258,7 +262,7 @@ public:
     }
     frame->rip = pc;
     frame->rsp = sp;
-    frame->rflags = (frame->rflags & ~UINT64_C(0x400)) | UINT64_C(0x202);
+    frame->rflags = shizuku::arch::x86_64::policy::normalize_rflags(frame->rflags);
     frame->cs = privileged ? gdt::kKernelCs : gdt::kUserCs;
     frame->ss = privileged ? gdt::kKernelDs : gdt::kUserDs;
     context.sp = frame;
@@ -364,6 +368,7 @@ public:
     namespace gdt = shizuku::arch::x86_64::gdt;
     context.frame = {};
     context.sp = &context.frame;
+    context.stack_ceiling = stack_top;
     const uintptr_t rsp = (stack_top & ~static_cast<uintptr_t>(15)) - 8u;
     *reinterpret_cast<uintptr_t*>(rsp) = return_pc;
     context.frame.rsp = rsp;
@@ -371,10 +376,16 @@ public:
     context.frame.rdi = argument;
     context.frame.cs = context.privileged ? gdt::kKernelCs : gdt::kUserCs;
     context.frame.ss = context.privileged ? gdt::kKernelDs : gdt::kUserDs;
-    context.frame.rflags = UINT64_C(0x0202);
+    context.frame.rflags = shizuku::arch::x86_64::policy::normalize_rflags(0);
   }
 
   static bool current_priv();
+  /* bit0 = CPL3. Readable from any ring. */
+  static uint32_t control_register() {
+    uint16_t cs = 0;
+    asm volatile("mov %%cs, %0" : "=r"(cs));
+    return shizuku::arch::x86_64::policy::control_register_from_cs(cs);
+  }
   static void install_syscall_gate();
   static void install_timer_gate();
   [[noreturn]] static void enter_thread_mode(uintptr_t stack_top,
