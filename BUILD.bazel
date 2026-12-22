@@ -275,10 +275,13 @@ cc_library(
     copts = RV_KERNEL_COPTS + RP2350_KERNEL_LTO_COPTS,
     # cc_library の linkopts は依存するバイナリのリンクへ伝わる (RP2350 の最終リンクで -flto)。
     linkopts = RP2350_KERNEL_LTO_LINKOPTS,
-    srcs = KERNEL_SRCS + [
-        "source/kernel/services.cpp",
-        "source/kernel/service_profile.cpp",
-    ],
+    srcs = KERNEL_SRCS + select({
+        "//configs:x86_64_qemu": [],
+        "//conditions:default": [
+            "source/kernel/services.cpp",
+            "source/kernel/service_profile.cpp",
+        ],
+    }),
     visibility = ["//visibility:public"],
     # ★ポート (//modules/pico_sdk_support) を名指ししない。arch / board は
     #   //configs:config が型として注入する (configs/kit.bzl)。

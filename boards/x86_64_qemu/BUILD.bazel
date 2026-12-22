@@ -3,6 +3,19 @@ load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 package(default_visibility = ["//visibility:public"])
 
 cc_library(
+    name = "headers",
+    hdrs = [
+        "chip.hpp",
+        "x86_64_qemu.hpp",
+    ],
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+    deps = [
+        "//:internal_headers",
+        "//arch/x86_64:arch_headers",
+    ],
+)
+
+cc_library(
     name = "isa_debug_exit",
     hdrs = ["isa_debug_exit.hpp"],
     deps = ["//arch/x86_64:port_io"],

@@ -1,0 +1,384 @@
+#ifndef SHIZUKU_ARCH_X86_64_HPP_
+#define SHIZUKU_ARCH_X86_64_HPP_
+
+#include <cstddef>
+#include <cstdint>
+
+#include "arch/x86_64/cpu.hpp"
+#include "arch/x86_64/gdt.hpp"
+#include "arch/x86_64/trap_frame.hpp"
+#include "arch/x86_64/x86_64_abi.hpp"
+#include "shizuku/concepts/arch.hpp"
+#include "shizuku/object_api.hpp"
+
+extern "C" {
+void shizuku_x86_64_return_stub();
+[[noreturn]] void shizuku_x86_64_first_return(void* frame);
+}
+
+namespace shizuku::archs {
+
+class x86_64 {
+public:
+  using exception_frame_t = shizuku::arch::x86_64::TrapFrame;
+
+  static_assert(sizeof(exception_frame_t) == 176);
+  static_assert(offsetof(exception_frame_t, r15) == 0);
+  static_assert(offsetof(exception_frame_t, r14) == 8);
+  static_assert(offsetof(exception_frame_t, r13) == 16);
+  static_assert(offsetof(exception_frame_t, r12) == 24);
+  static_assert(offsetof(exception_frame_t, r11) == 32);
+  static_assert(offsetof(exception_frame_t, r10) == 40);
+  static_assert(offsetof(exception_frame_t, r9) == 48);
+  static_assert(offsetof(exception_frame_t, r8) == 56);
+  static_assert(offsetof(exception_frame_t, rdi) == 64);
+  static_assert(offsetof(exception_frame_t, rsi) == 72);
+  static_assert(offsetof(exception_frame_t, rbp) == 80);
+  static_assert(offsetof(exception_frame_t, rdx) == 88);
+  static_assert(offsetof(exception_frame_t, rcx) == 96);
+  static_assert(offsetof(exception_frame_t, rbx) == 104);
+  static_assert(offsetof(exception_frame_t, rax) == 112);
+  static_assert(offsetof(exception_frame_t, vector) == 120);
+  static_assert(offsetof(exception_frame_t, error_code) == 128);
+  static_assert(offsetof(exception_frame_t, rip) == 136);
+  static_assert(offsetof(exception_frame_t, cs) == 144);
+  static_assert(offsetof(exception_frame_t, rflags) == 152);
+  static_assert(offsetof(exception_frame_t, rsp) == 160);
+  static_assert(offsetof(exception_frame_t, ss) == 168);
+
+  /* Trap frame lives inside context_t (not on the thread stack) so that a
+   * same-ring int $0x80 never collides with the return address pushed by set_entry. */
+  struct context_t {
+    static constexpr bool CALL_HEADER_ON_STACK = true;
+    static constexpr bool CALL_IN_PLACE = true;
+    static constexpr bool HAS_STACK_WINDOW = false;
+
+    exception_frame_t frame{};
+    exception_frame_t* sp = nullptr;
+    uintptr_t stack_limit = 0;
+    bool privileged = true;
+    uintptr_t region_base = 0;
+    uintptr_t region_limit = 0;
+  };
+
+  using method_t = uintptr_t (*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t,
+                                 uintptr_t);
+  using syscall_result = shizuku::x86_64_abi::call_result;
+  using time_result = shizuku::x86_64_abi::time_result;
+
+  static constexpr bool CALL_IN_PLACE = true;
+  static constexpr uintptr_t CALL_RECORD_OFFSET = 0;
+  static constexpr uintptr_t CALL_RECORD_BYTES =
+      shizuku::x86_64_abi::CALL_RECORD_BYTES;
+  static constexpr bool HAS_OBJECT_PROTECTION = false;
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
+  static constexpr bool IS_ARMV8M = false;
+  static constexpr bool HAS_CYCLE_COUNTER = true;
+  static constexpr uint32_t HANDLER_STACK_ARG_BYTES = 0;
+  static constexpr uint32_t CALL_HEADROOM = 1024;
+  static constexpr uint32_t EXC_FRAME_MAX_BYTES = sizeof(exception_frame_t);
+  static constexpr uint32_t FAULT_CONTEXT_BYTES = sizeof(context_t);
+  static constexpr uint32_t TIMER_MAX_CYCLES = 0xFFFFFFFFu;
+  static constexpr uint32_t TIMER_MIN_CYCLES = 100u;
+  static constexpr uintptr_t STACK_WINDOW_ALIGN = 16;
+  static constexpr uintptr_t kMaxObjectWindows = UINTPTR_MAX;
+
+  struct stack_window {
+    uint32_t rbar = 0;
+    uint32_t rlar = 0;
+  };
+  static constexpr stack_window encode_stack_window(uintptr_t, uintptr_t) {
+    return {};
+  }
+
+  static uint32_t exc_frame_bytes(const context_t&) {
+    return static_cast<uint32_t>(sizeof(exception_frame_t));
+  }
+
+  static uintptr_t psp_after_return(const context_t& context) {
+    return context.sp != nullptr ? context.sp->rsp : 0;
+  }
+
+  static void normalize_frame(exception_frame_t&) {}
+
+  static uintptr_t arg(const exception_frame_t& frame, unsigned index) {
+    switch (index) {
+      case 0: return frame.rdi;
+      case 1: return frame.rsi;
+      case 2: return frame.rdx;
+      case 3: return frame.r10;
+      case 4: return frame.r8;
+      case 5: return frame.r9;
+      case 6: return frame.r12;
+      case 7: return frame.r13;
+      default: return 0;
+    }
+  }
+
+  static void set_args(exception_frame_t& frame, const uintptr_t* args) {
+    frame.rdi = args[0];
+    frame.rsi = args[1];
+    frame.rdx = args[2];
+    frame.rcx = args[3];
+  }
+
+  static void set_handler_args(exception_frame_t& frame,
+                               const uintptr_t* args,
+                               uintptr_t) {
+    set_args(frame, args);
+    frame.r8 = args[4];
+  }
+
+  [[gnu::always_inline]] static inline void set_method_argument(
+      exception_frame_t& frame,
+      uintptr_t argument) {
+    frame.rdi = argument;
+  }
+
+  [[gnu::always_inline]] static inline void move_descriptor_arguments(
+      exception_frame_t& frame) {
+    const uintptr_t a0 = frame.rdx;
+    const uintptr_t a1 = frame.r10;
+    const uintptr_t a2 = frame.r8;
+    const uintptr_t a3 = frame.r9;
+    const uintptr_t a4 = frame.r12;
+    const uintptr_t a5 = frame.r13;
+    frame.rdi = a0;
+    frame.rsi = a1;
+    frame.rdx = a2;
+    frame.rcx = a3;
+    frame.r8 = a4;
+    frame.r9 = a5;
+  }
+
+  static void set_result(exception_frame_t& frame,
+                         uintptr_t error,
+                         uintptr_t value) {
+    frame.rax = error;
+    frame.rdx = value;
+  }
+
+  static void set_time_result(exception_frame_t& frame,
+                              shizuku::object_error error,
+                              uint64_t value) {
+    frame.rax = static_cast<uintptr_t>(error);
+    frame.rdx = static_cast<uint32_t>(value);
+    frame.rsi = static_cast<uint32_t>(value >> 32);
+  }
+
+  /* SysV entry expects rsp % 16 == 8 with the return address at [rsp]. */
+  static void set_entry(exception_frame_t& frame, uintptr_t pc, uintptr_t lr) {
+    const uintptr_t sp = (frame.rsp & ~static_cast<uintptr_t>(15)) - 8u;
+    *reinterpret_cast<uintptr_t*>(sp) = lr;
+    frame.rsp = sp;
+    frame.rip = pc;
+  }
+
+  static uintptr_t return_stub() {
+    return reinterpret_cast<uintptr_t>(&shizuku_x86_64_return_stub);
+  }
+
+  [[gnu::always_inline]] static inline uintptr_t frame_pc(
+      const exception_frame_t& frame) {
+    return frame.rip;
+  }
+
+  static uintptr_t frame_lr(const exception_frame_t& frame) {
+    return frame.rsp != 0 ? *reinterpret_cast<const uintptr_t*>(frame.rsp) : 0;
+  }
+
+  static uintptr_t call_return_sp(const context_t& context) {
+    return context.sp->rsp;
+  }
+
+  static constexpr uintptr_t record_return_sp(uintptr_t record) {
+    return record - CALL_RECORD_OFFSET;
+  }
+
+  static bool call_record_room_at(const context_t& context,
+                                  uintptr_t return_sp) {
+    const uintptr_t limit = stack_limit(context);
+    if (limit == 0) {
+      return true;
+    }
+    constexpr uintptr_t kRequired = 2u * sizeof(exception_frame_t) +
+                                    EXC_FRAME_MAX_BYTES + FAULT_CONTEXT_BYTES +
+                                    CALL_HEADROOM;
+    return return_sp >= limit && (return_sp - limit) >= kRequired;
+  }
+
+  static bool call_entry_has_return_room(const context_t& context,
+                                         uint32_t header_bytes) {
+    const uintptr_t limit = stack_limit(context);
+    if (limit == 0 || context.sp == nullptr) {
+      return true;
+    }
+    const uintptr_t frame_bytes = exc_frame_bytes(context);
+    const uintptr_t unaligned =
+        header_bytes + frame_bytes + HANDLER_STACK_ARG_BYTES;
+    const uintptr_t total = (unaligned + 7u) & ~static_cast<uintptr_t>(7u);
+    const uintptr_t dispatch_reserve = unaligned + EXC_FRAME_MAX_BYTES +
+                                       FAULT_CONTEXT_BYTES + CALL_HEADROOM;
+    const uintptr_t sp = context.sp->rsp;
+    return sp >= limit && (sp - limit) >= 2u * total + dispatch_reserve;
+  }
+
+  [[gnu::always_inline]] static exception_frame_t* call_resume_at(
+      context_t& context,
+      uintptr_t pc,
+      uintptr_t sp,
+      bool privileged,
+      uintptr_t region_base,
+      uintptr_t region_limit,
+      bool scrub) {
+    namespace gdt = shizuku::arch::x86_64::gdt;
+    exception_frame_t* frame = &context.frame;
+    if (scrub) {
+      frame->r15 = 0;
+      frame->r14 = 0;
+      frame->r13 = 0;
+      frame->r12 = 0;
+      frame->r11 = 0;
+      frame->r10 = 0;
+      frame->r9 = 0;
+      frame->r8 = 0;
+      frame->rdi = 0;
+      frame->rsi = 0;
+      frame->rbp = 0;
+      frame->rcx = 0;
+      frame->rbx = 0;
+    }
+    frame->rip = pc;
+    frame->rsp = sp;
+    frame->rflags = (frame->rflags & ~UINT64_C(0x400)) | UINT64_C(0x2);
+    frame->cs = privileged ? gdt::kKernelCs : gdt::kUserCs;
+    frame->ss = privileged ? gdt::kKernelDs : gdt::kUserDs;
+    context.sp = frame;
+    context.privileged = privileged;
+    context.region_base = region_base;
+    context.region_limit = region_limit;
+    return frame;
+  }
+
+  [[gnu::always_inline]] static inline bool context_privileged(
+      const context_t& context) {
+    return context.privileged;
+  }
+
+  static void set_priv(context_t& context, bool privileged) {
+    namespace gdt = shizuku::arch::x86_64::gdt;
+    context.privileged = privileged;
+    if (context.sp != nullptr) {
+      context.sp->cs = privileged ? gdt::kKernelCs : gdt::kUserCs;
+      context.sp->ss = privileged ? gdt::kKernelDs : gdt::kUserDs;
+    }
+  }
+
+  static void stack_limit_set(context_t& context, uintptr_t limit) {
+    context.stack_limit = limit;
+  }
+
+  static uintptr_t stack_limit(const context_t& context) {
+    return context.stack_limit;
+  }
+
+  static void set_region_window(context_t& context,
+                                uintptr_t base,
+                                uintptr_t limit) {
+    context.region_base = base;
+    context.region_limit = limit;
+  }
+
+  static void switch_caller_protection(uint32_t) {}
+
+  template <class Frame>
+  static void switch_callee_protection(context_t&, Frame&, uint32_t, bool) {}
+
+  static bool cycle_counter_enable() { return true; }
+
+  static uint32_t cycle_counter_read() {
+    return static_cast<uint32_t>(shizuku::arch::x86_64::cpu::rdtsc());
+  }
+
+  static bool cas32(volatile uint32_t* address,
+                    uint32_t expected,
+                    uint32_t desired) {
+    return __atomic_compare_exchange_n(const_cast<uint32_t*>(address),
+                                       &expected, desired, false,
+                                       __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+  }
+
+  static void store_release32(volatile uint32_t* address, uint32_t value) {
+    __atomic_store_n(const_cast<uint32_t*>(address), value, __ATOMIC_RELEASE);
+  }
+
+  static uint32_t load_acquire32(volatile uint32_t* address) {
+    return __atomic_load_n(const_cast<uint32_t*>(address), __ATOMIC_ACQUIRE);
+  }
+
+  [[gnu::always_inline]] static time_result get_time_us() {
+    return shizuku::x86_64_abi::syscall_time(
+        static_cast<uintptr_t>(shizuku::object_api::GET_TIME_US));
+  }
+
+  [[gnu::always_inline]] static syscall_result syscall(uintptr_t number,
+                                                       uintptr_t a1 = 0,
+                                                       uintptr_t a2 = 0,
+                                                       uintptr_t a3 = 0,
+                                                       uintptr_t a4 = 0) {
+    return shizuku::x86_64_abi::syscall5(number, a1, a2, a3, a4);
+  }
+
+  [[gnu::always_inline]] static syscall_result syscall(uintptr_t number,
+                                                       uintptr_t a1,
+                                                       uintptr_t a2,
+                                                       uintptr_t a3,
+                                                       uintptr_t a4,
+                                                       uintptr_t a5,
+                                                       uintptr_t a6,
+                                                       uintptr_t a7) {
+    return shizuku::x86_64_abi::syscall8(number, a1, a2, a3, a4, a5, a6, a7);
+  }
+
+  static void prepare_thread_entry(context_t& context,
+                                   uintptr_t stack_top,
+                                   uintptr_t entry_pc,
+                                   uintptr_t return_pc,
+                                   uintptr_t argument) {
+    namespace gdt = shizuku::arch::x86_64::gdt;
+    context.frame = {};
+    context.sp = &context.frame;
+    const uintptr_t rsp = (stack_top & ~static_cast<uintptr_t>(15)) - 8u;
+    *reinterpret_cast<uintptr_t*>(rsp) = return_pc;
+    context.frame.rsp = rsp;
+    context.frame.rip = entry_pc;
+    context.frame.rdi = argument;
+    context.frame.cs = context.privileged ? gdt::kKernelCs : gdt::kUserCs;
+    context.frame.ss = context.privileged ? gdt::kKernelDs : gdt::kUserDs;
+    context.frame.rflags = UINT64_C(0x0002);
+  }
+
+  static bool current_priv();
+  static void install_syscall_gate();
+  [[noreturn]] static void enter_thread_mode(uintptr_t stack_top,
+                                             uintptr_t stack_limit,
+                                             void (*entry)());
+  static void timer_oneshot(uint32_t cycles);
+  static void timer_cancel();
+  static uint32_t timer_remaining(bool& wrapped);
+  static void pend_context_switch();
+
+  static uint32_t debug_reason_take();
+  static void debug_step(bool on);
+  static bool faulted_in_thread_mode(const context_t& context);
+  static uint32_t fault_status();
+  static uintptr_t fault_address();
+  static void fault_status_clear();
+};
+
+static_assert(shizuku::concepts::arch_requires<x86_64>,
+              "x86_64 must satisfy the arch concept");
+
+}  // namespace shizuku::archs
+
+#endif  // SHIZUKU_ARCH_X86_64_HPP_

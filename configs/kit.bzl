@@ -21,6 +21,22 @@ def config_substitutions(arch, chip, board, ble = False):
     ARCH (ISA), CHIP (SoC の定義), BOARD (ボード実装) はそれぞれ別の軸で、
     呼び出し側 (configs/BUILD.bazel) が組み合わせを決める。
     """
+    if arch == "x86_64":
+        return _CONFIG_COMMON | {
+            "${SHIZUKU_CPU_COUNT}": "1",
+            "${SHIZUKU_MEMORY_MANAGER}": "shizuku::memory_managers::freestanding",
+            "${INCLUDE_HEADERS_INSTRUCTION}": "\n".join([
+                '#include "arch/x86_64/x86_64.hpp"',
+                '#include "boards/x86_64_qemu/chip.hpp"',
+                '#include "boards/x86_64_qemu/x86_64_qemu.hpp"',
+                '#include "shizuku/memory_managers/freestanding.hpp"',
+                '#include "shizuku/app_entry.hpp"',
+            ]),
+            "${SHIZUKU_ARCH}": arch,
+            "${SHIZUKU_ARCH_TYPE}": "shizuku::archs::x86_64",
+            "${SHIZUKU_CHIP}": chip,
+            "${SHIZUKU_BOARD}": board,
+        }
     if arch == "rv32_c5":
         c5_config = _CONFIG_COMMON | {
             "${SHIZUKU_CPU_COUNT}": "1",
