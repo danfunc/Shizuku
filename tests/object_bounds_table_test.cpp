@@ -17,6 +17,8 @@ struct fake_image {
 };
 
 struct fake_arch {
+  static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = false;
   using protection_image = fake_image;
   static constexpr protection_image EMPTY_IMAGE{};
   static inline unsigned writes = 0;
@@ -42,6 +44,30 @@ struct fake_arch {
 };
 
 using table = shizuku::object_bounds_table<fake_arch, 8, 2>;
+
+// 1 コアで code の範囲と入口を持つ構成 (C6 の形)。
+struct code_image {
+  uintptr_t code_base = 0, code_limit = 0;
+};
+struct code_arch : fake_arch {
+  static constexpr bool HAS_OBJECT_CODE_RANGE = true;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = true;
+  static constexpr void (*DEFAULT_USER_ENTRY)() = nullptr;
+  using protection_image = code_image;
+  static constexpr protection_image EMPTY_IMAGE{};
+  static inline unsigned code_writes = 0;
+  static inline protection_image hw{};
+  static bool encode_object_image(const shizuku::object_bounds &b, protection_image &image) {
+    if (b.code.limit <= b.code.base) return false;
+    image = {b.code.base, b.code.limit};
+    return true;
+  }
+  static void write_object_image(const protection_image &image, uint32_t) {
+    ++code_writes;
+    hw = image;
+  }
+};
+using code_table = shizuku::object_bounds_table<code_arch, 8, 1>;
 using shizuku::bounds_error;
 
 shizuku::object_bounds data_only(uintptr_t base, uintptr_t limit) {
@@ -50,9 +76,70 @@ shizuku::object_bounds data_only(uintptr_t base, uintptr_t limit) {
   return value;
 }
 
+void single_core_with_code_range() {
+  shizuku::object_bounds value{};
+  value.code = {0x1000, 0x2000};
+  unsigned checks = 0;
+  uint32_t checked_id = 0, checked_version = 0;
+  const auto on_write = [&](uint32_t id, uint32_t version) {
+    ++checks;
+    checked_id = id;
+    checked_version = version;
+  };
+
+  // 未登録と範囲外は false で、空の image を張る。入口も持たない。
+  assert(!code_table::activate(3, 0, on_write));
+  assert(code_arch::code_writes == 1 && code_arch::hw.code_limit == 0 && checks == 0);
+  assert(!code_table::activate(code_table::kRows, 0));
+  assert(!code_table::enterable(3) && !code_table::enterable(code_table::kRows));
+
+  // id 0 は登録できない。属性の無い MMIO は拒否。登録前は入口を受け付けない。
+  assert(code_table::set(0, value) == bounds_error::BAD_ID);
+  auto mmio = value;
+  mmio.mmio = {0x60000000u, 0x60001000u};
+  assert(code_table::set(3, mmio) == bounds_error::NOT_PERMITTED);
+  assert(!code_table::set_user_entry(3, 0x1800));
+
+  // 入口は登録済みの code の内側だけ。
+  assert(code_table::set(3, value) == bounds_error::OK);
+  assert(!code_table::enterable(3));
+  assert(!code_table::set_user_entry(3, 0x0ffc) && !code_table::set_user_entry(3, 0x2000));
+  assert(code_table::set_user_entry(3, 0x1800));
+  assert(code_table::enterable(3) && code_table::user_entry_of(3) == 0x1800);
+
+  // 書き直したときだけ on_write。同じ版なら書かない。invalidate の後は書く。
+  assert(code_table::activate(3, 0, on_write));
+  assert(code_arch::code_writes == 3 && code_arch::hw.code_base == 0x1000);
+  assert(checks == 1 && checked_id == 3 && checked_version == 2);
+  assert(code_table::activate(3, 0, on_write));
+  assert(code_arch::code_writes == 3 && checks == 1);
+  code_table::invalidate(0);
+  assert(code_table::activate(3, 0, on_write));
+  assert(code_arch::code_writes == 4 && checks == 2);
+
+  // 登録し直すと入口が消え、次の activate で書く。
+  value.code = {0x3000, 0x4000};
+  assert(code_table::set(3, value) == bounds_error::OK);
+  assert(!code_table::enterable(3) && code_table::user_entry_of(3) == 0);
+  assert(code_table::activate(3, 0, on_write));
+  assert(code_arch::code_writes == 5 && code_arch::hw.code_base == 0x3000 && checked_version == 4);
+
+  // 書込み中は false。取消し後は空の image と入口なし。
+  code_table::version[3] = 5;
+  assert(!code_table::activate(3, 0));
+  assert(code_arch::hw.code_limit == 0);
+  code_table::version[3] = 4;
+  assert(code_table::set_user_entry(3, 0x3000));
+  assert(code_table::revoke(3) == bounds_error::OK);
+  assert(!code_table::enterable(3) && !code_table::set_user_entry(3, 0x3000));
+  assert(code_table::activate(3, 0));
+  assert(code_arch::hw.code_limit == 0);
+}
+
 } // namespace
 
 int main() {
+  single_core_with_code_range();
   shizuku::object_bounds out{};
   uint32_t version = 0;
 

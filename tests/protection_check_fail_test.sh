@@ -58,6 +58,10 @@ struct ok_prot {
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 32u;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
   static w encode_stack_window(uintptr_t, uintptr_t) { return {}; }
+  using protection_image = int;
+  static constexpr int EMPTY_IMAGE = 0;
+  static bool encode_object_image(const shizuku::object_bounds &, int &) { return true; }
+  static void write_object_image(const int &, uint32_t) {}
   static void switch_callee_protection(context_t &, exception_frame_t &, uint32_t, bool) {}
   static void switch_caller_protection(uint32_t) {}
 };
@@ -89,6 +93,10 @@ expect_fail missing_decl \
 
 expect_fail missing_fn \
   'struct bad : ok_prot { static void switch_caller_protection() = delete; }; template struct shizuku::protection_check<bad, true>;' \
+  '能力を宣言し、有るなら関数も用意すること'
+
+expect_fail missing_image_fn \
+  'struct bad : ok_prot { static void write_object_image() = delete; }; template struct shizuku::protection_check<bad, true>;' \
   '能力を宣言し、有るなら関数も用意すること'
 
 expect_fail missing_rebuild_fn \

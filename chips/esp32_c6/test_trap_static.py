@@ -176,29 +176,33 @@ assert begin.index('shizuku_c6_early_diag_progress = SHIZUKU_C6_EARLY_DIAG_ENTRY
 trap_src = (root / 'chips/esp32_c6/trap.cpp').read_text()
 # U 境界の固有 PMP (4-9) は U へ戻る直前の context_to_frame が 1 回だけ書く。CALL (enter_u_object) と
 # RETURN (switch_object_pmp) は同じ 8 本と fence を重ねて書かない。書かれる bounds は変わらない。
-assert trap_src.count('switch_to_precomputed(') == 1
+# 固有 PMP は共通の表の activate が chip の write_object_image を呼んで書く。呼ぶのは context_to_frame の 1 か所で、
+# trap.cpp は CSR の書込みを直接呼ばない。
+chip_hpp = (root / 'chips/esp32_c6/chip.hpp').read_text()
+assert trap_src.count('switch_to_precomputed(') == 0
+assert chip_hpp.count('pmp_controller::switch_to_precomputed(image.csr);') == 1
+assert trap_src.count('c6_bounds_table::activate(') == 1
 c2f = trap_src.split('SHIZUKU_HOT void context_to_frame(arch::context_t &c) {')[1].split('\nextern "C" void shizuku_c6_mark_boot_phase')[0]
-assert ('if (__builtin_expect(shadow.bounds != bounds || shadow.epoch != bounds->pmp_epoch, 1)) {\n'
-        '      shizuku::chips::esp32_c6::pmp_controller::switch_to_precomputed(bounds->precomputed);\n'
-        '      shadow.bounds = bounds;\n      shadow.epoch = bounds->pmp_epoch;') in c2f
-# precomputed を書き換える経路は update_precomputed() だけで、そこが pmp_epoch を進める (cache が古い窓を残さない)。
-pmp_hpp = (root / 'chips/esp32_c6/pmp_c6.hpp').read_text()
-upd = pmp_hpp.split('constexpr void update_precomputed() noexcept {')[1].split('\n  }\n')[0]
-assert 'precomputed = precompute_object_pmp(' in upd and 'pmp_epoch = pmp_epoch + 1u;' in upd
-assert len(re.findall(r'(?<![\w.])precomputed\s*=[^=]', pmp_hpp)) == 1
+act = c2f.split('if (!c6_bounds_table::activate(cur_obj, 0, check_stack_once)) {')[1].split('\n    }\n')[0]
+assert 'stop(0xE004)' in act  # 未登録・書込み中の object は止まる
+assert 'if (__builtin_expect(trampoline == 0, 0)) {' in c2f and 'if (f.mepc < code_base || f.mepc >= code_limit) {' in c2f
+# 表を書き換える口は set / revoke / set_user_entry だけ。chip 側と selftest は列へ代入しない
+# (登録し直すと版が進むので、古い窓は残らない。版の照合は object_bounds_table_test)。
+column_store = r'c6_bounds_table::(version|image|bounds|programmed_id|programmed_version|user_entry)(\[[^\]]*\]|<>)*(\.\w+(\[[^\]]*\])?)*\s*=(?!=)'
 for rel in ('chips/esp32_c6/trap.cpp', 'source/selftest/c6_stage1_safety.cpp'):
-    assert not re.search(r'\.precomputed\s*=[^=]|\.pmp_epoch\s*=[^=]', (root / rel).read_text()), rel
+    assert not re.search(column_store, (root / rel).read_text()), rel
 # M へ戻る側は context_to_frame_to_m に分けてある (U へ入る側の枠を太らせない)。固有・固定の shadow は
 # disable() の後と起動時にだけ 0 / nullptr へ戻り、U へ入る側 (c2f) では消さない。
 to_m = trap_src.split('context_to_frame_to_m(arch::context_t &c, arch::exception_frame_t &f) {')[1].split('SHIZUKU_HOT void context_to_frame(')[0]
 assert 'pmp_controller::disable()' in to_m and to_m.count('s_pmp_shadow = {};') == 1
+assert to_m.count('c6_bounds_table::invalidate(0);') == 1 and 'invalidate(' not in c2f
 assert 'pmp_controller::disable()' not in c2f and 's_pmp_shadow = {}' not in c2f
 assert 'context_to_frame_to_m(c, f);' in c2f
 assert trap_src.count('s_pmp_shadow = {};') == 3  # 宣言 + disable() の後 + 起動時
 sw_obj = trap_src.split('void plic_vector_mode::switch_object_pmp(uint32_t object_id) {')[1].split('template <class Context, class Frame>')[0]
-assert 'switch_to_precomputed' not in sw_obj and 'stop(0xE004)' in sw_obj  # 未知の caller は止まる
+assert 'activate(' not in sw_obj and 'stop(0xE004)' in sw_obj  # 未知の caller は止まる
 enter_obj = trap_src.split('void plic_vector_mode::enter_u_object(')[1].split('template void plic_vector_mode::enter_u_object')[0]
-assert 'switch_to_precomputed' not in enter_obj and 'frame.ra = bounds->u_return_trampoline;' in enter_obj
+assert 'activate(' not in enter_obj and 'frame.ra = c6_bounds_table::user_entry_of(callee_id);' in enter_obj
 
 assert '__attribute__((weak))' not in trap_src
 assert 'shizuku_esp_ble_' not in trap_src

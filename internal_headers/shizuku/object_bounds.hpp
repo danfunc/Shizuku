@@ -16,6 +16,17 @@ enum class grant_access : uint8_t {
   READ_WRITE = 2,
 };
 
+// object が触れる範囲。[base, limit)。limit == 0 は「無し」。
+struct address_range {
+  uintptr_t base = 0, limit = 0;
+};
+enum bounds_attribute : uint32_t { BOUNDS_NONE = 0, BOUNDS_DEVICE_ACCESS = 1 };
+struct object_bounds {
+  address_range code, data, mmio;
+  uint32_t attributes = BOUNDS_NONE;
+};
+enum class bounds_error : uint8_t { OK, BAD_ID, BUSY, EXHAUSTED, NOT_REPRESENTABLE, NOT_PERMITTED };
+
 template <class A>
 concept protection_capabilities_declared = requires {
   requires std::same_as<decltype(A::HAS_OBJECT_PROTECTION), const bool>;
@@ -57,6 +68,13 @@ template <class A>
 concept protection_backend =
     protection_capabilities_declared<A> &&
     (!A::HAS_OBJECT_PROTECTION || protection_switch_ops<A>) &&
+    // 共通の表が呼ぶ口: 範囲をレジスタ値へ変える、レジスタへ書く、何も許さない値。
+    (!A::HAS_OBJECT_PROTECTION ||
+     requires(const object_bounds &bounds, typename A::protection_image &image, uint32_t core) {
+       { A::encode_object_image(bounds, image) } -> std::same_as<bool>;
+       { A::write_object_image(image, core) } -> std::same_as<void>;
+       { A::EMPTY_IMAGE } -> std::convertible_to<const typename A::protection_image &>;
+     }) &&
     (!A::HAS_OBJECT_USER_ENTRY ||
      requires(typename A::exception_frame_t &frame, uintptr_t pc, uint32_t id) {
        { A::set_entry_for_object(frame, pc, id) } -> std::same_as<void>;
@@ -195,6 +213,10 @@ template <class Window, unsigned Count, class Acquire, class Load, class Apply>
   programmed = UINT32_MAX;
 }
 
+struct ignore_write {
+  [[gnu::always_inline]] void operator()(uint32_t, uint32_t) const {}
+};
+
 // 入口表は素の配列にする: std::array::operator[] は弱い最適化で関数呼出しになる。
 template <size_t Count> struct entry_array { void (*value[Count])(); };
 
@@ -209,21 +231,11 @@ constexpr entry_array<Count> filled_entries(void (*value)()) {
 
 namespace shizuku {
 
-// object が触れる範囲。[base, limit)。limit == 0 は「無し」。
-struct address_range {
-  uintptr_t base = 0, limit = 0;
-};
-enum bounds_attribute : uint32_t { BOUNDS_NONE = 0, BOUNDS_DEVICE_ACCESS = 1 };
-struct object_bounds {
-  address_range code, data, mmio;
-  uint32_t attributes = BOUNDS_NONE;
-};
-enum class bounds_error : uint8_t { OK, BAD_ID, BUSY, EXHAUSTED, NOT_REPRESENTABLE, NOT_PERMITTED };
-
 // object の範囲の表。ARCH は範囲をレジスタ値 (protection_image) に直す encode_object_image と、
 // それを書く write_object_image だけを持つ。登録・版・「同じなら書かない」の判断はここ。
 //   version[id]: 0 = 未登録、奇数 = 書込み中、偶数 = 公開済み。image と bounds を同じ版で守る。
 //   programmed_*: いまこのコアに張ってある object と版。自コアの例外の中だけで触る。
+//   行を書き換える口は set と revoke だけ (入口は set_user_entry)。arch / chip は列を直接書かない。
 template <class ARCH, size_t N, unsigned CORES> class object_bounds_table {
   static constexpr uint32_t kNone = UINT32_MAX;
   static constexpr std::array<uint32_t, CORES> none() {
@@ -244,6 +256,10 @@ public:
   // 登録・登録し直し (特権、thread mode)。失敗したら表も版も変えない。
   static bounds_error set(uint32_t id, const object_bounds &value) {
     if (id >= N) return bounds_error::BAD_ID;
+    // code の範囲で実行を縛る構成では、id 0 (カーネル) を非特権の object として登録させない。
+    if constexpr (ARCH::HAS_OBJECT_CODE_RANGE) {
+      if (id == 0) return bounds_error::BAD_ID;
+    }
     if (value.mmio.limit != 0 && (value.attributes & BOUNDS_DEVICE_ACCESS) == 0)
       return bounds_error::NOT_PERMITTED;
     image_type next{};
@@ -274,12 +290,50 @@ public:
   // 切替え (速い経路)。同じ object の同じ版なら何も書かない。書込み中・版の不一致・範囲外の id は
   // 空の image を張り、次の呼出しで必ず張り直す。
   // always_inline: 配置と inline の境界は、呼ぶ側 (arch の ensure_object_window) が決める。
-  [[gnu::always_inline]] static inline void activate(uint32_t id, uint32_t core) {
+  //
+  // 1 コアの構成は bool を返す。false = 空の image を張った (未登録・書込み中・範囲外)。activate は
+  // 割込み停止中に呼ばれ、書き手と並走しないので、写しを取らず表の image をそのまま書く。
+  // on_write(id, version) は 1 コアの構成だけ: 公開済みの行を書き直した直後に呼ぶ (版ごとの追加検査を置く所)。
+  template <class OnWrite = object_bounds_detail::ignore_write>
+  [[gnu::always_inline]] static inline auto activate(uint32_t id, uint32_t core, OnWrite on_write = {}) {
+    if constexpr (CORES == 1) {
+      if (__builtin_expect(id < N, 1)) {
+        const uint32_t seen = load(version[id]);
+        if (__builtin_expect(programmed_id[core] == id && programmed_version[core] == seen, 1))
+          return true;
+        if (seen != 0 && !(seen & 1u)) {
+          ARCH::write_object_image(image[id], core);
+          programmed_id[core] = id;
+          programmed_version[core] = seen;
+          on_write(id, seen);
+          return true;
+        }
+      }
+      ARCH::write_object_image(ARCH::EMPTY_IMAGE, core);
+      programmed_id[core] = kNone;
+      return false;
+    } else {
+      activate_shared(id, core);
+    }
+  }
+
+  // code の範囲と入口を持つ構成だけ: id が U へ入れる登録 (範囲と入口の両方) を持つか。入口は範囲を
+  // 公開してからしか登録できず、set / revoke が消すので、入口の 1 語で分かる。範囲そのものは
+  // activate が版で確かめる。
+  [[gnu::always_inline]] static inline bool enterable(uint32_t id) {
+    static_assert(ARCH::HAS_OBJECT_CODE_RANGE);
+    return id < N && user_entry_of(id) != 0;
+  }
+
+private:
+  [[gnu::always_inline]] static inline void activate_shared(uint32_t id, uint32_t core) {
     const auto acquire = [](const uint32_t &word) { return load(word); };
     object_bounds_detail::ensure_window(
         id, programmed_id[core], programmed_version[core], image, version, acquire, acquire,
         [core](const image_type &next) { ARCH::write_object_image(next, core); });
   }
+
+public:
 
   // 保護レジスタを別の手段で書いた (消した) 後に呼ぶ。
   static void invalidate(uint32_t core) { programmed_id[core] = kNone; }
@@ -294,10 +348,18 @@ public:
   static inline object_bounds_detail::entry_array<kEntrySlots> user_entry =
       object_bounds_detail::filled_entries<kEntrySlots>(A::DEFAULT_USER_ENTRY);
 
-  // entry == 0 で既定へ戻す。
+  // entry == 0 で既定へ戻す。code の範囲を持つ構成では、登録済みの code の内側だけを受け付ける
+  // (set が入口を既定へ戻すので、登録し直したら入口も登録し直す)。
   static bool set_user_entry(uint32_t id, uintptr_t entry) {
     static_assert(ARCH::HAS_OBJECT_USER_ENTRY);
     if (id >= N) return false;
+    if constexpr (ARCH::HAS_OBJECT_CODE_RANGE) {
+      // 取り消した行は code が 0..0 なので、どの入口も外れる。
+      const uint32_t seen = load(version[id]);
+      if (entry != 0 && (seen == 0 || (seen & 1u) || entry < bounds[id].code.base ||
+                         entry >= bounds[id].code.limit))
+        return false;
+    }
     user_entry<>.value[id] = entry == 0 ? ARCH::DEFAULT_USER_ENTRY : reinterpret_cast<void (*)()>(entry);
     return true;
   }
@@ -308,7 +370,14 @@ public:
 
 private:
   [[gnu::always_inline]] static inline uint32_t load(const uint32_t &word) {
-    return ARCH::load_acquire32(const_cast<volatile uint32_t *>(&word));
+    if constexpr (CORES == 1) {
+      // 他コアがいないので順序はコンパイラの並べ替えだけを止める。
+      const uint32_t value = __atomic_load_n(&word, __ATOMIC_RELAXED);
+      __atomic_signal_fence(__ATOMIC_ACQUIRE);
+      return value;
+    } else {
+      return ARCH::load_acquire32(const_cast<volatile uint32_t *>(&word));
+    }
   }
   static void load_range(const address_range &from, address_range &to) {
     to.base = __atomic_load_n(&from.base, __ATOMIC_ACQUIRE);
@@ -330,10 +399,19 @@ private:
     store_range(row.mmio, value.mmio);
     ARCH::store_release32(&row.attributes, value.attributes);
     image_type &out = image[id];
-    ARCH::store_release32(&out.data.rbar, next.data.rbar);
-    ARCH::store_release32(&out.data.rlar, next.data.rlar);
-    ARCH::store_release32(&out.mmio.rbar, next.mmio.rbar);
-    ARCH::store_release32(&out.mmio.rlar, next.mmio.rlar);
+    if constexpr (CORES == 1) {
+      // image の形は arch が決める。読み手は版が偶数のときだけ読み、並走もしない。
+      out = next;
+    } else {
+      ARCH::store_release32(&out.data.rbar, next.data.rbar);
+      ARCH::store_release32(&out.data.rlar, next.data.rlar);
+      ARCH::store_release32(&out.mmio.rbar, next.mmio.rbar);
+      ARCH::store_release32(&out.mmio.rlar, next.mmio.rlar);
+    }
+    if constexpr (ARCH::HAS_OBJECT_USER_ENTRY) {
+      if constexpr (ARCH::HAS_OBJECT_CODE_RANGE)
+        user_entry<>.value[id] = ARCH::DEFAULT_USER_ENTRY;
+    }
     ARCH::store_release32(seq, before + 2u); // 公開点
     return bounds_error::OK;
   }

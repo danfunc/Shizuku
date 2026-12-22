@@ -21,6 +21,7 @@
 #endif
 
 #include "arch/riscv/rv32.hpp"
+#include "chips/esp32_c6/pmp_c6.hpp"
 
 namespace shizuku::chips::esp32_c6 {
 
@@ -40,6 +41,17 @@ struct plic_vector_mode {
   static constexpr bool GRANT_ROUNDS_OUTWARD = HAS_OBJECT_PROTECTION;
   static constexpr bool HAS_STACK_WINDOW = HAS_OBJECT_PROTECTION;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = true;
+  // object ごとの範囲 (共通の object_bounds_table の列)。行数は OBJECT_COUNT (configs/kit.bzl) 以上。
+  static constexpr size_t OBJECT_WINDOW_ROWS = 72;
+  using protection_image = c6_object_image;
+  // data / MMIO / code を許さず、stack 窓の cfg だけを持つ値。
+  static constexpr protection_image EMPTY_IMAGE{
+      precompute_object_pmp(0, 0, c6_stage1_role::App, 0, 0), 0, 0};
+  // PMA ready marker と重なる範囲を断る (本体は trap.cpp)。
+  static bool encode_object_image(const shizuku::object_bounds &value, protection_image &image);
+  [[gnu::always_inline]] static inline void write_object_image(const protection_image &image) {
+    pmp_controller::switch_to_precomputed(image.csr);
+  }
   // M-only pilot の policy 値 (従来値のまま。generic arch からは IntMode 経由で参照)。
   static constexpr uint32_t CALL_HEADROOM = 256;
   // M-only パイロット向けサイクルカウンタ (CSR 0x7E0/0x7E1/0x7E2)。U-mode は未検証。

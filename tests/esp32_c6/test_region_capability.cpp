@@ -227,21 +227,16 @@ int main() {
   bad_mmio.mmio_limit = 0x60000000u;
   assert(!pmp_controller::validate(bad_mmio, 0x40830000u, 4096u));
 
-  c6_stage1_object_bounds app_bounds{
-    .owner_id = 10,
-    .code_base = 0x40800000u,
-    .code_limit = 0x40801000u,
-    .data_base = 0x40810000u,
-    .data_limit = 0x40811000u,
-    .u_return_trampoline = 0x40800010u,
-    .role = c6_stage1_role::App,
-    .mmio_base = 0x60000000u,
-    .mmio_limit = 0x60001000u,
-  };
-  assert(!role_allows_kind(static_cast<ObjectRole>(app_bounds.role), RegionKind::DriverMmio));
-  c6_stage1_object_bounds drv_bounds = app_bounds;
-  drv_bounds.role = c6_stage1_role::Driver;
-  assert(role_allows_kind(static_cast<ObjectRole>(drv_bounds.role), RegionKind::DriverMmio));
+  shizuku::object_bounds app_bounds{};
+  app_bounds.code = {0x40800000u, 0x40801000u};
+  app_bounds.data = {0x40810000u, 0x40811000u};
+  app_bounds.mmio = {0x60000000u, 0x60001000u};
+  const c6_stage1_role app_role = c6_stage1_role::App;
+  assert(!role_allows_kind(static_cast<ObjectRole>(app_role), RegionKind::DriverMmio));
+  shizuku::object_bounds drv_bounds = app_bounds;
+  drv_bounds.attributes = shizuku::BOUNDS_DEVICE_ACCESS;
+  const c6_stage1_role drv_role = c6_stage1_role::Driver;
+  assert(role_allows_kind(static_cast<ObjectRole>(drv_role), RegionKind::DriverMmio));
 
   // §1b: PMP 配置と切替え CSR 本数の厳格検証 (固定エントリを切替えで書かない)
   static_assert(pmp_controller::SWITCH_CSR_COUNT == 6u,
@@ -251,14 +246,33 @@ int main() {
   static_assert(pmp_controller::FIXED_ENTRIES_TOUCHED_ON_SWITCH == 0u,
                 "PMP switch must not touch fixed entries");
 
-  app_bounds.update_precomputed();
-  drv_bounds.update_precomputed();
+  constexpr uintptr_t marker_lo = 0x40850000u, marker_hi = 0x40850004u;
+  c6_object_image app_image{}, drv_image{};
+  assert(encode_c6_object_image(app_bounds, marker_lo, marker_hi, app_image));
+  assert(encode_c6_object_image(drv_bounds, marker_lo, marker_hi, drv_image));
+  assert(app_image.code_base == app_bounds.code.base && app_image.code_limit == app_bounds.code.limit);
 
-  // App は MMIO を持たないため pmpcfg2 (entry 8-11) は 0
-  assert(app_bounds.precomputed.pmpcfg2 == 0);
-  assert(app_bounds.precomputed.pmpaddr6 == (app_bounds.data_base >> 2));
-  assert(app_bounds.precomputed.pmpaddr7 == (app_bounds.data_limit >> 2));
-  assert(app_bounds.precomputed.pmpcfg1 != 0);
+  // デバイスアクセス属性の無い object は MMIO を持たないので pmpcfg2 (entry 8-11) は 0
+  assert(app_image.csr.pmpcfg2 == 0);
+  assert(app_image.csr.pmpaddr6 == (app_bounds.data.base >> 2));
+  assert(app_image.csr.pmpaddr7 == (app_bounds.data.limit >> 2));
+  assert(app_image.csr.pmpcfg1 != 0);
+
+  // code が空、または code / data / MMIO が PMA ready marker と重なる登録は断り、image を変えない。
+  c6_object_image untouched{};
+  auto bad = drv_bounds;
+  bad.code = {};
+  assert(!encode_c6_object_image(bad, marker_lo, marker_hi, untouched));
+  bad = drv_bounds;
+  bad.code = {marker_lo, marker_hi};
+  assert(!encode_c6_object_image(bad, marker_lo, marker_hi, untouched));
+  bad = drv_bounds;
+  bad.data = {marker_lo - 4u, marker_lo + 4u};
+  assert(!encode_c6_object_image(bad, marker_lo, marker_hi, untouched));
+  bad = drv_bounds;
+  bad.mmio = {marker_lo, marker_hi};
+  assert(!encode_c6_object_image(bad, marker_lo, marker_hi, untouched));
+  assert(untouched.code_limit == 0 && untouched.csr.pmpcfg1 == 0);
 
   // Stack 窓は apply_stack_window で pmpaddr4/5 に動的適用 (TOR)
   constexpr uintptr_t test_win_lo = 0x40820000u;
@@ -268,9 +282,9 @@ int main() {
   assert((test_win_hi >> 2) == 0x10208400u);
 
   // Driver は MMIO 窓を持つため pmpcfg2 != 0
-  assert(drv_bounds.precomputed.pmpcfg2 != 0);
-  assert(drv_bounds.precomputed.pmpaddr8 == (drv_bounds.mmio_base >> 2));
-  assert(drv_bounds.precomputed.pmpaddr9 == (drv_bounds.mmio_limit >> 2));
+  assert(drv_image.csr.pmpcfg2 != 0);
+  assert(drv_image.csr.pmpaddr8 == (drv_bounds.mmio.base >> 2));
+  assert(drv_image.csr.pmpaddr9 == (drv_bounds.mmio.limit >> 2));
 
   return 0;
 }

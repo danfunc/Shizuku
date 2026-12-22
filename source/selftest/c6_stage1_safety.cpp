@@ -28,7 +28,7 @@
 #include "chips/esp32_c6/selftest_record.h"
 #include "chips/esp32_c6/pmp_c6.hpp"
 
-using c6_stage1_object_bounds = shizuku::chips::esp32_c6::c6_stage1_object_bounds;
+using c6_bounds_table = shizuku::ARCH::bounds_table;
 using c6_stage1_role = shizuku::chips::esp32_c6::c6_stage1_role;
 
 extern "C" {
@@ -61,8 +61,6 @@ extern volatile uintptr_t g_c6_probe_below_stack_lo_pc;
 extern volatile uint32_t shizuku_c6_stack_extend_count;
 extern volatile uint32_t shizuku_c6_stack_overflow_fault_count;
 extern volatile uint32_t shizuku_c6_m_pma_diag[2];
-extern c6_stage1_object_bounds g_c6_stage1_u_bounds;
-extern c6_stage1_object_bounds g_c6_stage1_driver_bounds;
 extern unsigned char shizuku_c6_kernel_stack[4096];
 extern unsigned char shizuku_c6_dispatch_stack[4096];
 
@@ -1602,31 +1600,32 @@ void c6_stage1_safety() {
 #endif
 
   // 0. 明示的なオブジェクト所有 range (code / data / stack / return trampoline) の登録
-  g_c6_stage1_u_bounds.owner_id = OBJECT_STAGE1_PROBE;
-  g_c6_stage1_u_bounds.code_base = reinterpret_cast<uintptr_t>(&c6_stage1_u_code_start);
-  g_c6_stage1_u_bounds.code_limit = reinterpret_cast<uintptr_t>(&c6_stage1_u_code_end);
-  if (g_c6_stage1_u_bounds.code_limit <= g_c6_stage1_u_bounds.code_base) {
+  const uintptr_t u_code_start = reinterpret_cast<uintptr_t>(&c6_stage1_u_code_start);
+  const uintptr_t u_code_end = reinterpret_cast<uintptr_t>(&c6_stage1_u_code_end);
+  if (u_code_end <= u_code_start) {
     BOARD::panic("c6_stage1: invalid code bounds (fallback prohibited)");
   }
-  g_c6_stage1_u_bounds.data_base = reinterpret_cast<uintptr_t>(u_mode_stage1_data_pool);
-  g_c6_stage1_u_bounds.data_limit = g_c6_stage1_u_bounds.data_base + sizeof(u_mode_stage1_data_pool);
-  g_c6_stage1_u_bounds.u_return_trampoline = reinterpret_cast<uintptr_t>(&c6_stage1_u_return_trampoline);
-  g_c6_stage1_u_bounds.role = c6_stage1_role::App;
-  g_c6_stage1_u_bounds.mmio_base = 0;
-  g_c6_stage1_u_bounds.mmio_limit = 0;
-  g_c6_stage1_u_bounds.update_precomputed();
+  const uintptr_t u_trampoline = reinterpret_cast<uintptr_t>(&c6_stage1_u_return_trampoline);
+  const auto register_u_object = [&](uint32_t id, const shizuku::object_bounds &value) {
+    if (c6_bounds_table::set(id, value) != shizuku::bounds_error::OK ||
+        !c6_bounds_table::set_user_entry(id, u_trampoline)) {
+      BOARD::panic("c6_stage1: object bounds registration failed");
+    }
+  };
+  shizuku::object_bounds probe_bounds{};
+  probe_bounds.code = {u_code_start, u_code_end};
+  probe_bounds.data.base = reinterpret_cast<uintptr_t>(u_mode_stage1_data_pool);
+  probe_bounds.data.limit = probe_bounds.data.base + sizeof(u_mode_stage1_data_pool);
+  register_u_object(OBJECT_STAGE1_PROBE, probe_bounds);
 
-  // ドライバオブジェクトの登録 (role=Driver, MMIO 窓: 0x60000000..0x60001000)
-  g_c6_stage1_driver_bounds.owner_id = OBJECT_STAGE1_DRIVER;
-  g_c6_stage1_driver_bounds.code_base = reinterpret_cast<uintptr_t>(&c6_stage1_u_code_start);
-  g_c6_stage1_driver_bounds.code_limit = reinterpret_cast<uintptr_t>(&c6_stage1_u_code_end);
-  g_c6_stage1_driver_bounds.data_base = reinterpret_cast<uintptr_t>(u_mode_driver_data_pool);
-  g_c6_stage1_driver_bounds.data_limit = g_c6_stage1_driver_bounds.data_base + sizeof(u_mode_driver_data_pool);
-  g_c6_stage1_driver_bounds.u_return_trampoline = reinterpret_cast<uintptr_t>(&c6_stage1_u_return_trampoline);
-  g_c6_stage1_driver_bounds.role = c6_stage1_role::Driver;
-  g_c6_stage1_driver_bounds.mmio_base = 0x60000000u;
-  g_c6_stage1_driver_bounds.mmio_limit = 0x60001000u;
-  g_c6_stage1_driver_bounds.update_precomputed();
+  // ドライバオブジェクトの登録 (デバイスアクセス可、MMIO 窓: 0x60000000..0x60001000)
+  shizuku::object_bounds driver_bounds{};
+  driver_bounds.code = {u_code_start, u_code_end};
+  driver_bounds.data.base = reinterpret_cast<uintptr_t>(u_mode_driver_data_pool);
+  driver_bounds.data.limit = driver_bounds.data.base + sizeof(u_mode_driver_data_pool);
+  driver_bounds.mmio = {0x60000000u, 0x60001000u};
+  driver_bounds.attributes = shizuku::BOUNDS_DEVICE_ACCESS;
+  register_u_object(OBJECT_STAGE1_DRIVER, driver_bounds);
 
   // 2 つの object (U と driver) が 1 本の thread stack を共有する。thread の stack 範囲は
   // bootstrap/spawn が登録済み (set_stack_bounds)。ここでは登録しない。
@@ -1778,8 +1777,13 @@ void c6_stage1_safety() {
   record_check("stage1: U-mode ecall trap mcause is 8 (Environment call from U-mode)",
                shizuku_c6_u_ecall_diag[0] == 8u, shizuku_c6_u_ecall_diag[0], 8u);
   const uintptr_t u_ecall_mepc = shizuku_c6_u_ecall_diag[1];
-  const uintptr_t u_code_base = g_c6_stage1_u_bounds.code_base;
-  const uintptr_t u_code_limit = g_c6_stage1_u_bounds.code_limit;
+  shizuku::object_bounds probe_registered{};
+  uint32_t probe_version = 0;
+  if (!c6_bounds_table::read(OBJECT_STAGE1_PROBE, probe_registered, probe_version)) {
+    BOARD::panic("c6_stage1: probe bounds not readable");
+  }
+  const uintptr_t u_code_base = probe_registered.code.base;
+  const uintptr_t u_code_limit = probe_registered.code.limit;
   const bool u_ecall_mepc_in_bounds = u_ecall_mepc >= u_code_base && u_ecall_mepc < u_code_limit;
   record_check("stage1: U-mode ecall trap mepc within object code bounds",
                u_ecall_mepc_in_bounds, u_ecall_mepc_in_bounds ? 1 : 0, 1);

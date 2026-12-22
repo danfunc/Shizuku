@@ -14,6 +14,14 @@ using shizuku::grant_access;
 using shizuku::protection_backend;
 using shizuku::protection_config_ok;
 
+// 保護ありの偽の arch が持つ、共通の表の口。
+struct fake_image_ops {
+  using protection_image = int;
+  static constexpr int EMPTY_IMAGE = 0;
+  static bool encode_object_image(const shizuku::object_bounds &, int &) { return true; }
+  static void write_object_image(const int &, uint32_t) {}
+};
+
 // ---------------------------------------------------------------------------
 // 1. 4 arch の全 12 能力値を設計案 3 節の表どおり static_assert で固定する
 // ---------------------------------------------------------------------------
@@ -102,7 +110,7 @@ struct dummy_ctx_true {
   static constexpr bool HAS_STACK_WINDOW = true;
 };
 
-struct valid_protected {
+struct valid_protected : fake_image_ops {
   using context_t = dummy_ctx_true;
   using exception_frame_t = dummy_frame;
   static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = true;
@@ -379,7 +387,7 @@ static_assert(!protection_backend<without_rebuild_decl<valid_unprotected>>);
 // ---------------------------------------------------------------------------
 // 4. 必要な関数を 1 つ欠いた型 -> !protection_backend
 // ---------------------------------------------------------------------------
-struct miss_encode_stack {
+struct miss_encode_stack : fake_image_ops {
   using context_t = dummy_ctx_false;
   using exception_frame_t = dummy_frame;
   static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
@@ -405,6 +413,14 @@ struct miss_switch_caller : miss_encode_stack {
   static dummy_window encode_stack_window(uintptr_t, uintptr_t) { return {}; }
   static void switch_caller_protection() = delete;
 };
+struct miss_encode_image : valid_protected {
+  static bool encode_object_image() = delete;
+};
+struct miss_write_image : valid_protected {
+  static void write_object_image() = delete;
+};
+static_assert(!protection_backend<miss_encode_image>);
+static_assert(!protection_backend<miss_write_image>);
 struct miss_entry_fn : valid_protected {
   static void set_entry_for_object() = delete;
 };

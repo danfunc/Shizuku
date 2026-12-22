@@ -20,6 +20,18 @@ void shizuku_rv32_return_stub();
 
 namespace shizuku::archs {
 
+// 保護ありの IntMode が宣言する image・行数を取り出す。保護なしの IntMode は何も宣言しなくてよい。
+template <class IntMode, bool PROTECTED> struct rv32_object_image {
+  struct type {};
+  static constexpr type empty{};
+  static constexpr size_t rows = 1;
+};
+template <class IntMode> struct rv32_object_image<IntMode, true> {
+  using type = typename IntMode::protection_image;
+  static constexpr type empty = IntMode::EMPTY_IMAGE;
+  static constexpr size_t rows = IntMode::OBJECT_WINDOW_ROWS;
+};
+
 // RV32 の汎用 arch。チップ差は 3 つの型引数だけで決まる。
 //   PMP_ENTRIES      : 物理 PMP エントリ数 (チップが決める。未確定のチップはここに値を置かない)
 //   PMP_GRANULE_BYTES: PMP 粒度をバイト数で渡す (4 / 128)。仕様の cfg.G (ビット数) ではない
@@ -363,6 +375,21 @@ public:
       HAS_OBJECT_PROTECTION ? PMP_GRANULE_BYTES : 0u;
   static constexpr bool HAS_OBJECT_CODE_RANGE = IntMode::HAS_OBJECT_CODE_RANGE;
   static constexpr bool HAS_OBJECT_USER_ENTRY = IntMode::HAS_OBJECT_USER_ENTRY;
+  // object ごとの範囲の表 (共通側)。レジスタ値の型と書き方は IntMode (chip) が持つ。
+  using object_image = rv32_object_image<IntMode, IntMode::HAS_OBJECT_PROTECTION>;
+  using protection_image = typename object_image::type;
+  static constexpr protection_image EMPTY_IMAGE = object_image::empty;
+  using bounds_table = object_bounds_table<rv32, object_image::rows, 1>;
+  static constexpr void (*DEFAULT_USER_ENTRY)() = nullptr;  // 入口は登録が必須
+  template <class Mode = IntMode>
+  static bool encode_object_image(const object_bounds &value, typename Mode::protection_image &image) {
+    return Mode::encode_object_image(value, image);
+  }
+  template <class Mode = IntMode>
+  [[gnu::always_inline]] static inline void write_object_image(const typename Mode::protection_image &image,
+                                                               uint32_t) {
+    Mode::write_object_image(image);
+  }
   // 非特権へ戻るフレームの特権 (MPP) と掃除の種別を台帳から作り直す (set_unprivileged_resume_metadata)。
   // PMP の有無に依らず、この frame 形式を使う限り必要。
   static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = true;

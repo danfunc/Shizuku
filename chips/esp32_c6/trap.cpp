@@ -85,22 +85,27 @@ volatile uint32_t shizuku_c6_stack_extend_count = 0;
 volatile uint32_t shizuku_c6_stack_overflow_fault_count = 0;
 volatile uint32_t shizuku_c6_m_pma_diag[2];
 #endif
-using c6_stage1_object_bounds = shizuku::chips::esp32_c6::c6_stage1_object_bounds;
-c6_stage1_object_bounds g_c6_stage1_u_bounds;
-c6_stage1_object_bounds g_c6_stage1_driver_bounds;
+#if defined(SHIZUKU_C6_UMODE)
+namespace {
+using c6_bounds_table = shizuku::ARCH::bounds_table;
+}
+
+bool shizuku::chips::esp32_c6::plic_vector_mode::encode_object_image(
+    const shizuku::object_bounds &value, protection_image &image) {
+  const uintptr_t mk_lo = reinterpret_cast<uintptr_t>(&shizuku_c6_stage1_pma_ready);
+  return shizuku::chips::esp32_c6::encode_c6_object_image(
+      value, mk_lo, mk_lo + sizeof(shizuku_c6_stage1_pma_ready), image);
+}
+#endif
 
 bool shizuku_c6_is_authorized_u_object(uint32_t owner_id, uint32_t current_obj) {
-  if (g_c6_stage1_u_bounds.owner_id != 0 &&
-      shizuku::chips::esp32_c6::is_authorized_u_object(
-          g_c6_stage1_u_bounds.owner_id, owner_id, current_obj)) {
-    return true;
-  }
-  if (g_c6_stage1_driver_bounds.owner_id != 0 &&
-      shizuku::chips::esp32_c6::is_authorized_u_object(
-          g_c6_stage1_driver_bounds.owner_id, owner_id, current_obj)) {
-    return true;
-  }
+#if defined(SHIZUKU_C6_UMODE)
+  return c6_bounds_table::enterable(owner_id) &&
+         shizuku::chips::esp32_c6::is_authorized_u_object(owner_id, owner_id, current_obj);
+#else
+  (void)owner_id; (void)current_obj;
   return false;
+#endif
 }
 bool shizuku_c6_is_kstack_address(uintptr_t addr) {
   return shizuku::chips::esp32_c6::is_kstack_range(
@@ -168,18 +173,16 @@ uint32_t trap_probe_interval_count;
 // 消すので、そこと起動時に 0 へ戻し、U へ入るときに窓が変わっていれば張り直す。
 // fixed_*: 固定 PMP エントリ (0-3: 共有コード・共有窓) に今入っている値。M へ戻るときの
 // pmp_controller::disable() が消すので、そこと起動時に 0 へ戻し、U へ入るときに窓が変わっていれば張り直す。
-// bounds / epoch: 固有 PMP エントリ (4-9) に今入っている object の bounds。固定エントリと同じく、disable() の後と起動時に
-// nullptr へ戻す。同じ object で U へ戻るとき (切替えの無い ECALL など) は 8 本と fence を書かない。
-// bounds の precomputed が作り直されたとき (pmp_epoch が進む) も不一致になって書き直す。
-// 6 欄は U へ入るたびに全部読むので、1 つの構造体に置いて 1 つの基底レジスタで引く
+// 固有 PMP エントリ (6-9) に今入っている object と版は共通の表 (object_bounds_table の programmed_*) が持つ。
+// 固定エントリと同じく、disable() の後と起動時に invalidate する。同じ object の同じ版で U へ戻るとき
+// (切替えの無い ECALL など) は固有の CSR を書かない。登録し直すと版が進むので書き直す。
+// 欄は U へ入るたびに全部読むので、1 つの構造体に置いて 1 つの基底レジスタで引く
 // (別々の変数だと欄ごとに lui を作り直す)。
 struct c6_pmp_shadow {
   uintptr_t fixed_code_base;
   uintptr_t fixed_code_limit;
   uintptr_t fixed_region_base;
   uintptr_t fixed_region_limit;
-  const void *bounds;
-  uint32_t epoch;
   uintptr_t win_lo;
   uintptr_t win_hi;
 };
@@ -444,26 +447,28 @@ SHIZUKU_HOT void frame_to_context(arch::exception_frame_t &f, arch::context_t &c
   arch::set_context_privilege_from_frame(c, f);
 }
 #if defined(SHIZUKU_C6_UMODE)
-// bounds だけで決まる U 復帰前の検査 (fail-closed)。context_to_frame が版ごとに 1 回呼ぶ。
-__attribute__((noinline)) static bool bounds_static_ok(const c6_stage1_object_bounds &b) {
+// 範囲 (code・data・MMIO・入口) は登録のとき (encode_object_image / set_user_entry) に検査済み。
+// ここは thread の stack だけを、object の版ごとに 1 回見る (fail-closed)。
+uint32_t s_stack_checked_version[c6_bounds_table::kRows];
+static_assert(shizuku::KERNEL_OBJECT::OBJECT_COUNT <= c6_bounds_table::kRows);
+__attribute__((noinline)) static bool thread_stack_static_ok() {
   namespace pmp = shizuku::chips::esp32_c6;
-  // App オブジェクトは MMIO 窓を持つことができない
-  if (b.role == pmp::c6_stage1_role::App && b.mmio_limit != 0) return false;
-  if (b.code_base == 0 || b.code_limit <= b.code_base) return false;
-  // U return trampoline がオブジェクト所有 code 範囲内にあること
-  if (b.u_return_trampoline < b.code_base || b.u_return_trampoline >= b.code_limit) return false;
   // スタック境界 (thread stack)
   const auto &thread = shizuku::kernel_instance.current_thread();
   if (thread.stk.stack_lo == 0 || thread.stk.stack_hi <= thread.stk.stack_lo) return false;
   const uintptr_t mk_lo = reinterpret_cast<uintptr_t>(&shizuku_c6_stage1_pma_ready);
   const uintptr_t mk_hi = mk_lo + sizeof(shizuku_c6_stage1_pma_ready);
-  if (pmp::pmp_controller::ranges_overlap(b.code_base, b.code_limit, mk_lo, mk_hi) ||
-      pmp::pmp_controller::ranges_overlap(thread.stk.stack_lo, thread.stk.stack_hi, mk_lo, mk_hi) ||
-      (b.data_limit != 0 && pmp::pmp_controller::ranges_overlap(b.data_base, b.data_limit, mk_lo, mk_hi)) ||
-      (b.mmio_limit != 0 && pmp::pmp_controller::ranges_overlap(b.mmio_base, b.mmio_limit, mk_lo, mk_hi))) {
+  if (pmp::pmp_controller::ranges_overlap(thread.stk.stack_lo, thread.stk.stack_hi, mk_lo, mk_hi)) {
     return false;
   }
   return true;
+}
+__attribute__((noinline)) static void check_thread_stack_or_stop(arch::context_t &c) {
+  if (thread_stack_static_ok()) return;
+  active_context = &c;
+  active_frame = c.sp;
+  active_stop_phase = 0xE004u;
+  stop(0xE004);
 }
 #endif
 
@@ -484,6 +489,7 @@ __attribute__((noinline)) static void context_to_frame_to_m(arch::context_t &c, 
   }
   // disable() が固定エントリも消したので、次に U へ入るとき張り直させる。
   s_pmp_shadow = {};
+  c6_bounds_table::invalidate(0);
   const uintptr_t current_sp = f.reserved0 != 0
       ? static_cast<uintptr_t>(f.reserved0)
       : reinterpret_cast<uintptr_t>(c.sp) + RV32_FRAME_BYTES;
@@ -526,42 +532,35 @@ SHIZUKU_HOT void context_to_frame(arch::context_t &c) {
       stop(0xE004); // PMA ready marker 欠落 → fail-closed
     }
     const uint32_t cur_obj = kernel.current_thread().current_object();
-    c6_stage1_object_bounds *bounds = nullptr;
-    if (g_c6_stage1_u_bounds.owner_id != 0 && cur_obj == g_c6_stage1_u_bounds.owner_id) {
-      bounds = &g_c6_stage1_u_bounds;
-    } else if (g_c6_stage1_driver_bounds.owner_id != 0 && cur_obj == g_c6_stage1_driver_bounds.owner_id) {
-      bounds = &g_c6_stage1_driver_bounds;
-    }
-
-    if (bounds == nullptr || !shizuku_c6_is_authorized_u_object(bounds->owner_id, cur_obj)) {
+    // cur_obj の固有 PMP を張る (同じ object の同じ版なら書かない)。CALL / RETURN の切替え
+    // (enter_u_object / switch_object_pmp) はここで書くので、U へ戻る書込みは 1 往復につきここ 1 回だけ。
+    // 未登録・書込み中の object は空の値を張って止める。thread stack の検査は書き直したときに、
+    // object の版ごとに 1 回だけ行う (同じ object・版のままなら検査済み)。
+    const auto check_stack_once = [&c](uint32_t id, uint32_t version) __attribute__((always_inline)) {
+      if (__builtin_expect(s_stack_checked_version[id] == version, 1)) return;
+      check_thread_stack_or_stop(c);
+      s_stack_checked_version[id] = version;
+    };
+    if (!c6_bounds_table::activate(cur_obj, 0, check_stack_once)) {
       active_context = &c;
       active_frame = c.sp;
       active_stop_phase = 0xE004u;
       stop(0xE004); // 未認可または未知の U object
     }
 
-    // bounds だけで決まる検査 (role・code/trampoline/stack の形・PMA marker との非重複) は
-    // bounds の版 (pmp_epoch) ごとに 1 回だけ行う。bounds の中身は update_precomputed() で版が進む。
-    if (__builtin_expect(bounds->static_ok_epoch != bounds->pmp_epoch, 0)) {
-      if (!bounds_static_ok(*bounds)) {
-        active_context = &c;
-        active_frame = c.sp;
-        active_stop_phase = 0xE004u;
-        stop(0xE004);
-      }
-      bounds->static_ok_epoch = bounds->pmp_epoch;
+    const uintptr_t code_base = c6_bounds_table::image[cur_obj].code_base;
+    const uintptr_t code_limit = c6_bounds_table::image[cur_obj].code_limit;
+    const uintptr_t trampoline = c6_bounds_table::user_entry_of(cur_obj);
+    // 入口を登録していない object (登録し直して入口を入れ直していないものを含む) は U へ戻さない。
+    if (__builtin_expect(trampoline == 0, 0)) {
+      active_context = &c;
+      active_frame = c.sp;
+      active_stop_phase = 0xE004u;
+      stop(0xE004);
     }
 
-    const uintptr_t code_base = bounds->code_base;
-    const uintptr_t code_limit = bounds->code_limit;
-    const uintptr_t data_base = bounds->data_base;
-    const uintptr_t data_limit = bounds->data_limit;
-    const uintptr_t trampoline = bounds->u_return_trampoline;
-    const uintptr_t mmio_base = bounds->mmio_base;
-    const uintptr_t mmio_limit = bounds->mmio_limit;
-
     // mepc がオブジェクト所有 code 範囲内にあることを厳格検査
-    // (code_base != 0 && code_limit > code_base は bounds_static_ok で検査済み)
+    // (code_base != 0 && code_limit > code_base は登録時に検査済み。取り消した行は 0..0 で必ず外れる)
     if (f.mepc < code_base || f.mepc >= code_limit) {
       active_context = &c;
       active_frame = c.sp;
@@ -588,7 +587,7 @@ SHIZUKU_HOT void context_to_frame(arch::context_t &c) {
     f.reserved1 = kstack_top;
 
     // PMA ready marker は U が読書きできない範囲になければならない。
-    // code/stack/data/mmio は bounds_static_ok で検査済み。共有窓は context ごとなので毎回見る。
+    // code/data/mmio は登録時、stack は thread_stack_static_ok で検査済み。共有窓は context ごとなので毎回見る。
     if (c.region_limit != 0) {
       const uintptr_t mk_lo = reinterpret_cast<uintptr_t>(&shizuku_c6_stage1_pma_ready);
       const uintptr_t mk_hi = mk_lo + sizeof(shizuku_c6_stage1_pma_ready);
@@ -612,15 +611,6 @@ SHIZUKU_HOT void context_to_frame(arch::context_t &c) {
       shadow.fixed_code_limit = code_limit;
       shadow.fixed_region_base = c.region_base;
       shadow.fixed_region_limit = c.region_limit;
-    }
-
-    // オブジェクト固有エントリへの切替え (前計算済み 8 本の CSR のみ書込み、固定エントリは触らない)。
-    // CALL / RETURN の切替え (enter_u_object / switch_object_pmp) はここで書くので、U へ戻る書込みは
-    // 1 往復につきここ 1 回だけ。今の bounds が入っているなら書かない。
-    if (__builtin_expect(shadow.bounds != bounds || shadow.epoch != bounds->pmp_epoch, 1)) {
-      shizuku::chips::esp32_c6::pmp_controller::switch_to_precomputed(bounds->precomputed);
-      shadow.bounds = bounds;
-      shadow.epoch = bounds->pmp_epoch;
     }
 
     // スタック窓の適用 (pmpaddr4/5: TOR)。shadow と比べ、違うときだけ書く。
@@ -652,6 +642,9 @@ extern "C" void shizuku_c6_mark_boot_phase(uint32_t phase) {
     stack_diag_init();
     trap_probe_interval_count = 0u;
     s_pmp_shadow = {};
+#if defined(SHIZUKU_C6_UMODE)
+    c6_bounds_table::invalidate(0);
+#endif
     shizuku_c6_boot_marker_magic = kBootMarkerMagic;
     return;
   }
@@ -1357,13 +1350,7 @@ bool plic_vector_mode::thread_stack_bounds(uintptr_t &base, uintptr_t &limit) {
 
 bool plic_vector_mode::user_stack_bounds(uint32_t object_id, uintptr_t &base, uintptr_t &limit) {
 #if defined(SHIZUKU_C6_UMODE)
-  const c6_stage1_object_bounds *bounds = nullptr;
-  if (g_c6_stage1_u_bounds.owner_id != 0 && object_id == g_c6_stage1_u_bounds.owner_id) {
-    bounds = &g_c6_stage1_u_bounds;
-  } else if (g_c6_stage1_driver_bounds.owner_id != 0 && object_id == g_c6_stage1_driver_bounds.owner_id) {
-    bounds = &g_c6_stage1_driver_bounds;
-  }
-  if (bounds == nullptr)
+  if (!c6_bounds_table::enterable(object_id))
     return false;
   auto &thread = shizuku::kernel_instance.current_thread();
   if (thread.stk.stack_lo == 0 || thread.stk.stack_hi <= thread.stk.stack_lo)
@@ -1378,15 +1365,9 @@ bool plic_vector_mode::user_stack_bounds(uint32_t object_id, uintptr_t &base, ui
 }
 void plic_vector_mode::switch_object_pmp(uint32_t object_id) {
 #if defined(SHIZUKU_C6_UMODE)
-  const c6_stage1_object_bounds *bounds = nullptr;
-  if (g_c6_stage1_u_bounds.owner_id != 0 && object_id == g_c6_stage1_u_bounds.owner_id) {
-    bounds = &g_c6_stage1_u_bounds;
-  } else if (g_c6_stage1_driver_bounds.owner_id != 0 && object_id == g_c6_stage1_driver_bounds.owner_id) {
-    bounds = &g_c6_stage1_driver_bounds;
-  }
-  if (bounds == nullptr) stop(0xE004); // unknown caller window must never retain stale PMP state
-  // 固有エントリは U へ戻る直前の context_to_frame が current_object() の bounds で書く (同じ object)。
-  // ここでは書かない: 1 回の RETURN で同じ 8 本と fence を 2 回書いていた。
+  if (!c6_bounds_table::enterable(object_id)) stop(0xE004); // unknown caller window must never retain stale PMP state
+  // 固有エントリは U へ戻る直前の context_to_frame が current_object() の範囲で書く (同じ object)。
+  // ここでは書かない。
 #else
   (void)object_id;
 #endif
@@ -1396,15 +1377,9 @@ template <class Context, class Frame>
 void plic_vector_mode::enter_u_object(Context &context, Frame &frame, uint32_t callee_id) {
 #if defined(SHIZUKU_C6_UMODE)
   (void)context;
-  const c6_stage1_object_bounds *bounds = nullptr;
-  if (g_c6_stage1_u_bounds.owner_id != 0 && callee_id == g_c6_stage1_u_bounds.owner_id) {
-    bounds = &g_c6_stage1_u_bounds;
-  } else if (g_c6_stage1_driver_bounds.owner_id != 0 && callee_id == g_c6_stage1_driver_bounds.owner_id) {
-    bounds = &g_c6_stage1_driver_bounds;
-  }
-  if (bounds != nullptr) {
-    // 固有 PMP は書かない: U へ戻る直前の context_to_frame が current_object() (= callee) の bounds で書く。
-    frame.ra = bounds->u_return_trampoline;
+  if (c6_bounds_table::enterable(callee_id)) {
+    // 固有 PMP は書かない: U へ戻る直前の context_to_frame が current_object() (= callee) の範囲で書く。
+    frame.ra = c6_bounds_table::user_entry_of(callee_id);
     frame.reserved0 = shizuku::kernel_instance.current_thread().stk.cur_win_hi;
     frame.reserved1 = reinterpret_cast<uintptr_t>(shizuku_c6_kernel_stack + sizeof(shizuku_c6_kernel_stack));
     frame.mcause = RV32_TAG_U_ENTRY;

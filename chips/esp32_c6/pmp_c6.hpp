@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstddef>
 #include "arch/riscv/pmp.hpp"
+#include "shizuku/object_bounds.hpp"
 
 namespace shizuku::chips::esp32_c6 {
 
@@ -62,31 +63,6 @@ inline constexpr pmp_precomputed_csr precompute_object_pmp(
 
   return csr;
 }
-
-struct c6_stage1_object_bounds {
-  uint32_t owner_id = 0;
-  uintptr_t code_base = 0;
-  uintptr_t code_limit = 0;
-  uintptr_t data_base = 0;
-  uintptr_t data_limit = 0;
-  uintptr_t u_return_trampoline = 0;
-  c6_stage1_role role = c6_stage1_role::App;
-  uintptr_t mmio_base = 0;
-  uintptr_t mmio_limit = 0;
-  pmp_precomputed_csr precomputed{};
-  // precomputed を作り直すたびに進める版。trap 側の「今入っている固有 PMP」cache は
-  // (bounds, pmp_epoch) の組で照合するので、同じ bounds の中身を書き換えても古い窓が残らない。
-  uint32_t pmp_epoch = 0;
-  // bounds だけで決まる U 復帰前の検査が通った版。pmp_epoch と一致していれば検査を省く。
-  // 初期値は到達しえない値にして、update_precomputed() 前の bounds を通さない。
-  uint32_t static_ok_epoch = 0xFFFFFFFFu;
-
-  constexpr void update_precomputed() noexcept {
-    precomputed = precompute_object_pmp(
-        data_base, data_limit, role, mmio_base, mmio_limit);
-    pmp_epoch = pmp_epoch + 1u;
-  }
-};
 
 // オブジェクト所有者の検証述語:
 // 信頼された M-mode が設定した登録済み owner_id (!= 0) と、
@@ -811,6 +787,34 @@ inline bool install_hp_mem_policy(uintptr_t iram_low, uintptr_t iram_text_end, u
 #endif
 }
 }  // namespace pma_c6
+
+// 共通の表が持つ C6 の image: 固有エントリの CSR 値と、U へ戻るたびに見る code の範囲 (行は 32B)。
+struct c6_object_image {
+  pmp_precomputed_csr csr{};
+  uintptr_t code_base = 0;
+  uintptr_t code_limit = 0;
+};
+
+// object の範囲 → PMP 固有エントリの値。登録のときだけ呼ぶ。[marker_lo, marker_hi) は U が読み書き
+// してはならない PMA ready marker。MMIO を許すかは呼び手 (object_bounds_table::set) が属性で確かめている。
+inline bool encode_c6_object_image(const shizuku::object_bounds &value, uintptr_t marker_lo,
+                                   uintptr_t marker_hi, c6_object_image &image) noexcept {
+  const auto &code = value.code;
+  if (code.base == 0 || code.limit <= code.base) return false;
+  if (pmp_controller::ranges_overlap(code.base, code.limit, marker_lo, marker_hi)) return false;
+  for (const auto *range : {&value.data, &value.mmio}) {
+    if (range->limit != 0 &&
+        pmp_controller::ranges_overlap(range->base, range->limit, marker_lo, marker_hi))
+      return false;
+  }
+  const bool device = (value.attributes & shizuku::BOUNDS_DEVICE_ACCESS) != 0;
+  image.csr = precompute_object_pmp(value.data.base, value.data.limit,
+                                    device ? c6_stage1_role::Driver : c6_stage1_role::App,
+                                    value.mmio.base, value.mmio.limit);
+  image.code_base = code.base;
+  image.code_limit = code.limit;
+  return true;
+}
 
 } // namespace shizuku::chips::esp32_c6
 

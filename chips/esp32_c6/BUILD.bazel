@@ -62,6 +62,7 @@ cc_library(
     includes = ["."],
     deps = [
         "//arch/riscv:pmp",
+        "//:arch_headers",
     ],
 )
 
