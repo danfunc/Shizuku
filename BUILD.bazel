@@ -585,3 +585,9 @@ cc_library(
         "//modules/led_blink:led_blink",
     ],
 )
+
+cc_test(
+    name = "armv8m_fp_frame_test",
+    srcs = ["tests/armv8m_fp_frame_test.cpp"],
+    deps = [":internal_headers"],
+)

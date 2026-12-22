@@ -1,5 +1,6 @@
 #ifndef SHIZUKU_ARMV8M_SVC_HPP
 #define SHIZUKU_ARMV8M_SVC_HPP
+#include "shizuku/armv8m_fp_frame.hpp"
 #include "shizuku/armv8m_resume.hpp"
 #include "shizuku/kernel_object.hpp"
 #include "shizuku/service_profile.hpp"
@@ -372,25 +373,17 @@ extern "C" SHIZUKU_SVC_RAM __attribute__((used)) uint32_t shizuku_armv8m_svc_fp(
   dispatch(exc_return, psp, core);
   // 同じ活性化へ戻るなら、拡張フレームのまま (FP の中身はそのまま)。
   if (thread.call_stack.depth == depth && thread.call_stack.top == top) return exc_return;
-  if ((context->exc_return & 0x10u) == 0) {
+  const auto act = armv8m_fp_frame::choose(context->exc_return, fp_result,
+                                           thread.call_stack.depth < depth);
+  if (act != armv8m_fp_frame::action::KEEP) {
     auto *words = reinterpret_cast<uint32_t *>(context->sp);
-    if (fp_result && thread.call_stack.depth < depth) {
+    if (act == armv8m_fp_frame::action::SCRUB_RESULT) {
       // float / double の戻り: s0 / s1 (語 8, 9) 以外の s2-s15, FPSCR, 予約語を消す。
-      for (unsigned i = 10; i < 26; ++i) {
-        words[i] = 0;
-        __asm__ volatile("" ::: "memory"); // memset (flash) 呼出しへ書き戻させない
-      }
+      armv8m_fp_frame::scrub_result(words);
     } else {
       // 呼び先への入場、または呼び元への戻り: 8 語をこの活性化の SP の直下へ移し、基本フレームで復帰する。
-      // 復帰後の SP は変わらない (拡張 104B の上端 = 基本フレームの上端、xPSR bit9 もそのまま)。
-      constexpr unsigned fp_words = 18;
-      for (unsigned i = 0; i < 8; ++i) words[fp_words + i] = words[i];
-      for (unsigned i = 0; i < fp_words; ++i) {
-        words[i] = 0;
-        __asm__ volatile("" ::: "memory");
-      }
-      context->sp = reinterpret_cast<ARCH::exception_frame_t *>(words + fp_words);
-      context->exc_return |= 0x10u;
+      context->sp = reinterpret_cast<ARCH::exception_frame_t *>(armv8m_fp_frame::compact(words));
+      context->exc_return |= armv8m_fp_frame::EXC_FTYPE;
       asm volatile("msr psp, %0" :: "r"(context->sp) : "memory");
     }
   }
