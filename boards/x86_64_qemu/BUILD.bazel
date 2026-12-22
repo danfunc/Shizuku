@@ -24,7 +24,9 @@ cc_binary(
         "//arch/x86_64:frame_allocator",
         "//arch/x86_64:gdt",
         "//arch/x86_64:idt",
+        "//arch/x86_64:lapic",
         "//arch/x86_64:paging",
+        "//arch/x86_64:pic8259",
         "//arch/x86_64:serial_com1",
     ],
 )
