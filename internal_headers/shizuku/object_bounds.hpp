@@ -2,6 +2,7 @@
 #define SHIZUKU_OBJECT_BOUNDS_HPP
 
 #include <array>
+#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -193,6 +194,13 @@ template <class Window, unsigned Count, class Acquire, class Load, class Apply>
   programmed = UINT32_MAX;
 }
 
+template <size_t Count>
+constexpr std::array<void (*)(), Count> filled_entries(void (*value)()) {
+  std::array<void (*)(), Count> entries{};
+  for (auto &entry : entries) entry = value;
+  return entries;
+}
+
 } // namespace shizuku::object_bounds_detail
 
 namespace shizuku {
@@ -271,6 +279,28 @@ public:
 
   // 保護レジスタを別の手段で書いた (消した) 後に呼ぶ。
   static void invalidate(uint32_t core) { programmed_id[core] = kNone; }
+
+  // ---- object ごとの U 側入口 (HAS_OBJECT_USER_ENTRY の構成だけが使う) ----
+  // 行数は 2 の冪: 速い経路の添字 id & (kEntrySlots-1) に範囲検査の枝を足さないため。
+  // id < N だけを登録できるので別名の衝突は起きない。未登録の行は ARCH::DEFAULT_USER_ENTRY。
+  // 登録は特権の setup だけが、そのオブジェクトの走る前に行う (1 語の書込みだけ)。
+  static constexpr size_t kEntrySlots = std::bit_ceil(N);
+  // 変数 template: 入口を持たない arch では実体化しない。
+  template <class A = ARCH>
+  static inline std::array<void (*)(), kEntrySlots> user_entry =
+      object_bounds_detail::filled_entries<kEntrySlots>(A::DEFAULT_USER_ENTRY);
+
+  // entry == 0 で既定へ戻す。
+  static bool set_user_entry(uint32_t id, uintptr_t entry) {
+    static_assert(ARCH::HAS_OBJECT_USER_ENTRY);
+    if (id >= N) return false;
+    user_entry<>[id] = entry == 0 ? ARCH::DEFAULT_USER_ENTRY : reinterpret_cast<void (*)()>(entry);
+    return true;
+  }
+  [[gnu::always_inline]] static inline uintptr_t user_entry_of(uint32_t id) {
+    static_assert(ARCH::HAS_OBJECT_USER_ENTRY);
+    return reinterpret_cast<uintptr_t>(user_entry<>[id & (kEntrySlots - 1u)]);
+  }
 
 private:
   [[gnu::always_inline]] static inline uint32_t load(const uint32_t &word) {

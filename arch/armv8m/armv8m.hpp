@@ -643,26 +643,19 @@ public:
   // SRAM 上の複製へ向けられる。登録のないオブジェクトは従来どおり flash の call_entry (初期値)。
   // return_stub のアドレスはカーネルは持たない: call_entry が同じ image 内の return_stub を自分で lr に置く
   // (戻りは RETURN_STUB_MARKER つきの svc で検出する。stub のアドレスでは判定しない)。
-  // 添字は id & (kStubSlots-1): 範囲検査の枝を hot path から外すため 2 の冪。id < kMaxObjectWindows
-  // (= OBJECT_COUNT 以下) が前提で、登録も同じ範囲にしか受け付けないので別名衝突は起きない。
-  // 表はカーネルの SRAM にあり U からは見えない。登録は特権の setup だけが、そのオブジェクトの走る前に行う。
-  static constexpr uint32_t kStubSlots = 128;
-  static_assert(kMaxObjectWindows <= kStubSlots);
-  struct entry_slot {
-    void (*call_entry)() = &shizuku_armv8m_call_entry;
-  };
-  static inline entry_slot s_entry_slots[kStubSlots] = {};
+  // 表は共通側 (bounds_table の user_entry)。カーネルの SRAM にあり U からは見えない。
+  static constexpr void (*DEFAULT_USER_ENTRY)() = &shizuku_armv8m_call_entry;
 
   // set_entry の「lr == return_stub()」枝と同じ書出し (pc = call_entry, lr = 本当の入口) を、呼び先 id の
   // 専用 call_entry で行う。呼び先を知っている呼び出し側 (enter_in_place / do_call) が使う。
   template <class Frame>
   [[gnu::always_inline]] static inline void set_entry_for_object(Frame &frame, uintptr_t pc,
                                                                  uint32_t callee_id) {
-    frame.pc = (uint32_t)(uintptr_t)s_entry_slots[callee_id & (kStubSlots - 1u)].call_entry;
+    frame.pc = (uint32_t)bounds_table::user_entry_of(callee_id);
     frame.lr = (uint32_t)pc;
   }
   static uintptr_t object_call_entry(uint32_t object_id) {
-    return (uintptr_t)s_entry_slots[object_id & (kStubSlots - 1u)].call_entry;
+    return bounds_table::user_entry_of(object_id);
   }
   // image の大きさ (コピー先が最低限持つバイト数) と、image 内の call_entry / return_stub の位置。
   static size_t stub_image_bytes() {
@@ -696,23 +689,20 @@ public:
   static bool register_object_stubs(uint32_t object_id, const void *dest) {
     if (object_id >= kMaxObjectWindows || dest == nullptr || ((uintptr_t)dest & 3u) != 0)
       return false;
-    s_entry_slots[object_id].call_entry = reinterpret_cast<void (*)()>(
-        ((uintptr_t)dest + stub_image_call_entry_offset()) | 1u);
-    return true;
+    return bounds_table::set_user_entry(
+        object_id, ((uintptr_t)dest + stub_image_call_entry_offset()) | 1u);
   }
   static bool install_object_stubs(uint32_t object_id, void *dest, size_t bytes) {
     if (object_id >= kMaxObjectWindows) return false;
     return copy_stub_image(dest, bytes) && register_object_stubs(object_id, dest);
   }
   static void uninstall_object_stubs(uint32_t object_id) {
-    if (object_id < kMaxObjectWindows)
-      s_entry_slots[object_id].call_entry = &shizuku_armv8m_call_entry;
+    bounds_table::set_user_entry(object_id, 0);
   }
 #if SHIZUKU_RP2350_SVC_INLINE_CNT
   static bool register_inline_cnt_stub(uint32_t object_id, void (*call_entry)()) {
-    if (object_id >= kMaxObjectWindows || call_entry == nullptr) return false;
-    s_entry_slots[object_id & (kStubSlots - 1u)].call_entry = call_entry;
-    return true;
+    return call_entry != nullptr &&
+           bounds_table::set_user_entry(object_id, reinterpret_cast<uintptr_t>(call_entry));
   }
 #endif
   // region 2..5 (stack / data / MMIO / 貸与窓) にいま張ってある (RBAR, RLAR) も core ごとに覚え、

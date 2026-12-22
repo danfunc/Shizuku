@@ -78,6 +78,15 @@ int main() {
   assert(A::object_call_entry(7) == flash_default);
   assert(!A::install_object_stubs(static_cast<uint32_t>(A::kMaxObjectWindows), area, sizeof(area)));
 
+  // 共通の表の口: 範囲外は拒否、登録した id だけ変わり、0 で既定へ戻る。
+  using table = A::bounds_table;
+  assert(!table::set_user_entry(static_cast<uint32_t>(table::kRows), 0x20002001u));
+  assert(table::set_user_entry(8, 0x20002001u));
+  assert(table::user_entry_of(8) == 0x20002001u);
+  assert(table::user_entry_of(9) == flash_default);
+  assert(table::set_user_entry(8, 0));
+  assert(table::user_entry_of(8) == flash_default);
+
   // 解除で既定へ戻る。範囲外の解除は何もしない。
   A::uninstall_object_stubs(5);
   A::uninstall_object_stubs(static_cast<uint32_t>(A::kMaxObjectWindows));
