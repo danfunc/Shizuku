@@ -6,7 +6,9 @@
 #include "arch/x86_64/frame_allocator.hpp"
 #include "arch/x86_64/gdt.hpp"
 #include "arch/x86_64/idt.hpp"
+#include "arch/x86_64/lapic.hpp"
 #include "arch/x86_64/paging.hpp"
+#include "arch/x86_64/pic8259.hpp"
 #include "arch/x86_64/serial_com1.hpp"
 #include "boards/x86_64_qemu/isa_debug_exit.hpp"
 
@@ -29,7 +31,9 @@ namespace cpu = shizuku::arch::x86_64::cpu;
 namespace frames = shizuku::arch::x86_64::frames;
 namespace gdt = shizuku::arch::x86_64::gdt;
 namespace idt = shizuku::arch::x86_64::idt;
+namespace lapic = shizuku::arch::x86_64::lapic;
 namespace paging = shizuku::arch::x86_64::paging;
+namespace pic8259 = shizuku::arch::x86_64::pic8259;
 namespace qemu = shizuku::boards::x86_64_qemu;
 
 [[noreturn]] void on_fatal_exception() {
@@ -177,7 +181,7 @@ extern "C" [[noreturn]] void shizuku_x86_64_kmain(
         .bss_start = reinterpret_cast<uint64_t>(__bss_start),
         .bss_end = reinterpret_cast<uint64_t>(__bss_end),
     };
-    const uint64_t lapic_base = cpu::rdmsr(cpu::kMsrIa32ApicBase) & UINT64_C(0xFFFFF000);
+    const uint64_t lapic_base = lapic::base_phys_addr();
     const paging::InitResult pg = paging::init_identity(boot_info, sections, lapic_base);
     if (!pg.nx_supported) {
         fail_boot("CPUID NX bit not supported");
@@ -202,6 +206,22 @@ extern "C" [[noreturn]] void shizuku_x86_64_kmain(
     if (!pg.smep_enabled || !pg.smap_enabled) {
         com1::write_str("paging: SMEP/SMAP not fully supported on this CPU; left disabled where absent\n");
     }
+
+    pic8259::disable_all();
+    if (!lapic::init()) {
+        fail_boot("LAPIC init failed");
+    }
+    const uint32_t ticks_per_10ms = lapic::calibrate_pit_10ms();
+    if (ticks_per_10ms == 0) {
+        fail_boot("LAPIC PIT calibration returned zero");
+    }
+    com1::write_str("lapic: base=");
+    com1::write_hex64(lapic_base);
+    com1::write_str(" ticks_per_10ms=");
+    com1::write_dec64(ticks_per_10ms);
+    com1::write_str(" timer_vec=");
+    com1::write_hex64(lapic::kTimerVector);
+    com1::write_str("\n");
 
     com1::write_str("SHIZUKU_STAGE_A_PASS\n");
     qemu::exit_qemu(qemu::kQemuExitSuccessCode);

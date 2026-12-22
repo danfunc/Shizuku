@@ -77,3 +77,21 @@ cc_library(
         ":frame_allocator",
     ],
 )
+
+cc_library(
+    name = "pic8259",
+    hdrs = ["pic8259.hpp"],
+    deps = [":port_io"],
+)
+
+cc_library(
+    name = "lapic",
+    srcs = ["lapic.cpp"],
+    hdrs = ["lapic.hpp"],
+    deps = [
+        ":cpu",
+        ":idt",
+        ":port_io",
+        ":trap_frame",
+    ],
+)
