@@ -23,16 +23,16 @@ struct [[gnu::packed]] Gdtr {
 static_assert(sizeof(Tss64) == 104, "64-bit TSS must be 104 bytes");
 static_assert(sizeof(Gdtr) == 10, "64-bit GDTR must be 10 bytes");
 
-alignas(16) uint8_t g_ist1_stack[kIstStackSize];  // #DF
-alignas(16) uint8_t g_ist2_stack[kIstStackSize];  // NMI
-alignas(16) uint8_t g_ist3_stack[kIstStackSize];  // #MC
-alignas(16) uint8_t g_ist4_stack[kIstStackSize];  // int 0x80 syscall
-alignas(16) uint8_t g_ist5_stack[kIstStackSize];  // LAPIC timer preemption
-alignas(16) uint8_t g_rsp0_stack[kIstStackSize];  // RSP0: non-IST entry from CPL3
+[[gnu::section(".bss.supervisor")]] alignas(16) uint8_t g_ist1_stack[kIstStackSize];  // #DF
+[[gnu::section(".bss.supervisor")]] alignas(16) uint8_t g_ist2_stack[kIstStackSize];  // NMI
+[[gnu::section(".bss.supervisor")]] alignas(16) uint8_t g_ist3_stack[kIstStackSize];  // #MC
+[[gnu::section(".bss.supervisor")]] alignas(16) uint8_t g_ist4_stack[kIstStackSize];  // int 0x80 syscall
+[[gnu::section(".bss.supervisor")]] alignas(16) uint8_t g_ist5_stack[kIstStackSize];  // LAPIC timer preemption
+[[gnu::section(".bss.supervisor")]] alignas(16) uint8_t g_rsp0_stack[kIstStackSize];  // RSP0: non-IST entry from CPL3
 
-alignas(16) Tss64 g_tss{};
-alignas(16) uint64_t g_gdt[7]{};
-Gdtr g_gdtr{};
+[[gnu::section(".bss.supervisor")]] alignas(16) Tss64 g_tss{};
+[[gnu::section(".bss.supervisor")]] alignas(16) uint64_t g_gdt[7]{};
+[[gnu::section(".bss.supervisor")]] Gdtr g_gdtr{};
 
 uint64_t stack_top(const uint8_t (&buf)[kIstStackSize]) {
     return (reinterpret_cast<uint64_t>(buf) + kIstStackSize) & ~UINT64_C(0xF);
@@ -85,6 +85,10 @@ void set_rsp0(uint64_t new_rsp0) {
 
 uint64_t rsp0() {
     return g_tss.rsp[0];
+}
+
+uint64_t supervisor_probe_address() {
+    return reinterpret_cast<uint64_t>(g_gdt);
 }
 
 StackRange exception_stack_range() {

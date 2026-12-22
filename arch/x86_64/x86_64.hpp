@@ -123,11 +123,25 @@ public:
     }
   }
 
+  static constexpr uint64_t kArgs4 =
+      shizuku::arch::x86_64::policy::kKeepRdi |
+      shizuku::arch::x86_64::policy::kKeepRsi |
+      shizuku::arch::x86_64::policy::kKeepRdx |
+      shizuku::arch::x86_64::policy::kKeepRcx;
+
+  /* Only meaningful after set_entry; see policy::scrub_user_entry. */
+  [[gnu::always_inline]] static inline void keep_arguments(
+      exception_frame_t& frame,
+      uint64_t registers) {
+    frame.vector |= registers;
+  }
+
   static void set_args(exception_frame_t& frame, const uintptr_t* args) {
     frame.rdi = args[0];
     frame.rsi = args[1];
     frame.rdx = args[2];
     frame.rcx = args[3];
+    keep_arguments(frame, kArgs4);
   }
 
   static void set_handler_args(exception_frame_t& frame,
@@ -135,12 +149,14 @@ public:
                                uintptr_t) {
     set_args(frame, args);
     frame.r8 = args[4];
+    keep_arguments(frame, shizuku::arch::x86_64::policy::kKeepR8);
   }
 
   [[gnu::always_inline]] static inline void set_method_argument(
       exception_frame_t& frame,
       uintptr_t argument) {
     frame.rdi = argument;
+    keep_arguments(frame, shizuku::arch::x86_64::policy::kKeepRdi);
   }
 
   [[gnu::always_inline]] static inline void move_descriptor_arguments(
@@ -157,6 +173,8 @@ public:
     frame.rcx = a3;
     frame.r8 = a4;
     frame.r9 = a5;
+    keep_arguments(frame, kArgs4 | shizuku::arch::x86_64::policy::kKeepR8 |
+                              shizuku::arch::x86_64::policy::kKeepR9);
   }
 
   static void set_result(exception_frame_t& frame,
@@ -181,6 +199,7 @@ public:
     frame.rsp = sp;
     frame.rip = pc;
     frame.rflags = shizuku::arch::x86_64::policy::normalize_rflags(frame.rflags);
+    frame.vector = shizuku::arch::x86_64::policy::kEntryMark;
   }
 
   static uintptr_t return_stub() {
@@ -245,7 +264,8 @@ public:
       bool scrub) {
     namespace gdt = shizuku::arch::x86_64::gdt;
     exception_frame_t* frame = &context.frame;
-    if (scrub) {
+    /* A privileged callee's registers must not reach a U caller. */
+    if (scrub || (!privileged && (frame->cs & 3ULL) == 0)) {
       frame->r15 = 0;
       frame->r14 = 0;
       frame->r13 = 0;
@@ -380,6 +400,22 @@ public:
   }
 
   static bool current_priv();
+
+  /* The one place that decides which memory the kernel may touch on behalf of
+   * CPL3 code. Stage D3 replaces the page predicate behind these two. */
+  static bool user_range_allowed(uintptr_t address, uintptr_t bytes, bool write);
+  static bool user_string_allowed(uintptr_t address, uintptr_t max_bytes);
+  static bool caller_may_access(const context_t& context,
+                                uintptr_t address,
+                                uintptr_t bytes,
+                                bool write) {
+    return context.privileged || user_range_allowed(address, bytes, write);
+  }
+  /* A supervisor-only address for the unprivileged deny test. */
+  static uintptr_t forbidden_probe_address() {
+    return static_cast<uintptr_t>(
+        shizuku::arch::x86_64::gdt::supervisor_probe_address());
+  }
   /* bit0 = CPL3. Readable from any ring. */
   static uint32_t control_register() {
     uint16_t cs = 0;

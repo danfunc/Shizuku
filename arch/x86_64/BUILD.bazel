@@ -34,6 +34,7 @@ cc_library(
 cc_library(
     name = "trap_policy",
     hdrs = ["trap_policy.hpp"],
+    deps = [":trap_frame"],
 )
 
 cc_library(

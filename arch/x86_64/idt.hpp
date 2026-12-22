@@ -9,6 +9,8 @@ namespace shizuku::arch::x86_64::idt {
 
 using IrqHandler = void (*)(TrapFrame*);
 using FatalHandler = void (*)();
+/* Takes an exception raised at CPL3; must not return. */
+using UserFaultHandler = void (*)(TrapFrame*, uint64_t cr2);
 
 struct ExceptionRecord {
     uint64_t caught;
@@ -30,6 +32,8 @@ struct ExceptionExpectation {
 
 void init();
 void set_fatal_handler(FatalHandler fn);
+void set_user_fault_handler(UserFaultHandler fn);
+uint64_t table_address();
 void register_irq_handler(uint8_t vector, IrqHandler fn);
 void set_raw_gate(uint8_t vector, uint64_t handler, uint8_t ist, uint8_t dpl);
 void set_present(uint8_t vector, bool present);
