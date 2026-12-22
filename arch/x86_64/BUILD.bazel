@@ -116,3 +116,17 @@ cc_library(
         "//:arch_headers",
     ],
 )
+
+cc_library(
+    name = "freestanding_rt",
+    srcs = ["freestanding_rt.cpp"],
+    alwayslink = True,
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+)
+
+cc_library(
+    name = "softfp",
+    srcs = ["softfp.cpp"],
+    alwayslink = True,
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+)
