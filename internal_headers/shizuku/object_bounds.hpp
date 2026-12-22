@@ -19,6 +19,7 @@ concept protection_capabilities_declared = requires {
   requires std::same_as<decltype(A::PROTECTION_GRANULE_BYTES), const uint32_t>;
   requires std::same_as<decltype(A::HAS_OBJECT_CODE_RANGE), const bool>;
   requires std::same_as<decltype(A::HAS_OBJECT_USER_ENTRY), const bool>;
+  requires std::same_as<decltype(A::REBUILDS_UNPRIVILEGED_RESUME_FRAME), const bool>;
   requires std::same_as<decltype(A::GRANT_ACCESS), const grant_access>;
   requires std::same_as<decltype(A::GRANT_ROUNDS_OUTWARD), const bool>;
   requires std::same_as<decltype(A::GRANT_CLEARED_BY_RESUME_FRAME), const bool>;
@@ -57,7 +58,7 @@ concept protection_backend =
      requires(typename A::exception_frame_t &frame, uintptr_t pc, uint32_t id) {
        { A::set_entry_for_object(frame, pc, id) } -> std::same_as<void>;
      }) &&
-    (!A::HAS_OBJECT_CODE_RANGE ||
+    (!A::REBUILDS_UNPRIVILEGED_RESUME_FRAME ||
      requires(typename A::exception_frame_t &frame, uintptr_t sp, uintptr_t top, bool scrub) {
        { A::trusted_stack_top() } -> std::same_as<uintptr_t>;
        { A::set_unprivileged_resume_metadata(frame, sp, top, scrub) } -> std::same_as<void>;

@@ -61,6 +61,7 @@ static_assert(arch::HAS_STACK_WINDOW == false);
 #endif
 static_assert(arch::GRANT_CLEARED_BY_RESUME_FRAME == false);
 static_assert(arch::OBJECT_WINDOW_AT_RESUME == false);
+static_assert(arch::REBUILDS_UNPRIVILEGED_RESUME_FRAME == true);
 static_assert(arch::STACK_WINDOW_ALIGN == 8u);
 static_assert(arch::RESTRICT_UNPRIVILEGED_CREATE == true);
 static_assert(shizuku::concepts::board_requires<board>,

@@ -1084,6 +1084,7 @@ void test_multicore_isolation() {
 struct metadata_arch : BaseArch {
   static constexpr bool OBJECT_WINDOW_AT_RESUME = true;
   static constexpr bool HAS_OBJECT_CODE_RANGE = true;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = true;
   static inline unsigned metadata_calls = 0;
   static inline uintptr_t last_ret_sp = 0;
   static inline bool last_scrub = false;

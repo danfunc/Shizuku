@@ -29,6 +29,7 @@ struct ct { static constexpr bool HAS_STACK_WINDOW = true; };
 struct ok_unprot {
   using context_t = cf;
   using exception_frame_t = f;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr bool HAS_OBJECT_PROTECTION = false;
   static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
@@ -44,6 +45,7 @@ struct ok_unprot {
 struct ok_prot {
   using context_t = cf;
   using exception_frame_t = f;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr bool HAS_OBJECT_PROTECTION = true;
   static constexpr uint32_t PROTECTION_GRANULE_BYTES = 32u;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
@@ -87,6 +89,10 @@ expect_fail missing_decl \
 
 expect_fail missing_fn \
   'struct bad : ok_prot { static void switch_caller_protection() = delete; }; template struct shizuku::protection_check<bad, true>;' \
+  '能力を宣言し、有るなら関数も用意すること'
+
+expect_fail missing_rebuild_fn \
+  'struct bad : ok_unprot { static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = true; }; template struct shizuku::protection_check<bad, false>;' \
   '能力を宣言し、有るなら関数も用意すること'
 
 expect_fail required_mismatch \

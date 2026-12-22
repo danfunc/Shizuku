@@ -204,6 +204,7 @@ public:
   static constexpr uint32_t PROTECTION_GRANULE_BYTES = 256;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
   static constexpr bool HAS_OBJECT_USER_ENTRY = false;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr grant_access GRANT_ACCESS = grant_access::READ_ONLY;
   static constexpr bool GRANT_ROUNDS_OUTWARD = false;
   static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = true;

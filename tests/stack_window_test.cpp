@@ -215,6 +215,7 @@ struct test_fake_arch {
   static constexpr bool HAS_OBJECT_PROTECTION = false;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
   static constexpr bool HAS_OBJECT_USER_ENTRY = false;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
   static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
   static constexpr uintptr_t CALL_RECORD_OFFSET = 0;
@@ -962,6 +963,7 @@ struct nowin_arch {
   static constexpr bool HAS_OBJECT_PROTECTION = false;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
   static constexpr bool HAS_OBJECT_USER_ENTRY = false;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
   static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
   static constexpr uintptr_t CALL_RECORD_OFFSET = 0;

@@ -363,6 +363,9 @@ public:
       HAS_OBJECT_PROTECTION ? PMP_GRANULE_BYTES : 0u;
   static constexpr bool HAS_OBJECT_CODE_RANGE = IntMode::HAS_OBJECT_CODE_RANGE;
   static constexpr bool HAS_OBJECT_USER_ENTRY = IntMode::HAS_OBJECT_USER_ENTRY;
+  // 非特権へ戻るフレームの特権 (MPP) と掃除の種別を台帳から作り直す (set_unprivileged_resume_metadata)。
+  // PMP の有無に依らず、この frame 形式を使う限り必要。
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = true;
   static constexpr grant_access GRANT_ACCESS = IntMode::GRANT_ACCESS;
   static constexpr bool GRANT_ROUNDS_OUTWARD = IntMode::GRANT_ROUNDS_OUTWARD;
   static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;

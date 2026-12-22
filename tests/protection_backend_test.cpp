@@ -1,4 +1,4 @@
-// コンパイル時検証: protection_backend / protection_config_ok の要件と 4 arch の全 11 能力値。
+// コンパイル時検証: protection_backend / protection_config_ok の要件と 4 arch の全 12 能力値。
 #include <cstdint>
 
 #include "arch/armv6m/armv6m.hpp"
@@ -18,7 +18,7 @@ using shizuku::protection_backend;
 using shizuku::protection_config_ok;
 
 // ---------------------------------------------------------------------------
-// 1. 4 arch の全 11 能力値を設計案 3 節の表どおり static_assert で固定する
+// 1. 4 arch の全 12 能力値を設計案 3 節の表どおり static_assert で固定する
 // ---------------------------------------------------------------------------
 #if defined(__ARM_ARCH_8M_MAIN__) || !defined(__APPLE__)
 using v8m = shizuku::archs::armv8m_rp2350;
@@ -33,6 +33,7 @@ static_assert(v8m::GRANT_ACCESS == grant_access::READ_ONLY);
 static_assert(v8m::GRANT_ROUNDS_OUTWARD == true);
 static_assert(v8m::GRANT_CLEARED_BY_RESUME_FRAME == true);
 static_assert(v8m::OBJECT_WINDOW_AT_RESUME == true);
+static_assert(v8m::REBUILDS_UNPRIVILEGED_RESUME_FRAME == false);
 static_assert(v8m::HAS_STACK_WINDOW == false);
 static_assert(v8m::context_t::HAS_STACK_WINDOW == false);
 static_assert(v8m::STACK_WINDOW_ALIGN == 32u);
@@ -51,6 +52,7 @@ static_assert(v6m::GRANT_ACCESS == grant_access::READ_ONLY);
 static_assert(v6m::GRANT_ROUNDS_OUTWARD == false);
 static_assert(v6m::GRANT_CLEARED_BY_RESUME_FRAME == true);
 static_assert(v6m::OBJECT_WINDOW_AT_RESUME == false);
+static_assert(v6m::REBUILDS_UNPRIVILEGED_RESUME_FRAME == false);
 static_assert(v6m::HAS_STACK_WINDOW == false);
 static_assert(v6m::context_t::HAS_STACK_WINDOW == false);
 static_assert(v6m::STACK_WINDOW_ALIGN == 4096u);
@@ -83,6 +85,7 @@ static_assert(c6::context_t::HAS_STACK_WINDOW == false);
 #endif
 static_assert(c6::GRANT_CLEARED_BY_RESUME_FRAME == false);
 static_assert(c6::OBJECT_WINDOW_AT_RESUME == false);
+static_assert(c6::REBUILDS_UNPRIVILEGED_RESUME_FRAME == true);
 static_assert(c6::STACK_WINDOW_ALIGN == 8u);
 static_assert(c6::RESTRICT_UNPRIVILEGED_CREATE == true);
 
@@ -98,6 +101,7 @@ static_assert(c5::GRANT_ACCESS == grant_access::NONE);
 static_assert(c5::GRANT_ROUNDS_OUTWARD == false);
 static_assert(c5::GRANT_CLEARED_BY_RESUME_FRAME == false);
 static_assert(c5::OBJECT_WINDOW_AT_RESUME == false);
+static_assert(c5::REBUILDS_UNPRIVILEGED_RESUME_FRAME == true);
 static_assert(c5::HAS_STACK_WINDOW == false);
 static_assert(c5::context_t::HAS_STACK_WINDOW == false);
 static_assert(c5::STACK_WINDOW_ALIGN == 8u);
@@ -121,6 +125,7 @@ struct dummy_ctx_true {
 struct valid_protected {
   using context_t = dummy_ctx_true;
   using exception_frame_t = dummy_frame;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = true;
   static constexpr bool HAS_OBJECT_PROTECTION = true;
   static constexpr uint32_t PROTECTION_GRANULE_BYTES = 4u;
   static constexpr bool HAS_OBJECT_CODE_RANGE = true;
@@ -147,6 +152,7 @@ static_assert(!protection_config_ok<valid_protected, false>);
 struct valid_unprotected {
   using context_t = dummy_ctx_false;
   using exception_frame_t = dummy_frame;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr bool HAS_OBJECT_PROTECTION = false;
   static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
@@ -163,6 +169,15 @@ static_assert(protection_backend<valid_unprotected>);
 static_assert(protection_config_ok<valid_unprotected, false>);
 static_assert(!protection_config_ok<valid_unprotected, true>);
 
+// 保護が無くても非特権の再開フレームを作り直す型 (rv32_c5 相当)。2 関数があれば正常。
+struct valid_unprotected_rebuilds : valid_unprotected {
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = true;
+  static uintptr_t trusted_stack_top() { return 0; }
+  static void set_unprivileged_resume_metadata(exception_frame_t &, uintptr_t, uintptr_t, bool) {}
+};
+static_assert(protection_backend<valid_unprotected_rebuilds>);
+static_assert(protection_config_ok<valid_unprotected_rebuilds, false>);
+
 struct dummy_cpuid {
   static uint32_t read() noexcept { return 0; }
 };
@@ -175,11 +190,12 @@ static_assert(protection_backend<valid_core_aware>);
 static_assert(protection_config_ok<valid_core_aware, true>);
 
 // ---------------------------------------------------------------------------
-// 3. 11 項目の各宣言を 1 つ欠いた型と型誤り -> !protection_backend
+// 3. 12 項目の各宣言を 1 つ欠いた型と型誤り -> !protection_backend
 // ---------------------------------------------------------------------------
 struct miss_has_prot {
   using context_t = dummy_ctx_false;
   using exception_frame_t = dummy_frame;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
   static constexpr bool HAS_OBJECT_USER_ENTRY = false;
@@ -194,6 +210,7 @@ struct miss_has_prot {
 struct miss_granule {
   using context_t = dummy_ctx_false;
   using exception_frame_t = dummy_frame;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr bool HAS_OBJECT_PROTECTION = false;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
   static constexpr bool HAS_OBJECT_USER_ENTRY = false;
@@ -208,6 +225,7 @@ struct miss_granule {
 struct miss_code_range {
   using context_t = dummy_ctx_false;
   using exception_frame_t = dummy_frame;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr bool HAS_OBJECT_PROTECTION = false;
   static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
   static constexpr bool HAS_OBJECT_USER_ENTRY = false;
@@ -222,6 +240,7 @@ struct miss_code_range {
 struct miss_user_entry {
   using context_t = dummy_ctx_false;
   using exception_frame_t = dummy_frame;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr bool HAS_OBJECT_PROTECTION = false;
   static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
@@ -236,6 +255,7 @@ struct miss_user_entry {
 struct miss_grant_access {
   using context_t = dummy_ctx_false;
   using exception_frame_t = dummy_frame;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr bool HAS_OBJECT_PROTECTION = false;
   static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
@@ -250,6 +270,7 @@ struct miss_grant_access {
 struct miss_grant_rounds {
   using context_t = dummy_ctx_false;
   using exception_frame_t = dummy_frame;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr bool HAS_OBJECT_PROTECTION = false;
   static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
@@ -264,6 +285,7 @@ struct miss_grant_rounds {
 struct miss_grant_cleared {
   using context_t = dummy_ctx_false;
   using exception_frame_t = dummy_frame;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr bool HAS_OBJECT_PROTECTION = false;
   static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
@@ -278,6 +300,7 @@ struct miss_grant_cleared {
 struct miss_window_at_resume {
   using context_t = dummy_ctx_false;
   using exception_frame_t = dummy_frame;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr bool HAS_OBJECT_PROTECTION = false;
   static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
@@ -292,6 +315,7 @@ struct miss_window_at_resume {
 struct miss_stack_window {
   using context_t = dummy_ctx_false;
   using exception_frame_t = dummy_frame;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr bool HAS_OBJECT_PROTECTION = false;
   static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
@@ -306,6 +330,7 @@ struct miss_stack_window {
 struct miss_stack_align {
   using context_t = dummy_ctx_false;
   using exception_frame_t = dummy_frame;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr bool HAS_OBJECT_PROTECTION = false;
   static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
@@ -320,6 +345,7 @@ struct miss_stack_align {
 struct miss_restrict_create {
   using context_t = dummy_ctx_false;
   using exception_frame_t = dummy_frame;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr bool HAS_OBJECT_PROTECTION = false;
   static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
@@ -352,12 +378,31 @@ static_assert(!protection_backend<miss_restrict_create>);
 static_assert(!protection_backend<wrong_granule_type>);
 static_assert(!protection_backend<mismatch_ctx_stack_window>);
 
+// REBUILDS_UNPRIVILEGED_RESUME_FRAME の宣言だけを欠く型。
+template <class BASE> struct without_rebuild_decl {
+  using context_t = typename BASE::context_t;
+  using exception_frame_t = typename BASE::exception_frame_t;
+  static constexpr bool HAS_OBJECT_PROTECTION = BASE::HAS_OBJECT_PROTECTION;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = BASE::PROTECTION_GRANULE_BYTES;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = BASE::HAS_OBJECT_CODE_RANGE;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = BASE::HAS_OBJECT_USER_ENTRY;
+  static constexpr grant_access GRANT_ACCESS = BASE::GRANT_ACCESS;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = BASE::GRANT_ROUNDS_OUTWARD;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = BASE::GRANT_CLEARED_BY_RESUME_FRAME;
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = BASE::OBJECT_WINDOW_AT_RESUME;
+  static constexpr bool HAS_STACK_WINDOW = BASE::HAS_STACK_WINDOW;
+  static constexpr uintptr_t STACK_WINDOW_ALIGN = BASE::STACK_WINDOW_ALIGN;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = BASE::RESTRICT_UNPRIVILEGED_CREATE;
+};
+static_assert(!protection_backend<without_rebuild_decl<valid_unprotected>>);
+
 // ---------------------------------------------------------------------------
 // 4. 必要な関数を 1 つ欠いた型 -> !protection_backend
 // ---------------------------------------------------------------------------
 struct miss_encode_stack {
   using context_t = dummy_ctx_false;
   using exception_frame_t = dummy_frame;
+  static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr bool HAS_OBJECT_PROTECTION = true;
   static constexpr uint32_t PROTECTION_GRANULE_BYTES = 4u;
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
@@ -401,6 +446,15 @@ static_assert(!protection_backend<miss_entry_fn>);
 static_assert(!protection_backend<miss_kstack_top_fn>);
 static_assert(!protection_backend<miss_resume_meta_fn>);
 static_assert(!protection_backend<miss_core_switch_fn>);
+// 保護が無くても REBUILDS_UNPRIVILEGED_RESUME_FRAME が true なら 2 関数とも必須。
+struct miss_kstack_top_unprot : valid_unprotected_rebuilds {
+  static uintptr_t trusted_stack_top() = delete;
+};
+struct miss_resume_meta_unprot : valid_unprotected_rebuilds {
+  static void set_unprivileged_resume_metadata() = delete;
+};
+static_assert(!protection_backend<miss_kstack_top_unprot>);
+static_assert(!protection_backend<miss_resume_meta_unprot>);
 
 // ---------------------------------------------------------------------------
 // 5. 構成食い違い・禁止組合せ -> !protection_config_ok

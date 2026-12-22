@@ -335,7 +335,7 @@ template <class K, class KObj, bool CheckCallCount = true, bool WithResult = fal
         A::set_region_window(context, 0, 0);
       }
       if (!caller_is_dispatch && !A::context_privileged(context)) {
-        if constexpr (A::HAS_OBJECT_CODE_RANGE) {
+        if constexpr (A::REBUILDS_UNPRIVILEGED_RESUME_FRAME) {
           A::set_unprivileged_resume_metadata(*frame, ret_sp, A::trusted_stack_top(), scrub);
         }
         if constexpr (A::HAS_OBJECT_PROTECTION && !A::OBJECT_WINDOW_AT_RESUME) {

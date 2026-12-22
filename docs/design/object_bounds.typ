@@ -113,6 +113,7 @@ public:
   [`PROTECTION_GRANULE_BYTES`], [`uint32_t`], [範囲の最小単位。0 = 保護なし], [32], [256 (2 の冪、2 KiB 以上は 1/8 刻み)], [4], [0],
   [`HAS_OBJECT_CODE_RANGE`], [`bool`], [実行できる範囲も object ごと。登録が必須になる], [false], [false], [true], [false],
   [`HAS_OBJECT_USER_ENTRY`], [`bool`], [object 専用の U 側入口を持てる], [true], [false], [true], [false],
+  [`REBUILDS_UNPRIVILEGED_RESUME_FRAME`], [`bool`], [非特権へ戻るフレームの特権と掃除の種別を台帳から作り直す (`set_unprivileged_resume_metadata` / `trusted_stack_top` が必須)], [false], [false], [true], [true],
   [`GRANT_ACCESS`], [enum], [貸与窓で許す操作], [READ_ONLY], [READ_ONLY], [READ_WRITE], [NONE],
   [`GRANT_ROUNDS_OUTWARD`], [`bool`], [貸与窓が要求より外へ広がりうる], [true (最大 31 B)], [false (断る)], [true (先頭側に最大 3 B)], [false],
   [`GRANT_CLEARED_BY_RESUME_FRAME`], [`bool`], [戻りのフレームを作る関数が窓を閉じておく (今の `GRANT_REGION_INDEX` の有無)], [true], [true \ (この経路は未使用)], [false], [false],

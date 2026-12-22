@@ -25,6 +25,7 @@ static_assert(default_arch::HAS_OBJECT_PROTECTION == true);
 static_assert(default_arch::PROTECTION_GRANULE_BYTES == 256u);
 static_assert(default_arch::HAS_OBJECT_CODE_RANGE == false);
 static_assert(default_arch::HAS_OBJECT_USER_ENTRY == false);
+static_assert(default_arch::REBUILDS_UNPRIVILEGED_RESUME_FRAME == false);
 static_assert(default_arch::GRANT_ACCESS == shizuku::grant_access::READ_ONLY);
 static_assert(default_arch::GRANT_ROUNDS_OUTWARD == false);
 static_assert(default_arch::GRANT_CLEARED_BY_RESUME_FRAME == true);
