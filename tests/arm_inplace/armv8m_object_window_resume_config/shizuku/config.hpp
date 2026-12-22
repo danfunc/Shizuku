@@ -86,6 +86,7 @@ struct armv8m_window_host_base {
   static constexpr int EMPTY_IMAGE = 0;
   static bool encode_object_image(const object_bounds &, int &) { return true; }
   static void write_object_image(const int &, uint32_t) {}
+  static bool mmio_permitted(const address_range &) { return true; }
   static constexpr bool REBUILDS_UNPRIVILEGED_RESUME_FRAME = false;
   static constexpr grant_access GRANT_ACCESS = grant_access::READ_ONLY;
   static constexpr bool GRANT_ROUNDS_OUTWARD = true;

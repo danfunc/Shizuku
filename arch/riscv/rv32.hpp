@@ -381,6 +381,8 @@ public:
   static constexpr protection_image EMPTY_IMAGE = object_image::empty;
   using bounds_table = object_bounds_table<rv32, object_image::rows, 1>;
   static constexpr void (*DEFAULT_USER_ENTRY)() = nullptr;  // 入口は登録が必須
+  // MMIO を許すかは属性 (BOUNDS_DEVICE_ACCESS) だけで決める。番地で断るものは無い。
+  static constexpr bool mmio_permitted(const address_range &) { return true; }
   template <class Mode = IntMode>
   static bool encode_object_image(const object_bounds &value, typename Mode::protection_image &image) {
     return Mode::encode_object_image(value, image);

@@ -20,6 +20,7 @@ struct fake_image_ops {
   static constexpr int EMPTY_IMAGE = 0;
   static bool encode_object_image(const shizuku::object_bounds &, int &) { return true; }
   static void write_object_image(const int &, uint32_t) {}
+  static bool mmio_permitted(const shizuku::address_range &) { return true; }
 };
 
 // ---------------------------------------------------------------------------
@@ -424,6 +425,10 @@ struct miss_write_image : valid_protected {
 };
 static_assert(!protection_backend<miss_encode_image>);
 static_assert(!protection_backend<miss_write_image>);
+struct miss_mmio_permitted : valid_protected {
+  static bool mmio_permitted() = delete;
+};
+static_assert(!protection_backend<miss_mmio_permitted>);
 struct miss_entry_fn : valid_protected {
   static void set_entry_for_object() = delete;
 };

@@ -631,8 +631,17 @@ public:
   // object の data / MMIO 窓の表 (版・張ってある object もそこ)。共通側の型に arch の値を入れる。
   using bounds_table = object_bounds_table<armv8m, kMaxObjectWindows, 2>;
   static constexpr protection_image EMPTY_IMAGE{};
-  // ★段 13 まで今の緩い動作を残す: 32B 未満の端は外へ丸め、許可しない MMIO は窓なしで成功する。
+  // 登録できる MMIO は、DMA / PIO / PPB に 1 バイトもかからないもの。
+  static constexpr bool mmio_permitted(const address_range &mmio) {
+    return !is_dma_or_system_peripheral(mmio.base, mmio.limit);
+  }
+  // MPU は 32B 単位。端が揃わない範囲は外へ丸めると範囲外まで開くので、登録を断る。
+  // (limit <= base と base == 0 は「窓なし」のまま。)
+  static constexpr bool object_window_aligned(const address_range &range) {
+    return range.limit <= range.base || range.base == 0 || ((range.base | range.limit) & 31u) == 0;
+  }
   static bool encode_object_image(const object_bounds &bounds, protection_image &image) {
+    if (!object_window_aligned(bounds.data) || !object_window_aligned(bounds.mmio)) return false;
     image.data = encode_data_window(bounds.data.base, bounds.data.limit);
     image.mmio = encode_mmio_window(bounds.mmio.base, bounds.mmio.limit);
     return true;

@@ -274,6 +274,8 @@ public:
   static uint32_t core_slot(){return Port::core_slot();}
   static inline uint32_t s_programmed_stack[2][2]={};
   // 表現できない窓 (揃え・大きさ・許可しない MMIO) は false。limit == 0 は窓なし。
+  // MMIO で断る番地は無い (張れない形は encode が false)。
+  static constexpr bool mmio_permitted(const address_range &){return true;}
   static bool encode_object_image(const object_bounds &b,protection_image &image){
     image={};
     if(b.data.limit!=0){image.data=encode_data_window(b.data.base,b.data.limit);if(image.data.rlar==0)return false;}

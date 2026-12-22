@@ -116,6 +116,38 @@ int main() {
     assert(!table::read(arch::kMaxObjectWindows, copy, version));
   }
 
+  // ---- 登録の拒否: DMA にかかる MMIO と 32B に揃わない端は断り、前の窓を残す ----
+  {
+    assert(set_bounds(9, 0x20040000u, 0x20040100u, 0x40070000u, 0x40071000u));
+    shizuku::object_bounds before{};
+    uint32_t version = 0;
+    assert(table::read(9, before, version));
+    const auto image = table::image[9];
+    shizuku::object_bounds value = before;
+    value.mmio = {0x50000000u, 0x50001000u};  // DMA
+    assert(table::set(9, value) == shizuku::bounds_error::NOT_PERMITTED);
+    value.mmio = {0x4FFFF000u, 0x50000100u};  // 一部が DMA にかかる
+    assert(table::set(9, value) == shizuku::bounds_error::NOT_PERMITTED);
+    value = before;
+    value.data = {0x20040000u, 0x20040041u};  // 終端が揃わない
+    assert(table::set(9, value) == shizuku::bounds_error::NOT_REPRESENTABLE);
+    value.data = {0x20040010u, 0x20040100u};  // 先頭が揃わない
+    assert(table::set(9, value) == shizuku::bounds_error::NOT_REPRESENTABLE);
+    value = before;
+    value.mmio = {0x40070004u, 0x40071000u};  // MMIO の端が揃わない
+    assert(table::set(9, value) == shizuku::bounds_error::NOT_REPRESENTABLE);
+    shizuku::object_bounds after{};
+    uint32_t after_version = 0;
+    assert(table::read(9, after, after_version) && after_version == version);
+    assert(after.data.base == 0x20040000u && after.data.limit == 0x20040100u);
+    assert(after.mmio.base == 0x40070000u && after.mmio.limit == 0x40071000u);
+    assert(table::image[9].data.rbar == image.data.rbar && table::image[9].data.rlar == image.data.rlar);
+    assert(table::image[9].mmio.rbar == image.mmio.rbar && table::image[9].mmio.rlar == image.mmio.rlar);
+    // 32B に揃っていれば受け付け、空の範囲は窓なしのまま。
+    assert(set_bounds(9, 0x20040020u, 0x20040040u, 0, 0));
+    assert(set_bounds(9, 0, 0, 0, 0));
+  }
+
   // ---- 貸与窓の値: region_set(GRANT, RO_ALL, XN なし, Attr0) が作っていた RBAR/RLAR と同じ ----
   {
     const auto g = arch::grant_window_entry(0x10100010u, 0x10100100u);

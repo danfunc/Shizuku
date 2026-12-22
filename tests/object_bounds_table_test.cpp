@@ -18,6 +18,7 @@ struct fake_image {
 
 struct fake_arch {
   static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static bool mmio_permitted(const shizuku::address_range &) { return true; }
   static constexpr bool HAS_OBJECT_USER_ENTRY = false;
   using protection_image = fake_image;
   static constexpr protection_image EMPTY_IMAGE{};

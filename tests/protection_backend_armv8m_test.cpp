@@ -18,6 +18,16 @@ static_assert(!protection_config_ok<v8m, false>);
 // 貸与窓は丸めて張るので、端が揃わない範囲も受け付ける (armv6m の値は arch/armv6m/region_range_test)。
 static_assert(v8m::region_range_representable(0x20000001u, 0x20000003u));
 static_assert(v8m::region_range_representable(0, 0));
+// 登録の拒否条件: DMA / PIO / PPB にかかる MMIO と、32B に揃わない端 (空の範囲は対象外)。
+static_assert(v8m::mmio_permitted({0x40070000u, 0x40071000u}));
+static_assert(!v8m::mmio_permitted({0x50000000u, 0x50001000u}));
+static_assert(!v8m::mmio_permitted({0x4FFFF000u, 0x50000100u}));
+static_assert(!v8m::mmio_permitted({0x50200000u, 0x50201000u}));
+static_assert(!v8m::mmio_permitted({0xE000E000u, 0xE000F000u}));
+static_assert(v8m::object_window_aligned({0x20040020u, 0x20040040u}));
+static_assert(!v8m::object_window_aligned({0x20040010u, 0x20040040u}));
+static_assert(!v8m::object_window_aligned({0x20040000u, 0x20040041u}));
+static_assert(v8m::object_window_aligned({0, 0}));
 static_assert(v8m::HAS_OBJECT_PROTECTION == true);
 static_assert(v8m::PROTECTION_GRANULE_BYTES == 32u);
 static_assert(v8m::HAS_OBJECT_CODE_RANGE == false);

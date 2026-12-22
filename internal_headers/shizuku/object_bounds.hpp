@@ -73,6 +73,7 @@ concept protection_backend =
      requires(const object_bounds &bounds, typename A::protection_image &image, uint32_t core) {
        { A::encode_object_image(bounds, image) } -> std::same_as<bool>;
        { A::write_object_image(image, core) } -> std::same_as<void>;
+       { A::mmio_permitted(bounds.mmio) } -> std::same_as<bool>;
        { A::EMPTY_IMAGE } -> std::convertible_to<const typename A::protection_image &>;
      }) &&
     (!A::HAS_OBJECT_USER_ENTRY ||
@@ -262,6 +263,7 @@ public:
     }
     if (value.mmio.limit != 0 && (value.attributes & BOUNDS_DEVICE_ACCESS) == 0)
       return bounds_error::NOT_PERMITTED;
+    if (value.mmio.limit != 0 && !ARCH::mmio_permitted(value.mmio)) return bounds_error::NOT_PERMITTED;
     image_type next{};
     if (!ARCH::encode_object_image(value, next)) return bounds_error::NOT_REPRESENTABLE;
     return publish(id, value, next);

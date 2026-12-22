@@ -62,6 +62,7 @@ struct ok_prot {
   static constexpr int EMPTY_IMAGE = 0;
   static bool encode_object_image(const shizuku::object_bounds &, int &) { return true; }
   static void write_object_image(const int &, uint32_t) {}
+  static bool mmio_permitted(const shizuku::address_range &) { return true; }
   static void switch_callee_protection(context_t &, exception_frame_t &, uint32_t, bool) {}
   static void switch_caller_protection(uint32_t) {}
 };
