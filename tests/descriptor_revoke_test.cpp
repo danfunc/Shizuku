@@ -414,5 +414,29 @@ int main() {
   assert(denied(B) && !denied(A));
   assert(access::resolve(APP, raced) == STALE && access::consistent());
 
+  // 全部の枠が猶予期間中の DRAINING なら、満杯 (NO_DESCRIPTOR) ではなく RETRY。
+  // 何も作らず、応答が揃えば同じ引数で成功する。
+  constexpr uint32_t C = 13;
+  access::object(C, APP);
+  run_as(C);
+  for (uint32_t i = 0; i < CAPACITY; ++i) {
+    access::create(C, error);
+    assert(error == OK);
+  }
+  access::create(C, error);
+  assert(error == object_error::NO_DESCRIPTOR);  // 本当に満杯
+  answer = false;
+  run_as(APP);
+  assert(access::replace(C) == C);
+  run_as(C);
+  access::create(C, error);
+  assert(error == object_error::RETRY);
+  for (uint32_t i = 0; i < CAPACITY; ++i)
+    assert(access::state(C, i) == KERNEL_OBJECT::DESCRIPTOR_DRAINING);
+  assert(access::linked(C) == 0 && access::lock_word() == 0 && access::consistent());
+  answer = true;
+  assert(access::create(C, error) == 0 && error == OK);
+  assert(access::resolve(C, 0) == OK && access::consistent());
+
   std::puts("descriptor_revoke_test: PASS");
 }

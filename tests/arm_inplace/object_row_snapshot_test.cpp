@@ -134,13 +134,13 @@ int main() {
   access::sequence(o, 2, 1);
   assert(!access::begin(o, 2));
   result = o.resolve_method_view(2, 0, 1, error, entry);
-  assert(!result.found && error == shizuku::object_error::BAD_OBJECT);
+  assert(!result.found && error == shizuku::object_error::RETRY);
   const auto denied = o.return_region(2);
   assert(denied.base == 0 && denied.limit == 0);
   access::sequence(o, 2, 2);
   access::sequence(o, 1, 1);
   result = o.resolve_method_view(2, 0, 1, error, entry);
-  assert(!result.found && error == shizuku::object_error::BAD_OBJECT);
+  assert(!result.found && error == shizuku::object_error::RETRY);
   access::sequence(o, 1, 2);
   result = o.resolve_method_view(2, 2, 1, error, entry);
   assert(!result.found && error == shizuku::object_error::BAD_METHOD);
@@ -150,7 +150,7 @@ int main() {
   assert(!result.found && error == shizuku::object_error::NOT_PRIVILEGED);
   assert(access::begin(o, 2));
   result = o.resolve_method_view(2, 0, 1, error, entry);
-  assert(!result.found && error == shizuku::object_error::BAD_OBJECT);
+  assert(!result.found && error == shizuku::object_error::RETRY);
   access::end(o, 2);
   result = o.resolve_method_view(2, 0, 1, error, entry);
   assert(result.found && error == shizuku::object_error::OK);
@@ -196,6 +196,6 @@ int main() {
   // Concurrent target update (odd seq) precedes NOT_PRIVILEGED and BAD_METHOD.
   assert(access::begin(o, 2));
   result = o.resolve_method_view(2, 2, 3, error, entry);
-  assert(!result.found && error == shizuku::object_error::BAD_OBJECT);
+  assert(!result.found && error == shizuku::object_error::RETRY);
   access::end(o, 2);
 }
