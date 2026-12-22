@@ -9,7 +9,7 @@ Usage: boot_test.sh [options]
   --expect <line>           Required pass line in COM1 log (default: SHIZUKU_STAGE_A_PASS)
   --cpu <model>             QEMU CPU model (default: qemu64)
   --expect-st-total <N>     Expected self-test count in [ST] summary (default: 11)
-  --expect-kst-passed <N>   Expected kernel self-test count in [KST] summary (default: 81)
+  --expect-kst-passed <N>   Expected kernel self-test count in [KST] summary (default: 122)
   --expect-kst-skipped <N>  Expected skipped kernel self-test count in [KST] summary (default: 11)
   --omit-kernel             Do not copy kernel.elf into the ESP (negative test)
   --log-file <path>         Write QEMU serial output to this path
@@ -21,7 +21,7 @@ KERNEL_PATH=""
 EXPECTED_PASS_LINE="${EXPECTED_PASS_LINE:-SHIZUKU_STAGE_A_PASS}"
 EXPECTED_EXIT_CODE="${EXPECTED_EXIT_CODE:-33}"
 EXPECTED_ST_TOTAL="${EXPECTED_ST_TOTAL:-11}"
-EXPECTED_KST_PASSED="${EXPECTED_KST_PASSED:-81}"
+EXPECTED_KST_PASSED="${EXPECTED_KST_PASSED:-122}"
 EXPECTED_KST_SKIPPED="${EXPECTED_KST_SKIPPED:-11}"
 QEMU_CPU="${QEMU_CPU:-qemu64}"
 OMIT_KERNEL="${OMIT_KERNEL:-0}"

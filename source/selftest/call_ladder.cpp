@@ -254,10 +254,8 @@ constexpr uintptr_t OBJECT_COUNT_PROBE = object_id::count;
 constexpr uintptr_t OBJECT_DESC_TEST = object_id::desc_test;
 constexpr uintptr_t OBJECT_DESC_OWNER = object_id::desc_owner;
 constexpr uintptr_t OBJECT_DESC_RELAY = object_id::desc_relay;
-#if defined(__riscv)
 // 中継 B が自分の子として作る C (B の関数内で CREATE_OBJECT する)。
-constexpr uintptr_t OBJECT_DESC_RELAY_TARGET = object_id::desc_relay_target;
-#endif
+[[maybe_unused]] constexpr uintptr_t OBJECT_DESC_RELAY_TARGET = object_id::desc_relay_target;
 // 作成権限の試験用。KERNEL (役付き) / CHILD と GRANDCHILD (OWNER の子と孫)。
 constexpr uintptr_t OBJECT_DESC_KERNEL = object_id::desc_kernel;
 constexpr uintptr_t OBJECT_DESC_CHILD = object_id::desc_child;
@@ -306,31 +304,54 @@ uintptr_t namer(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
   return api(object_api::CALL_METHOD, object, METHOD_MAIN, argument);
 }
 
-// 記述子での呼出し。riscv では trap 内の直接処理に届く (a2..a7 = 1..6 を渡して、
-// 呼ばれた側に引数が全部届くことも検査する)。それ以外 (ARM) は a2 の 1 引数だけが届く。
-[[gnu::always_inline]] inline api_result call_descriptor(uintptr_t index) {
+template <class A = ARCH> constexpr bool arch_full_descriptor_abi() {
 #if defined(__riscv)
-  const auto result = ARCH::syscall((uintptr_t)object_api::CALL_METHOD_DESCRIPTOR,
-                                    index, 1, 2, 3, 4, 5, 6);
-  if (result.error & KERNEL_ERROR_MARK)
-    return {(uintptr_t)object_error::KERNEL_REFUSED, result.error};
-  return {result.error, result.value};
+  return true;
 #else
-  return api(object_api::CALL_METHOD_DESCRIPTOR, index);
+  if constexpr (requires { A::HAS_FULL_DESCRIPTOR_ABI; })
+    return A::HAS_FULL_DESCRIPTOR_ABI;
+  else
+    return false;
 #endif
 }
 
+template <class A = ARCH> constexpr bool arch_recur_limit_from_stack() {
+  if constexpr (requires { A::RECUR_LIMIT_FROM_STACK; })
+    return A::RECUR_LIMIT_FROM_STACK;
+  else
+    return false;
+}
+
+// 記述子での呼出し。riscv / full descriptor ABI では trap 内の直接処理に届く (a2..a7 = 1..6 を渡して、
+// 呼ばれた側に引数が全部届くことも検査する)。それ以外 (ARM) は a2 の 1 引数だけが届く。
+template <class A = ARCH>
+[[gnu::always_inline]] inline api_result call_descriptor(uintptr_t index) {
+  if constexpr (arch_full_descriptor_abi<A>()) {
+    const auto result = A::syscall((uintptr_t)object_api::CALL_METHOD_DESCRIPTOR,
+                                   index, 1, 2, 3, 4, 5, 6);
+    if (result.error & KERNEL_ERROR_MARK)
+      return {(uintptr_t)object_error::KERNEL_REFUSED, result.error};
+    return {result.error, result.value};
+  } else {
+    return api(object_api::CALL_METHOD_DESCRIPTOR, index);
+  }
+}
+
+template <class A = ARCH>
 [[gnu::always_inline]] inline api_result call_descriptor_arg(uintptr_t index, uintptr_t argument) {
-#if defined(__riscv)
-  const auto result = ARCH::syscall((uintptr_t)object_api::CALL_METHOD_DESCRIPTOR,
-                                    index, argument, 0, 0, 0, 0, 0);
-#else
-  const auto result = ARCH::syscall((uintptr_t)object_api::CALL_METHOD_DESCRIPTOR,
-                                    index, argument);
-#endif
-  if (result.error & KERNEL_ERROR_MARK)
-    return {(uintptr_t)object_error::KERNEL_REFUSED, result.error};
-  return {result.error, result.value};
+  if constexpr (arch_full_descriptor_abi<A>()) {
+    const auto result = A::syscall((uintptr_t)object_api::CALL_METHOD_DESCRIPTOR,
+                                   index, argument, 0, 0, 0, 0, 0);
+    if (result.error & KERNEL_ERROR_MARK)
+      return {(uintptr_t)object_error::KERNEL_REFUSED, result.error};
+    return {result.error, result.value};
+  } else {
+    const auto result = A::syscall((uintptr_t)object_api::CALL_METHOD_DESCRIPTOR,
+                                   index, argument);
+    if (result.error & KERNEL_ERROR_MARK)
+      return {(uintptr_t)object_error::KERNEL_REFUSED, result.error};
+    return {result.error, result.value};
+  }
 }
 
 // ---- 1 段プローブ: 引数の受け渡しと identity の突き合わせ ---------------------
@@ -457,6 +478,24 @@ uintptr_t desc_legacy_probe(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
 }
 #endif
 
+template <class A = ARCH>
+uintptr_t descriptor_legacy_probe_entry() {
+  if constexpr (requires { A::legacy_abi_probe_entry(); })
+    return A::legacy_abi_probe_entry();
+  else
+    return method_entry<A, &desc_legacy_probe>();
+}
+
+template <class A = ARCH>
+[[gnu::always_inline]] inline auto syscall_legacy_abi(uintptr_t a4, uintptr_t a5) {
+  if constexpr (arch_full_descriptor_abi<A>())
+    return A::syscall((uintptr_t)object_api::CALL_METHOD,
+                      OBJECT_DESC_TEST, 2, 42, a4, a5, 0, 0);
+  else
+    return A::syscall((uintptr_t)object_api::CALL_METHOD,
+                      OBJECT_DESC_TEST, 2, 42);
+}
+
 // 記述子の対象オブジェクトの main。走った先で自分の表に desc_target_fn を export する。
 // ★EXPORT_METHOD は current_object (呼び出し中のオブジェクト) の表に入る。ルートから
 //   撃つとルート自身の表に入るので、対象オブジェクトの中から撃たせる。
@@ -466,7 +505,7 @@ uintptr_t desc_export_fn(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
                               : descriptor_target_entry<>();
   const api_result exported = api(object_api::EXPORT_METHOD, 1, entry);
   const api_result legacy = api(object_api::EXPORT_METHOD, 2,
-                                method_entry<ARCH, &desc_legacy_probe>());
+                                descriptor_legacy_probe_entry<>());
   return exported.error == (uintptr_t)object_error::OK &&
                  legacy.error == (uintptr_t)object_error::OK
              ? exported.value
@@ -551,12 +590,12 @@ uintptr_t desc_make_index(uintptr_t mode, uintptr_t, uintptr_t, uintptr_t) {
     return desc_sibling_probe();
   if (mode == 2)
     return desc_hierarchy_probe();
-#if defined(__riscv)
-  if (g_owner_probe_old_index) {
-    g_owner_old_index_error = call_descriptor(0).error;
-    g_owner_probe_old_index = false;
+  if constexpr (arch_full_descriptor_abi()) {
+    if (g_owner_probe_old_index) {
+      g_owner_old_index_error = call_descriptor(0).error;
+      g_owner_probe_old_index = false;
+    }
   }
-#endif
   // 自分の 1 番を自分の表に export してから、自分自身への記述子を作る (自己は常に許可)。
   // 兄弟 (DESC_TEST) への作成は作成権限の規則で拒否されるため、ここでは使わない。
   const api_result exported = api(object_api::EXPORT_METHOD, 1, descriptor_target_entry<>());
@@ -589,6 +628,45 @@ uintptr_t desc_relay_target_fn(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
              ? exported.value
              : 0xDEAD0000u | (uint32_t)exported.error;
 }
+
+template <class A = ARCH>
+inline uintptr_t &relay_target_create_error() {
+  return g_relay_target_create_error;
+}
+template <class A = ARCH>
+inline uintptr_t &relay_desc_error() {
+  return g_relay_desc_error;
+}
+template <class A = ARCH>
+inline uintptr_t relay_target_entry() {
+  return method_entry<A, &desc_relay_target_fn>();
+}
+#else
+template <bool Full> struct relay_probe_ext {};
+template <> struct relay_probe_ext<true> {
+  static inline uintptr_t target_create_error = (uintptr_t)object_error::UNKNOWN_API;
+  static inline uintptr_t desc_error = (uintptr_t)object_error::UNKNOWN_API;
+  static uintptr_t target_fn(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
+    const api_result exported =
+        api(object_api::EXPORT_METHOD, 1, descriptor_target_entry<>());
+    return exported.error == (uintptr_t)object_error::OK
+               ? exported.value
+               : 0xDEAD0000u | (uint32_t)exported.error;
+  }
+};
+
+template <class A = ARCH>
+inline uintptr_t &relay_target_create_error() {
+  return relay_probe_ext<arch_full_descriptor_abi<A>()>::target_create_error;
+}
+template <class A = ARCH>
+inline uintptr_t &relay_desc_error() {
+  return relay_probe_ext<arch_full_descriptor_abi<A>()>::desc_error;
+}
+template <class A = ARCH>
+inline uintptr_t relay_target_entry() {
+  return method_entry<A, &relay_probe_ext<arch_full_descriptor_abi<A>()>::target_fn>();
+}
 #endif
 
 uintptr_t desc_relay_fn(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
@@ -598,36 +676,41 @@ uintptr_t desc_relay_fn(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
   // ★呼出し前の値は「呼ばれていない」を表すように置いておく。riscv 以外ではこれが残る。
   g_relay_call_value = 0;
   g_relay_call_error = (uintptr_t)object_error::UNKNOWN_API;
-#if defined(__riscv)
-  // C は B が自分の子として作る (B の creator が C になる)。C の main を一度走らせて
-  // C 自身に 1 番を export させ、その 1 番への記述子を B の表に作る。
-  // 作成も記述子も親→直接の子の一般規則のまま通る (kernel 役は使わない)。
-  g_relay_target_create_error =
-      api(object_api::CREATE_OBJECT, OBJECT_DESC_RELAY_TARGET,
-          method_entry<ARCH, &desc_relay_target_fn>())
-          .error;
-  if (g_relay_target_create_error != (uintptr_t)object_error::OK) {
-    g_relay_depth_after = kernel_instance.current_depth();
-    return 0xDEAD0000u | (uint32_t)g_relay_target_create_error;
-  }
-  const api_result target_exported = call_method(OBJECT_DESC_RELAY_TARGET, 0);
-  if (target_exported.error != (uintptr_t)object_error::OK) {
-    g_relay_desc_error = target_exported.error;
-    g_relay_depth_after = kernel_instance.current_depth();
-    return 0xDEAD0000u | (uint32_t)target_exported.error;
-  }
-  // 記述子は B 自身の表に作られる (呼び出し元の表からだけ撃てる、の確認も兼ねる)。
-  const api_result made =
-      api(object_api::CREATE_METHOD_DESCRIPTOR, OBJECT_DESC_RELAY_TARGET, 1);
-  g_relay_desc_error = made.error;
-  if (made.error != (uintptr_t)object_error::OK) {
-    g_relay_depth_after = kernel_instance.current_depth();
-    return 0xDEAD0000u | (uint32_t)made.error;
-  }
-  const api_result called = call_descriptor(made.value);
-  g_relay_call_value = called.value;
-  g_relay_call_error = called.error;
-#endif
+  const uintptr_t early_ret = [&]<class A>() -> uintptr_t {
+    if constexpr (arch_full_descriptor_abi<A>()) {
+      // C は B が自分の子として作る (B の creator が C になる)。C の main を一度走らせて
+      // C 自身に 1 番を export させ、その 1 番への記述子を B の表に作る。
+      // 作成も記述子も親→直接の子の一般規則のまま通る (kernel 役は使わない)。
+      relay_target_create_error<A>() =
+          api(object_api::CREATE_OBJECT, OBJECT_DESC_RELAY_TARGET,
+              relay_target_entry<A>())
+              .error;
+      if (relay_target_create_error<A>() != (uintptr_t)object_error::OK) {
+        g_relay_depth_after = kernel_instance.current_depth();
+        return 0xDEAD0000u | (uint32_t)relay_target_create_error<A>();
+      }
+      const api_result target_exported = call_method(OBJECT_DESC_RELAY_TARGET, 0);
+      if (target_exported.error != (uintptr_t)object_error::OK) {
+        relay_desc_error<A>() = target_exported.error;
+        g_relay_depth_after = kernel_instance.current_depth();
+        return 0xDEAD0000u | (uint32_t)target_exported.error;
+      }
+      // 記述子は B 自身の表に作られる (呼び出し元の表からだけ撃てる、の確認も兼ねる)。
+      const api_result made =
+          api(object_api::CREATE_METHOD_DESCRIPTOR, OBJECT_DESC_RELAY_TARGET, 1);
+      relay_desc_error<A>() = made.error;
+      if (made.error != (uintptr_t)object_error::OK) {
+        g_relay_depth_after = kernel_instance.current_depth();
+        return 0xDEAD0000u | (uint32_t)made.error;
+      }
+      const api_result called = call_descriptor(made.value);
+      g_relay_call_value = called.value;
+      g_relay_call_error = called.error;
+    }
+    return 0;
+  }.template operator()<ARCH>();
+  if (early_ret != 0)
+    return early_ret;
   g_relay_depth_after = kernel_instance.current_depth();
   return 0;
 }
@@ -734,13 +817,13 @@ uintptr_t desc_recur_fn(uintptr_t mode, uintptr_t, uintptr_t, uintptr_t) {
   shizuku_desc_recur_diag[0] = g_recur_calls;
   if (g_recur_calls <= 33)
     shizuku_desc_recur_diag[g_recur_calls] = (uintptr_t)&frame_mark;
-#if defined(__riscv)
-  const api_result next = call_descriptor(g_recur_index);
-  if (next.error != (uintptr_t)object_error::OK)
-    g_recur_refused = next.error;
-  if (next.error == (uintptr_t)object_error::NO_STACK)
-    shizuku_desc_recur_diag[35] = g_recur_calls;
-#endif
+  if constexpr (arch_full_descriptor_abi()) {
+    const api_result next = call_descriptor(g_recur_index);
+    if (next.error != (uintptr_t)object_error::OK)
+      g_recur_refused = next.error;
+    if (next.error == (uintptr_t)object_error::NO_STACK)
+      shizuku_desc_recur_diag[35] = g_recur_calls;
+  }
   return 0;
 }
 
@@ -971,26 +1054,26 @@ void call_ladder() {
     check("descriptor: owner object makes its own descriptor",
           owner.error == (uintptr_t)object_error::OK && owner.value == 0,
           (unsigned long)owner.value, 0);
-#if defined(__riscv)
-    // (h) 拒否の前後で ledger (depth / call_count) が変わらず、呼び先も走らないこと。
-    // ルートの表は空なので、OWNER の番号はルートの表では必ず拒否される。
-    const uint32_t foreign_depth = kernel_instance.current_depth();
-    const uint32_t foreign_count = kernel_instance.current_call_count();
-    const uint32_t foreign_calls = g_desc_calls;
-    const api_result foreign = call_descriptor(owner.value);
-    check("descriptor: another object's index rejected with BAD_DESCRIPTOR (22)",
-          foreign.error == (uintptr_t)object_error::BAD_DESCRIPTOR,
-          (unsigned long)foreign.error, (unsigned long)object_error::BAD_DESCRIPTOR);
-    check("descriptor: rejected foreign index leaves ledger depth unchanged",
-          kernel_instance.current_depth() == foreign_depth,
-          (unsigned long)kernel_instance.current_depth(), (unsigned long)foreign_depth);
-    check("descriptor: rejected foreign index leaves call count unchanged",
-          kernel_instance.current_call_count() == foreign_count,
-          (unsigned long)kernel_instance.current_call_count(), (unsigned long)foreign_count);
-    check("descriptor: rejected foreign index does not run the callee",
-          g_desc_calls == foreign_calls,
-          (unsigned long)g_desc_calls, (unsigned long)foreign_calls);
-#endif
+    if constexpr (arch_full_descriptor_abi()) {
+      // (h) 拒否の前後で ledger (depth / call_count) が変わらず、呼び先も走らないこと。
+      // ルートの表は空なので、OWNER の番号はルートの表では必ず拒否される。
+      const uint32_t foreign_depth = kernel_instance.current_depth();
+      const uint32_t foreign_count = kernel_instance.current_call_count();
+      const uint32_t foreign_calls = g_desc_calls;
+      const api_result foreign = call_descriptor(owner.value);
+      check("descriptor: another object's index rejected with BAD_DESCRIPTOR (22)",
+            foreign.error == (uintptr_t)object_error::BAD_DESCRIPTOR,
+            (unsigned long)foreign.error, (unsigned long)object_error::BAD_DESCRIPTOR);
+      check("descriptor: rejected foreign index leaves ledger depth unchanged",
+            kernel_instance.current_depth() == foreign_depth,
+            (unsigned long)kernel_instance.current_depth(), (unsigned long)foreign_depth);
+      check("descriptor: rejected foreign index leaves call count unchanged",
+            kernel_instance.current_call_count() == foreign_count,
+            (unsigned long)kernel_instance.current_call_count(), (unsigned long)foreign_count);
+      check("descriptor: rejected foreign index does not run the callee",
+            g_desc_calls == foreign_calls,
+            (unsigned long)g_desc_calls, (unsigned long)foreign_calls);
+    }
     const api_result owner_replaced = api(
         object_api::CREATE_OBJECT, OBJECT_DESC_OWNER, method_entry<ARCH, &desc_make_index>(),
         OBJECT_REPLACE);
@@ -999,12 +1082,12 @@ void call_ladder() {
           (unsigned long)owner_replaced.error, 0);
     g_owner_probe_old_index = true;
     const api_result owner_recreated = call_method(OBJECT_DESC_OWNER, 0);
-#if defined(__riscv)
-    check("descriptor: old owner index rejected before new allocation",
-          g_owner_old_index_error == (uintptr_t)object_error::BAD_DESCRIPTOR,
-          (unsigned long)g_owner_old_index_error,
-          (unsigned long)object_error::BAD_DESCRIPTOR);
-#endif
+    if constexpr (arch_full_descriptor_abi()) {
+      check("descriptor: old owner index rejected before new allocation",
+            g_owner_old_index_error == (uintptr_t)object_error::BAD_DESCRIPTOR,
+            (unsigned long)g_owner_old_index_error,
+            (unsigned long)object_error::BAD_DESCRIPTOR);
+    }
     check("descriptor: replacement owner starts a new table at index zero",
           owner_recreated.error == (uintptr_t)object_error::OK &&
               owner_recreated.value == 0,
@@ -1088,7 +1171,7 @@ void call_ladder() {
     const uintptr_t desc_idx = created.value;
     uint32_t root_descriptors_created = 1;
 
-#if defined(__riscv)
+    if constexpr (arch_full_descriptor_abi()) {
     // 直接 trap 呼出し。戻り値・台帳・呼び出し回数・呼び先の identity を突き合わせる。
     {
       const uint32_t calls_before = g_desc_calls;
@@ -1115,7 +1198,7 @@ void call_ladder() {
             (unsigned long)g_desc_caller,
             (unsigned long)KERNEL_OBJECT::ROOT_OBJECT);
     }
-#else
+    } else {
     // 非 riscv (ARM): do_call 経由。引数は a2 の 1 個だけが呼び先の a0 に届く (残りは 0)。
     {
       const uint32_t calls_before = g_desc_calls;
@@ -1162,7 +1245,7 @@ void call_ladder() {
             g_stack_probe.restored_ok, g_stack_probe.restored_ok, 1);
     }
 #endif
-#endif
+    }
 
     const api_result bad_obj = api(object_api::CREATE_METHOD_DESCRIPTOR, 9999, 1);
     check("descriptor: BAD_OBJECT on invalid target",
@@ -1186,21 +1269,21 @@ void call_ladder() {
           undecl_mth.error == (uintptr_t)object_error::UNDECLARED_METHOD,
           (unsigned long)undecl_mth.error, (unsigned long)object_error::UNDECLARED_METHOD);
 
-#if defined(__riscv)
-    // 範囲外と未公開の番号。未公開は 1 番 (ルートの表はまだ 0 番しか使っていない)。
-    check("descriptor: index 16 rejected with BAD_DESCRIPTOR (22)",
-          call_descriptor(16).error == (uintptr_t)object_error::BAD_DESCRIPTOR,
-          (unsigned long)call_descriptor(16).error,
-          (unsigned long)object_error::BAD_DESCRIPTOR);
-    check("descriptor: index 0xFFFFFFFF rejected with BAD_DESCRIPTOR (22)",
-          call_descriptor(0xFFFFFFFFu).error == (uintptr_t)object_error::BAD_DESCRIPTOR,
-          (unsigned long)call_descriptor(0xFFFFFFFFu).error,
-          (unsigned long)object_error::BAD_DESCRIPTOR);
-    check("descriptor: unpublished index rejected with BAD_DESCRIPTOR (22)",
-          call_descriptor(1).error == (uintptr_t)object_error::BAD_DESCRIPTOR,
-          (unsigned long)call_descriptor(1).error,
-          (unsigned long)object_error::BAD_DESCRIPTOR);
-#endif
+    if constexpr (arch_full_descriptor_abi()) {
+      // 範囲外と未公開の番号。未公開は 1 番 (ルートの表はまだ 0 番しか使っていない)。
+      check("descriptor: index 16 rejected with BAD_DESCRIPTOR (22)",
+            call_descriptor(16).error == (uintptr_t)object_error::BAD_DESCRIPTOR,
+            (unsigned long)call_descriptor(16).error,
+            (unsigned long)object_error::BAD_DESCRIPTOR);
+      check("descriptor: index 0xFFFFFFFF rejected with BAD_DESCRIPTOR (22)",
+            call_descriptor(0xFFFFFFFFu).error == (uintptr_t)object_error::BAD_DESCRIPTOR,
+            (unsigned long)call_descriptor(0xFFFFFFFFu).error,
+            (unsigned long)object_error::BAD_DESCRIPTOR);
+      check("descriptor: unpublished index rejected with BAD_DESCRIPTOR (22)",
+            call_descriptor(1).error == (uintptr_t)object_error::BAD_DESCRIPTOR,
+            (unsigned long)call_descriptor(1).error,
+            (unsigned long)object_error::BAD_DESCRIPTOR);
+    }
 
     // Re-export at a different PC must stale the old index without recycling it.
     g_desc_export_v2 = true;
@@ -1209,8 +1292,7 @@ void call_ladder() {
           reexported.error == (uintptr_t)object_error::OK &&
               reexported.value == OBJECT_DESC_TEST,
           (unsigned long)reexported.error, 0);
-#if defined(__riscv)
-    {
+    if constexpr (arch_full_descriptor_abi()) {
       const uint32_t v2_before = g_desc_v2_calls;
       const api_result stale_reexport = call_descriptor(desc_idx);
       check("descriptor: re-export makes old index stale",
@@ -1221,7 +1303,6 @@ void call_ladder() {
             g_desc_v2_calls == v2_before,
             (unsigned long)g_desc_v2_calls, (unsigned long)v2_before);
     }
-#endif
     const api_result fresh_reexport =
         api(object_api::CREATE_METHOD_DESCRIPTOR, OBJECT_DESC_TEST, 1);
     check("descriptor: new index after re-export is allocated",
@@ -1230,18 +1311,18 @@ void call_ladder() {
           (unsigned long)fresh_reexport.value, 1);
     if (fresh_reexport.error == (uintptr_t)object_error::OK)
       ++root_descriptors_created;
-#if defined(__riscv)
-    const api_result fresh_reexport_call = call_descriptor(fresh_reexport.value);
-    check("descriptor: new index enters changed PC (sum 1021)",
-          fresh_reexport_call.error == (uintptr_t)object_error::OK &&
-              fresh_reexport_call.value == 1021,
-          (unsigned long)fresh_reexport_call.value, 1021);
-    check("descriptor: old index stays stale after a different slot is allocated",
-          call_descriptor(desc_idx).error ==
-              (uintptr_t)object_error::STALE_DESCRIPTOR,
-          (unsigned long)call_descriptor(desc_idx).error,
-          (unsigned long)object_error::STALE_DESCRIPTOR);
-#endif
+    if constexpr (arch_full_descriptor_abi()) {
+      const api_result fresh_reexport_call = call_descriptor(fresh_reexport.value);
+      check("descriptor: new index enters changed PC (sum 1021)",
+            fresh_reexport_call.error == (uintptr_t)object_error::OK &&
+                fresh_reexport_call.value == 1021,
+            (unsigned long)fresh_reexport_call.value, 1021);
+      check("descriptor: old index stays stale after a different slot is allocated",
+            call_descriptor(desc_idx).error ==
+                (uintptr_t)object_error::STALE_DESCRIPTOR,
+            (unsigned long)call_descriptor(desc_idx).error,
+            (unsigned long)object_error::STALE_DESCRIPTOR);
+    }
 
     // OBJECT_REPLACE clears methods 1+; the new object must export them again.
     g_desc_export_v2 = false;
@@ -1256,8 +1337,7 @@ void call_ladder() {
               reexport_after_replace.value == OBJECT_DESC_TEST,
           (unsigned long)reexport_after_replace.error, 0);
 
-#if defined(__riscv)
-    {
+    if constexpr (arch_full_descriptor_abi()) {
       const uint32_t calls_before = g_desc_calls;
       const uint32_t stale_depth = kernel_instance.current_depth();
       const uint32_t stale_count = kernel_instance.current_call_count();
@@ -1277,13 +1357,11 @@ void call_ladder() {
             kernel_instance.current_call_count() == stale_count,
             (unsigned long)kernel_instance.current_call_count(), (unsigned long)stale_count);
     }
-#endif
 
-#if defined(__riscv)
-    // (d) 記述子経路の深さ上限。RECUR は自分自身への記述子 (0 番) を撃ち続け、上限に達した
-    // 最後の呼出しだけが NO_STACK で拒否される。拒否された呼出しは callee を走らせない。
-    // 上限までに走った段の数は MAX_DEPTH と一致する (CALL 段 1 本ぶんは ROOT からの call_method)。
-    {
+    if constexpr (arch_full_descriptor_abi()) {
+      // (d) 記述子経路の深さ上限。RECUR は自分自身への記述子 (0 番) を撃ち続け、上限に達した
+      // 最後の呼出しだけが NO_STACK で拒否される。拒否された呼出しは callee を走らせない。
+      // 上限までに走った段の数は MAX_DEPTH と一致する (CALL 段 1 本ぶんは ROOT からの call_method)。
       const api_result recur_made =
           api(object_api::CREATE_OBJECT, OBJECT_DESC_RECUR, method_entry<ARCH, &desc_recur_fn>());
       check("descriptor: create recursion object",
@@ -1308,53 +1386,94 @@ void call_ladder() {
       check("descriptor: recursion refused with NO_STACK (stack or depth limit)",
             g_recur_refused == (uintptr_t)object_error::NO_STACK,
             (unsigned long)g_recur_refused, (unsigned long)object_error::NO_STACK);
-      check("descriptor: recursion ran between 1 and MAX_DEPTH callees",
-            recur_n >= 1 && recur_n <= KERNEL_OBJECT::MAX_DEPTH,
-            (unsigned long)recur_n, (unsigned long)KERNEL_OBJECT::MAX_DEPTH);
-      check("descriptor: top-level recursive call returned OK",
-            top.error == (uintptr_t)object_error::OK,
-            (unsigned long)top.error, 0);
-      check("descriptor: ledger depth restored after recursion",
-            kernel_instance.current_depth() == recur_depth,
-            (unsigned long)kernel_instance.current_depth(), (unsigned long)recur_depth);
-      check("descriptor: call count restored after recursion",
-            kernel_instance.current_call_count() == recur_count,
-            (unsigned long)kernel_instance.current_call_count(), (unsigned long)recur_count);
-
-      // (b) 深さ上限の厳密な試験。上の走行で測った 1 段あたり消費 s と、下限より上の余白
-      // room から、MAX_DEPTH 段に足りると言える時だけ check を呼ぶ。足りない/測れないなら
-      // check は呼ばず、status=4 (SKIPPED) と理由コードだけを残す (偽の PASS/FAIL を出さない)。
-      const uintptr_t limit = shizuku_desc_recur_diag[34];
-      const uintptr_t first = shizuku_desc_recur_diag[1];
-      const uintptr_t measured = recur_n < 33 ? recur_n : 33;
-      uintptr_t stride = 0;
-      uintptr_t room = 0;
-      uint32_t reason = 0;
-      if (limit == 0) {
-        reason = 1; // 下限が読めない
-      } else if (measured < 2 || first < shizuku_desc_recur_diag[measured]) {
-        reason = 2; // 段あたり消費を測れない
+      if constexpr (arch_recur_limit_from_stack()) {
+        // in-place の経路には MAX_DEPTH 上限が無く、深さは stack の余地と 1 段消費で決まる。
+        const uintptr_t limit = shizuku_desc_recur_diag[34];
+        const uintptr_t first = shizuku_desc_recur_diag[1];
+        const uintptr_t measured = recur_n < 33 ? recur_n : 33;
+        uintptr_t stride = 0;
+        uintptr_t room = 0;
+        uint32_t reason = 0;
+        if (limit == 0) {
+          reason = 1; // 下限が読めない
+        } else if (measured < 2 || first < shizuku_desc_recur_diag[measured]) {
+          reason = 2; // 段あたり消費を測れない
+        } else {
+          stride = (first - shizuku_desc_recur_diag[measured]) / (measured - 1);
+          room = first > limit ? first - limit : 0;
+        }
+        const uintptr_t usable =
+            room > RECUR_ENTRY_ROOM_BYTES ? room - RECUR_ENTRY_ROOM_BYTES : 0;
+        const uintptr_t expected_min = stride > 0 ? (usable / stride) + 1u : 0;
+        const uintptr_t expected_max = stride > 0 ? (usable / stride) + 2u : 0;
+        if (reason == 0 && (stride == 0 || room < RECUR_ENTRY_ROOM_BYTES))
+          reason = 3;
+        shizuku_desc_recur_diag[37] = reason;
+        shizuku_desc_recur_diag[38] = stride;
+        shizuku_desc_recur_diag[39] = room;
+        check("descriptor: recursion ran between 1 and stack limit callees",
+              stride > 0 && recur_n >= 1 && recur_n <= expected_max,
+              (unsigned long)recur_n, (unsigned long)expected_max);
+        check("descriptor: top-level recursive call returned OK",
+              top.error == (uintptr_t)object_error::OK,
+              (unsigned long)top.error, 0);
+        check("descriptor: ledger depth restored after recursion",
+              kernel_instance.current_depth() == recur_depth,
+              (unsigned long)kernel_instance.current_depth(), (unsigned long)recur_depth);
+        check("descriptor: call count restored after recursion",
+              kernel_instance.current_call_count() == recur_count,
+              (unsigned long)kernel_instance.current_call_count(), (unsigned long)recur_count);
+        check("descriptor: recursion reached computed stack limit",
+              reason == 0 && stride > 0 && recur_n >= expected_min && recur_n <= expected_max,
+              (unsigned long)recur_n, (unsigned long)expected_max);
       } else {
-        stride = (first - shizuku_desc_recur_diag[measured]) / (measured - 1);
-        room = first > limit ? first - limit : 0;
-        // RECUR_ENTRY_ROOM_BYTES = 段の入口に要る余白 (rv32: 2*144 + 144 + 68 + 256 = 756)。
-        if (room < stride * KERNEL_OBJECT::MAX_DEPTH + RECUR_ENTRY_ROOM_BYTES)
-          reason = 3; // 余白が足りない
-      }
-      shizuku_desc_recur_diag[37] = reason;
-      shizuku_desc_recur_diag[38] = stride;
-      shizuku_desc_recur_diag[39] = room;
-      if (reason == 0) {
-        check("descriptor: recursion ran exactly MAX_DEPTH callees",
-              recur_n == KERNEL_OBJECT::MAX_DEPTH,
+        check("descriptor: recursion ran between 1 and MAX_DEPTH callees",
+              recur_n >= 1 && recur_n <= KERNEL_OBJECT::MAX_DEPTH,
               (unsigned long)recur_n, (unsigned long)KERNEL_OBJECT::MAX_DEPTH);
-      } else {
-        record_descriptor_skip("descriptor: recursion ran exactly MAX_DEPTH callees");
-        BOARD::diag_printf("[SELFTEST] SKIP descriptor: recursion ran exactly MAX_DEPTH callees (reason=%lu)\n",
-                           (unsigned long)reason);
+        check("descriptor: top-level recursive call returned OK",
+              top.error == (uintptr_t)object_error::OK,
+              (unsigned long)top.error, 0);
+        check("descriptor: ledger depth restored after recursion",
+              kernel_instance.current_depth() == recur_depth,
+              (unsigned long)kernel_instance.current_depth(), (unsigned long)recur_depth);
+        check("descriptor: call count restored after recursion",
+              kernel_instance.current_call_count() == recur_count,
+              (unsigned long)kernel_instance.current_call_count(), (unsigned long)recur_count);
+
+        // (b) 深さ上限の厳密な試験。上の走行で測った 1 段あたり消費 s と、下限より上の余白
+        // room から、MAX_DEPTH 段に足りると言える時だけ check を呼ぶ。足りない/測れないなら
+        // check は呼ばず、status=4 (SKIPPED) と理由コードだけを残す (偽の PASS/FAIL を出さない)。
+        const uintptr_t limit = shizuku_desc_recur_diag[34];
+        const uintptr_t first = shizuku_desc_recur_diag[1];
+        const uintptr_t measured = recur_n < 33 ? recur_n : 33;
+        uintptr_t stride = 0;
+        uintptr_t room = 0;
+        uint32_t reason = 0;
+        if (limit == 0) {
+          reason = 1; // 下限が読めない
+        } else if (measured < 2 || first < shizuku_desc_recur_diag[measured]) {
+          reason = 2; // 段あたり消費を測れない
+        } else {
+          stride = (first - shizuku_desc_recur_diag[measured]) / (measured - 1);
+          room = first > limit ? first - limit : 0;
+          // RECUR_ENTRY_ROOM_BYTES = 段の入口に要る余白 (rv32: 2*144 + 144 + 68 + 256 = 756)。
+          if (room < stride * KERNEL_OBJECT::MAX_DEPTH + RECUR_ENTRY_ROOM_BYTES)
+            reason = 3; // 余白が足りない
+        }
+        shizuku_desc_recur_diag[37] = reason;
+        shizuku_desc_recur_diag[38] = stride;
+        shizuku_desc_recur_diag[39] = room;
+        if (reason == 0) {
+          check("descriptor: recursion ran exactly MAX_DEPTH callees",
+                recur_n == KERNEL_OBJECT::MAX_DEPTH,
+                (unsigned long)recur_n, (unsigned long)KERNEL_OBJECT::MAX_DEPTH);
+        } else {
+          record_descriptor_skip("descriptor: recursion ran exactly MAX_DEPTH callees");
+          BOARD::diag_printf("[SELFTEST] SKIP descriptor: recursion ran exactly MAX_DEPTH callees (reason=%lu)\n",
+                             (unsigned long)reason);
+        }
       }
     }
-#endif
     shizuku_desc_recur_diag[36] = 0xD1A60003u;
 
     const api_result fresh = api(object_api::CREATE_METHOD_DESCRIPTOR, OBJECT_DESC_TEST, 1);
@@ -1363,12 +1482,12 @@ void call_ladder() {
           (unsigned long)fresh.value, 2);
     if (fresh.error == (uintptr_t)object_error::OK)
       ++root_descriptors_created;
-#if defined(__riscv)
-    const api_result fresh_call = call_descriptor(fresh.value);
-    check("descriptor: new descriptor after replace runs (sum 21)",
-          fresh_call.error == (uintptr_t)object_error::OK && fresh_call.value == 21,
-          (unsigned long)fresh_call.value, 21);
-#endif
+    if constexpr (arch_full_descriptor_abi()) {
+      const api_result fresh_call = call_descriptor(fresh.value);
+      check("descriptor: new descriptor after replace runs (sum 21)",
+            fresh_call.error == (uintptr_t)object_error::OK && fresh_call.value == 21,
+            (unsigned long)fresh_call.value, 21);
+    }
 
     // Region grant and revoke change the target generation, so cached rights
     // cannot survive either operation. New descriptors use the current window.
@@ -1389,13 +1508,13 @@ void call_ladder() {
     check("descriptor: region change succeeds",
           grant_two.error == (uintptr_t)object_error::OK,
           (unsigned long)grant_two.error, 0);
-#if defined(__riscv)
-    check("descriptor: region change stales old grant descriptor",
-          call_descriptor(grant_desc.value).error ==
-              (uintptr_t)object_error::STALE_DESCRIPTOR,
-          (unsigned long)call_descriptor(grant_desc.value).error,
-          (unsigned long)object_error::STALE_DESCRIPTOR);
-#endif
+    if constexpr (arch_full_descriptor_abi()) {
+      check("descriptor: region change stales old grant descriptor",
+            call_descriptor(grant_desc.value).error ==
+                (uintptr_t)object_error::STALE_DESCRIPTOR,
+            (unsigned long)call_descriptor(grant_desc.value).error,
+            (unsigned long)object_error::STALE_DESCRIPTOR);
+    }
     const api_result changed_window_desc =
         api(object_api::CREATE_METHOD_DESCRIPTOR, OBJECT_DESC_TEST, 1);
     check("descriptor: descriptor after region change is created",
@@ -1408,13 +1527,13 @@ void call_ladder() {
     check("descriptor: region revoke succeeds",
           region_revoke.error == (uintptr_t)object_error::OK,
           (unsigned long)region_revoke.error, 0);
-#if defined(__riscv)
-    check("descriptor: region revoke stales old grant descriptor",
-          call_descriptor(changed_window_desc.value).error ==
-              (uintptr_t)object_error::STALE_DESCRIPTOR,
-          (unsigned long)call_descriptor(changed_window_desc.value).error,
-          (unsigned long)object_error::STALE_DESCRIPTOR);
-#endif
+    if constexpr (arch_full_descriptor_abi()) {
+      check("descriptor: region revoke stales old grant descriptor",
+            call_descriptor(changed_window_desc.value).error ==
+                (uintptr_t)object_error::STALE_DESCRIPTOR,
+            (unsigned long)call_descriptor(changed_window_desc.value).error,
+            (unsigned long)object_error::STALE_DESCRIPTOR);
+    }
     const api_result revoked_window_desc =
         api(object_api::CREATE_METHOD_DESCRIPTOR, OBJECT_DESC_TEST, 1);
     check("descriptor: descriptor after revoke is created",
@@ -1422,13 +1541,13 @@ void call_ladder() {
           (unsigned long)revoked_window_desc.error, 0);
     if (revoked_window_desc.error == (uintptr_t)object_error::OK)
       ++root_descriptors_created;
-#if defined(__riscv)
-    const api_result revoked_window_call = call_descriptor(revoked_window_desc.value);
-    check("descriptor: current revoked window descriptor calls target",
-          revoked_window_call.error == (uintptr_t)object_error::OK &&
-              revoked_window_call.value == 21,
-          (unsigned long)revoked_window_call.value, 21);
-#endif
+    if constexpr (arch_full_descriptor_abi()) {
+      const api_result revoked_window_call = call_descriptor(revoked_window_desc.value);
+      check("descriptor: current revoked window descriptor calls target",
+            revoked_window_call.error == (uintptr_t)object_error::OK &&
+                revoked_window_call.value == 21,
+            (unsigned long)revoked_window_call.value, 21);
+    }
 
     // 旧 CALL_METHOD (グローバル経路) は従来どおり同じ入口に届くこと。
     {
@@ -1441,37 +1560,30 @@ void call_ladder() {
             g_desc_calls == calls_before + 1,
             (unsigned long)g_desc_calls, (unsigned long)(calls_before + 1));
     }
-#if defined(__riscv)
     // §4 の caller-input ABI に従い、未使用レジスタを検査するときは caller が値を明示する。
-    const auto legacy_abi = ARCH::syscall((uintptr_t)object_api::CALL_METHOD,
-                                          OBJECT_DESC_TEST, 2, 42, 0, 0, 0, 0);
-#else
-    const auto legacy_abi = ARCH::syscall((uintptr_t)object_api::CALL_METHOD,
-                                          OBJECT_DESC_TEST, 2, 42);
-#endif
+    const auto legacy_abi = syscall_legacy_abi(0, 0);
     check("descriptor: legacy four-argument ABI probe returns 77",
           legacy_abi.error == (uintptr_t)object_error::OK && legacy_abi.value == 77,
           (unsigned long)legacy_abi.value, 77);
-#if defined(__riscv)
-    check("descriptor: caller-supplied zero a4 reaches legacy entry",
-          g_desc_legacy_a4 == 0, (unsigned long)g_desc_legacy_a4, 0);
-    check("descriptor: caller-supplied zero a5 reaches legacy entry",
-          g_desc_legacy_a5 == 0, (unsigned long)g_desc_legacy_a5, 0);
-    // レジスタは caller の入力として素通しする。未宣言の値も kernel が消さず、callee に届く。
-    g_desc_legacy_a4 = UINTPTR_MAX;
-    g_desc_legacy_a5 = UINTPTR_MAX;
-    const auto dirty = ARCH::syscall((uintptr_t)object_api::CALL_METHOD, OBJECT_DESC_TEST,
-                                     2, 42, 0x5A5A5A5Au, 0xC3C3C3C3u, 0, 0);
-    check("descriptor: legacy four-argument call with dirty caller a4/a5 returns 77",
-          dirty.error == (uintptr_t)object_error::OK && dirty.value == 77,
-          (unsigned long)dirty.value, 77);
-    check("descriptor: dirty caller a4 reaches the four-argument callee",
-          g_desc_legacy_a4 == 0x5A5A5A5Au,
-          (unsigned long)g_desc_legacy_a4, 0x5A5A5A5Au);
-    check("descriptor: dirty caller a5 reaches the four-argument callee",
-          g_desc_legacy_a5 == 0xC3C3C3C3u,
-          (unsigned long)g_desc_legacy_a5, 0xC3C3C3C3u);
-#endif
+    if constexpr (arch_full_descriptor_abi()) {
+      check("descriptor: caller-supplied zero a4 reaches legacy entry",
+            g_desc_legacy_a4 == 0, (unsigned long)g_desc_legacy_a4, 0);
+      check("descriptor: caller-supplied zero a5 reaches legacy entry",
+            g_desc_legacy_a5 == 0, (unsigned long)g_desc_legacy_a5, 0);
+      // レジスタは caller の入力として素通しする。未宣言の値も kernel が消さず、callee に届く。
+      g_desc_legacy_a4 = UINTPTR_MAX;
+      g_desc_legacy_a5 = UINTPTR_MAX;
+      const auto dirty = syscall_legacy_abi(0x5A5A5A5Au, 0xC3C3C3C3u);
+      check("descriptor: legacy four-argument call with dirty caller a4/a5 returns 77",
+            dirty.error == (uintptr_t)object_error::OK && dirty.value == 77,
+            (unsigned long)dirty.value, 77);
+      check("descriptor: dirty caller a4 reaches the four-argument callee",
+            g_desc_legacy_a4 == 0x5A5A5A5Au,
+            (unsigned long)g_desc_legacy_a4, 0x5A5A5A5Au);
+      check("descriptor: dirty caller a5 reaches the four-argument callee",
+            g_desc_legacy_a5 == 0xC3C3C3C3u,
+            (unsigned long)g_desc_legacy_a5, 0xC3C3C3C3u);
+    }
 
     // ---- 呼び出し元の識別: A (ルート) -> B (desc_relay) -> C (desc_relay_target, 記述子で直接呼出し) ----
     // 階層は A が B の親、B が C の親。各段は親→直接の子へ作る (kernel 役は使わない)。
@@ -1498,38 +1610,42 @@ void call_ladder() {
 
       g_desc_self = 0;
       g_desc_caller = 0;
-#if defined(__riscv)
-      g_relay_target_create_error = (uintptr_t)object_error::UNKNOWN_API;
-      g_relay_desc_error = (uintptr_t)object_error::UNKNOWN_API;
-#endif
+      [&]<class A>() {
+        if constexpr (arch_full_descriptor_abi<A>()) {
+          relay_target_create_error<A>() = (uintptr_t)object_error::UNKNOWN_API;
+          relay_desc_error<A>() = (uintptr_t)object_error::UNKNOWN_API;
+        }
+      }.template operator()<ARCH>();
       const auto root_depth_before = kernel_instance.current_depth();
       const api_result relay = call_method(OBJECT_DESC_RELAY, 0);
       check("descriptor A->B->C: root call into B returns OK",
             relay.error == (uintptr_t)object_error::OK,
             (unsigned long)relay.error, 0);
-#if defined(__riscv)
-      // B が C を作れたこと、B の表に C への記述子を作れたこと。
-      check("descriptor A->B->C: B creates C (desc_relay_target)",
-            g_relay_target_create_error == (uintptr_t)object_error::OK,
-            (unsigned long)g_relay_target_create_error, 0);
-      check("descriptor A->B->C: B creates descriptor for C",
-            g_relay_desc_error == (uintptr_t)object_error::OK,
-            (unsigned long)g_relay_desc_error, 0);
-      // C の identity。B の中から撃たれたので、呼んだ側は B (ルートでも C 自身でもない)。
-      check("descriptor A->B->C: C self is C (desc_relay_target)",
-            g_desc_self == OBJECT_DESC_RELAY_TARGET,
-            (unsigned long)g_desc_self, (unsigned long)OBJECT_DESC_RELAY_TARGET);
-      check("descriptor A->B->C: C caller is B (desc_relay)",
-            g_desc_caller == OBJECT_DESC_RELAY,
-            (unsigned long)g_desc_caller, (unsigned long)OBJECT_DESC_RELAY);
-      // C の戻り値。B が C から受け取ったものを記録させている。
-      check("descriptor A->B->C: C returned sum 21",
-            g_relay_call_value == 21,
-            (unsigned long)g_relay_call_value, 21);
-      check("descriptor A->B->C: C returned OK",
-            g_relay_call_error == (uintptr_t)object_error::OK,
-            (unsigned long)g_relay_call_error, (unsigned long)object_error::OK);
-#endif
+      [&]<class A>() {
+        if constexpr (arch_full_descriptor_abi<A>()) {
+          // B が C を作れたこと、B の表に C への記述子を作れたこと。
+          check("descriptor A->B->C: B creates C (desc_relay_target)",
+                relay_target_create_error<A>() == (uintptr_t)object_error::OK,
+                (unsigned long)relay_target_create_error<A>(), 0);
+          check("descriptor A->B->C: B creates descriptor for C",
+                relay_desc_error<A>() == (uintptr_t)object_error::OK,
+                (unsigned long)relay_desc_error<A>(), 0);
+          // C の identity。B の中から撃たれたので、呼んだ側は B (ルートでも C 自身でもない)。
+          check("descriptor A->B->C: C self is C (desc_relay_target)",
+                g_desc_self == OBJECT_DESC_RELAY_TARGET,
+                (unsigned long)g_desc_self, (unsigned long)OBJECT_DESC_RELAY_TARGET);
+          check("descriptor A->B->C: C caller is B (desc_relay)",
+                g_desc_caller == OBJECT_DESC_RELAY,
+                (unsigned long)g_desc_caller, (unsigned long)OBJECT_DESC_RELAY);
+          // C の戻り値。B が C から受け取ったものを記録させている。
+          check("descriptor A->B->C: C returned sum 21",
+                g_relay_call_value == 21,
+                (unsigned long)g_relay_call_value, 21);
+          check("descriptor A->B->C: C returned OK",
+                g_relay_call_error == (uintptr_t)object_error::OK,
+                (unsigned long)g_relay_call_error, (unsigned long)object_error::OK);
+        }
+      }.template operator()<ARCH>();
       // B の identity。B を呼んだのはルート、B 自身は desc_relay として走る。
       check("descriptor A->B->C: B caller is ROOT",
             g_relay_caller == KERNEL_OBJECT::ROOT_OBJECT,

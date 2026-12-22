@@ -14,6 +14,8 @@
 extern "C" {
 void shizuku_x86_64_return_stub();
 [[noreturn]] void shizuku_x86_64_first_return(void* frame);
+uintptr_t shizuku_x86_64_desc_legacy_probe(uintptr_t, uintptr_t, uintptr_t,
+                                           uintptr_t);
 }
 
 namespace shizuku::archs {
@@ -73,6 +75,8 @@ public:
   static constexpr bool HAS_OBJECT_PROTECTION = false;
   static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
   static constexpr bool IS_ARMV8M = false;
+  static constexpr bool HAS_FULL_DESCRIPTOR_ABI = true;
+  static constexpr bool RECUR_LIMIT_FROM_STACK = true;
   static constexpr bool HAS_CYCLE_COUNTER = true;
   static constexpr uint32_t HANDLER_STACK_ARG_BYTES = 0;
   static constexpr uint32_t CALL_HEADROOM = 1024;
@@ -176,6 +180,10 @@ public:
 
   static uintptr_t return_stub() {
     return reinterpret_cast<uintptr_t>(&shizuku_x86_64_return_stub);
+  }
+
+  static uintptr_t legacy_abi_probe_entry() {
+    return reinterpret_cast<uintptr_t>(&shizuku_x86_64_desc_legacy_probe);
   }
 
   [[gnu::always_inline]] static inline uintptr_t frame_pc(

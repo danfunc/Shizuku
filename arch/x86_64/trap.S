@@ -82,3 +82,13 @@ shizuku_x86_64_return_stub:
     hlt
     jmp 1b
 .size shizuku_x86_64_return_stub, . - shizuku_x86_64_return_stub
+
+.align 16
+.global shizuku_x86_64_desc_legacy_probe
+.type shizuku_x86_64_desc_legacy_probe, @function
+shizuku_x86_64_desc_legacy_probe:
+    movq %r8, g_desc_legacy_a4(%rip)
+    movq %r9, g_desc_legacy_a5(%rip)
+    movq $77, %rax
+    ret
+.size shizuku_x86_64_desc_legacy_probe, . - shizuku_x86_64_desc_legacy_probe
