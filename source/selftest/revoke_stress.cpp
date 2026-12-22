@@ -52,8 +52,20 @@ constexpr uint32_t WAIT_US = 200'000;
 constexpr uint32_t DESCRIPTOR_ROUNDS = 14; // 容量 16。REVOKED は再利用しない
 
 // K.method0 の引数 / C.method0 の引数。下位 8 bit が命令、上位が値。
-enum : uintptr_t { K_PLAIN = 0, K_SPIN, K_EXPORT, K_NEST, K_HOLD, K_MAKE };
-enum : uintptr_t { C_RACE = 1, C_WINDOW, C_EXPIRY, C_NEST, C_BOTH, C_LEAF };
+enum : uintptr_t { K_PLAIN = 0, K_SPIN, K_EXPORT, K_NEST, K_HOLD, K_MAKE, K_TOUCH };
+enum : uintptr_t { C_RACE = 1, C_WINDOW, C_EXPIRY, C_NEST, C_BOTH, C_LEAF, C_RETURN };
+
+// 予期しないエラーが出た場所。名前の順は kSiteName と同じ。
+enum : uint32_t {
+  AT_RACE_CREATE, AT_RACE_WARMUP, AT_RACE_AFTER, AT_RACE_RESULT, AT_WINDOW_CALL, AT_NEST_INNER,
+  AT_NEST_OUTER, AT_EXPIRY_CREATE, AT_EXPIRY_CALL, AT_RETURN_CALL, AT_MIDDLE_LEND, AT_SITES
+};
+const char *const kSiteName[AT_SITES] = {
+    "race-create", "race-warmup", "race-after-revoke", "race-raced", "window-call", "nest-inner",
+    "nest-outer", "expiry-create", "expiry-call", "return-call", "middle-lend"};
+struct site_t {
+  volatile uint32_t count, api, error, stage, kind, round;
+};
 
 // 取消しの種類
 enum : uint32_t { REV_GRANT, REV_REPLACE, REV_EXPORT, REV_BOUNDS_SET, REV_BOUNDS_REVOKE, REV_KINDS };
@@ -76,6 +88,8 @@ struct mail_t {
   volatile uint32_t bad_value, bad_regs, bad_stack, bad_priv, bad_window, iterations;
   volatile uint32_t stale_expected, stale_seen, nest_expired, nest_loops;
   volatile uint32_t in_revoke, revokes, revoke_errors;
+  volatile uint32_t stage, returns[2], nest_no_time;
+  site_t site[AT_SITES]; // 場所ごとの最後の 1 件と回数
 };
 constexpr uint32_t WORDS = 8;
 struct alignas(32) shared_t {
@@ -129,6 +143,19 @@ alignas(128) volatile uint32_t g_grant_b[WORDS];
 }
 constexpr uint32_t pattern(uint32_t sel) { return sel == 0 ? 0xA5A50000u : 0x5A5A0000u; }
 
+[[gnu::always_inline]] inline void unexpected(uint32_t at, object_api api, uint32_t error,
+                                              uint32_t round) {
+  bump(MAIL.unexpected);
+  MAIL.last_error = error;
+  site_t &site = MAIL.site[at];
+  bump(site.count);
+  site.api = (uint32_t)api;
+  site.error = error;
+  site.stage = MAIL.stage;
+  site.kind = MAIL.mode;
+  site.round = round;
+}
+
 // 公開中の貸与窓を読む。窓が古ければここで fault する (= 検出)。
 [[gnu::always_inline]] inline void touch_current_grant() {
   MAIL.reading = 1;
@@ -162,6 +189,10 @@ uintptr_t callee(uintptr_t arg, uintptr_t, uintptr_t, uintptr_t) {
                OBJECT_UNPRIVILEGED | (value ? OBJECT_REPLACE : 0)).error;
   }
   if (command == K_PLAIN) return 100u + TAG;
+  if (command == K_TOUCH) { // K の貸与窓 (gA) が開いていることを読んで確かめる
+    if (g_grant_a[1] != pattern(0) + 1u) bump(MAIL.bad_window);
+    return 7u;
+  }
   if (command == K_SPIN) {
     MAIL.phase = 2;
     const uint32_t user = control() & 1u;
@@ -184,7 +215,7 @@ uintptr_t callee(uintptr_t arg, uintptr_t, uintptr_t, uintptr_t) {
   }
   if (command == K_NEST) { // 入口直後に入れ子で呼ぶ。戻ったら公開中の貸与窓を読む
     const auto inner = sys(object_api::CALL_METHOD, OBJECT_C, 0, C_LEAF | ((uintptr_t)value << 8));
-    if (inner.error != 0) bump(MAIL.unexpected), MAIL.last_error = inner.error;
+    if (inner.error != 0) unexpected(AT_NEST_INNER, object_api::CALL_METHOD, inner.error, value);
     if (MAIL.done == value) touch_current_grant();
     return value + 1u;
   }
@@ -209,7 +240,10 @@ void race_rounds(uint32_t first) {
       if (MAIL.stop || w > 40'000'000u) return;
     if (!have) {
       const auto made = sys(object_api::CREATE_METHOD_DESCRIPTOR, OBJECT_K, 0);
-      if (made.error != 0) { bump(MAIL.unexpected); MAIL.last_error = made.error; return; }
+      if (made.error != 0) {
+        unexpected(AT_RACE_CREATE, object_api::CREATE_METHOD_DESCRIPTOR, made.error, round);
+        return;
+      }
       desc = made.value;
       have = true;
     }
@@ -218,9 +252,11 @@ void race_rounds(uint32_t first) {
       return by_descriptor ? sys(object_api::CALL_METHOD_DESCRIPTOR, desc, arg)
                            : sys(object_api::CALL_METHOD, OBJECT_K, 0, arg);
     };
+    const object_api api =
+        by_descriptor ? object_api::CALL_METHOD_DESCRIPTOR : object_api::CALL_METHOD;
     for (uint32_t w = 0; w < 4; ++w) {
       const auto r = call(K_PLAIN);
-      if (r.error != 0) { bump(MAIL.unexpected); MAIL.last_error = r.error; }
+      if (r.error != 0) unexpected(AT_RACE_WARMUP, api, r.error, round);
     }
     MAIL.phase = 1;
     MAIL.armed = round;
@@ -244,10 +280,9 @@ void race_rounds(uint32_t first) {
       if (by_descriptor && revokes_descriptor) {
         if (r.error == 0) bump(MAIL.violation_after);
         else if (r.error == (uintptr_t)object_error::STALE_DESCRIPTOR) bump(MAIL.calls_stale);
-        else { bump(MAIL.unexpected); MAIL.last_error = r.error; }
+        else unexpected(AT_RACE_AFTER, api, r.error, round);
       } else if (r.error != 0) {
-        bump(MAIL.unexpected);
-        MAIL.last_error = r.error;
+        unexpected(AT_RACE_AFTER, api, r.error, round);
       } else {
         bump(MAIL.calls_ok);
         if (r.value != 100u + MAIL.expect_tag) bump(MAIL.violation_tag);
@@ -271,7 +306,7 @@ void window_rounds(uint32_t first) {
     MAIL.phase = 1;
     const auto r = sys(object_api::CALL_METHOD, OBJECT_K, 0, K_HOLD | ((uintptr_t)round << 8));
     MAIL.phase = 4;
-    if (r.error != 0) { bump(MAIL.unexpected); MAIL.last_error = r.error; }
+    if (r.error != 0) unexpected(AT_WINDOW_CALL, object_api::CALL_METHOD, r.error, round);
     else if (r.value != round + 1u) bump(MAIL.bad_value);
     if (MAIL.expect_fault) {
       // driver が貸与窓を閉じた回。読めたら取り消した窓が残っている。
@@ -292,7 +327,7 @@ void nest_rounds(uint32_t first) {
       if (MAIL.stop || w > 40'000'000u) return;
     spin(MAIL.delay_call);
     const auto r = sys(object_api::CALL_METHOD, OBJECT_K, 0, K_NEST | ((uintptr_t)round << 8));
-    if (r.error != 0) { bump(MAIL.unexpected); MAIL.last_error = r.error; }
+    if (r.error != 0) unexpected(AT_NEST_OUTER, object_api::CALL_METHOD, r.error, round);
     else if (r.value != round + 1u) bump(MAIL.bad_value);
     for (uint32_t w = 0; MAIL.done != round; ++w)
       if (MAIL.stop || w > 4'000'000u) return;
@@ -308,13 +343,17 @@ void expiry_loop() {
     uint32_t canary[16];
     for (uint32_t i = 0; i < 16; ++i) canary[i] = n * 31u + i;
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
-    const uint32_t gen = MAIL.revoked_gen;
-    if (desc_gen == ~0u) {
+    while (desc_gen == ~0u) {
+      const uint32_t gen = MAIL.revoked_gen;
       const auto d = sys(object_api::CREATE_METHOD_DESCRIPTOR, OBJECT_K, 0);
-      if (d.error != 0) { bump(MAIL.unexpected); MAIL.last_error = d.error; return; }
+      if (d.error != 0) {
+        unexpected(AT_EXPIRY_CREATE, object_api::CREATE_METHOD_DESCRIPTOR, d.error, n);
+        return;
+      }
       desc = d.value;
-      desc_gen = gen;
       ++made;
+      // 世代を読んでから作成が終わるまでに止められ取り消されると、新旧が判らない: 作り直す。
+      if (gen == MAIL.revoked_gen || made >= 15) desc_gen = gen;
     }
     const uint32_t a = n ^ 0x11111111u, b = n * 3u, c = n * 5u, d = n * 7u, e = n + 9u, f = ~n;
     MAIL.phase = 1;
@@ -333,8 +372,9 @@ void expiry_loop() {
                desc_gen != MAIL.revoked_gen) {
       desc_gen = ~0u; // 発行の直前に取り消された
     } else if (r.error != 0) {
-      bump(MAIL.unexpected);
-      MAIL.last_error = r.error;
+      unexpected(AT_EXPIRY_CALL,
+                 by_descriptor ? object_api::CALL_METHOD_DESCRIPTOR : object_api::CALL_METHOD,
+                 r.error, n);
     } else if (r.value != (n & 0xFFFFu) + 1u) {
       bump(MAIL.bad_value);
     }
@@ -352,6 +392,17 @@ void expiry_loop() {
   }
 }
 
+// 貸与窓を持たない caller が、貸与窓を開いた呼び先を呼んで戻り続ける。
+void return_rounds(uint32_t which) {
+  while (!MAIL.stop) {
+    const auto r = sys(object_api::CALL_METHOD, OBJECT_K, 0, K_TOUCH);
+    if (r.error != 0) unexpected(AT_RETURN_CALL, object_api::CALL_METHOD, r.error, which);
+    else if (r.value != 7u) bump(MAIL.bad_value);
+    touch_current_data();
+    bump(MAIL.returns[which & 1u]);
+  }
+}
+
 uintptr_t caller(uintptr_t arg, uintptr_t, uintptr_t, uintptr_t) {
   const uintptr_t command = arg & 0xFFu;
   const uint32_t value = (uint32_t)(arg >> 8);
@@ -365,6 +416,7 @@ uintptr_t caller(uintptr_t arg, uintptr_t, uintptr_t, uintptr_t) {
   if (command == C_WINDOW) window_rounds(value);
   if (command == C_NEST) nest_rounds(value);
   if (command == C_EXPIRY) expiry_loop();
+  if (command == C_RETURN) return_rounds(value);
   MAIL.caller_done = 1;
   return 0;
 }
@@ -428,6 +480,32 @@ const char *g_stage = "setup";
 uint32_t g_stage_id, g_round_now;
 uint64_t g_printed_at;
 
+// 失敗と集計は配列に残し、終了後に間を空けて繰り返し出す (診断は溢れると行を捨てる)。
+constexpr uint32_t FAILS = 48;
+struct fail_t {
+  const char *name;
+  unsigned long got, want;
+  uint32_t stage, round;
+} g_fails[FAILS];
+uint32_t g_fail_count;
+struct report_t {
+  uint32_t per_kind[REV_KINDS], ok[REV_KINDS], stale[REV_KINDS], center[2][3];
+  uint32_t at_pre, at_callee, at_after;
+  uint32_t revoker_expired, revoker_in_revoke, revoker_revokes;
+  uint32_t nested_expired, nested_at_callee, nested_orphans;
+} g_report;
+
+// 診断の行を吐き出させてから次を書く。
+void pace() {
+  BOARD::diag_drain();
+  const uint64_t from = BOARD::time_us();
+  while (BOARD::time_us() - from < 10'000) {
+  }
+}
+
+// step は固まった / panic した場所の手がかり (scratch[3])。
+void step(uint32_t n) { watchdog_hw->scratch[3] = n; }
+
 // 固まったら watchdog で落ち、次の起動で「どこで」を出す。
 void mark(uint32_t round) {
   g_round_now = round;
@@ -444,6 +522,8 @@ void stage(uint32_t id, const char *name) {
   g_stage_id = id;
   g_stage = name;
   g_printed_at = 0;
+  MAIL.stage = id;
+  step(0);
   mark(0);
 }
 
@@ -454,10 +534,13 @@ void check(const char *name, bool ok, unsigned long got, unsigned long want) {
   } else {
     ++failed;
     record_fail(name, got, want);
+    if (g_fail_count < FAILS) g_fails[g_fail_count] = {name, got, want, g_stage_id, g_round_now};
+    ++g_fail_count;
     BOARD::diag_printf("[SELFTEST] FAIL %s: got %lu want %lu (stage=%s round=%lu seed=%lu)\n", name,
                        got, want, g_stage, (unsigned long)g_round_now,
                        (unsigned long)SHIZUKU_REVOKE_STRESS_SEED);
   }
+  pace();
 }
 void zero(const char *name, uint32_t got) { check(name, got == 0, got, 0); }
 void hit(const char *name, uint32_t got) { check(name, got != 0, got, 1); }
@@ -526,16 +609,22 @@ uint32_t revoke_target(uint32_t target, uint32_t kind, uint32_t i) {
 bool prepare(bool callee_privileged) {
   static bool created = false;
   uint32_t errors = 0;
+  step(20);
   errors += replace_callee(true);
+  step(21);
   const auto made = sys(object_api::CALL_METHOD, OBJECT_K, 0, K_MAKE | ((created ? 1u : 0u) << 8));
   errors += made.error || made.value ? 1 : 0;
   created = true;
+  step(22);
   errors += replace_callee(callee_privileged);
+  step(23);
   errors += set_bounds(OBJECT_C, end_x());
   errors += set_bounds(OBJECT_K, end_y());
   errors += sys(object_api::SET_OBJECT_AFFINITY, OBJECT_C, 1u << 1).error ? 1 : 0;
+  step(24);
   errors += grant(OBJECT_C, 0);
   errors += grant(OBJECT_K, 0);
+  step(25);
   MAIL.grant_sel = 0;
   MAIL.data_sel = 0;
   MAIL.expect_tag = g_tag;
@@ -554,18 +643,24 @@ bool start_caller(uintptr_t command, uint32_t first) {
   MAIL.go = MAIL.fire = MAIL.done = MAIL.release = MAIL.armed = MAIL.finished = MAIL.ready = 0;
   MAIL.stop = 0;
   MAIL.expect_fault = 0;
+  step(30);
   if (!agent_idle()) return false;
+  step(31);
   const auto spawned = sys(object_api::SPAWN, OBJECT_C, 0, command | ((uintptr_t)first << 8));
   if (spawned.error != 0) return false;
   g_tid = spawned.value;
+  step(32);
   post(A_LEND, g_tid, FOREVER);
   return true;
 }
 // C が終わる (または死ぬ) のを待つ。true = 正常に終えた。
 bool finish_caller() {
   MAIL.stop = 1;
+  step(10);
   const bool back = agent_idle();
+  step(11);
   reclaim();
+  step(12);
   return back && MAIL.caller_done;
 }
 
@@ -576,9 +671,15 @@ struct totals {
 // ---- 項目 1・2・3 (API 33 / API 4 と 5 種の取消し、U->U と U->P) ---------------
 void race_stage(uint64_t until) {
   stage(1, "revoke-vs-call");
-  uint32_t per_kind_ok[REV_KINDS] = {}, per_kind_stale[REV_KINDS] = {}, per_kind[REV_KINDS] = {};
-  uint32_t at_pre = 0, at_callee = 0, at_after = 0, revoke_errors = 0;
-  uint32_t center = 400, round = 1, batch = 0;
+  auto &per_kind_ok = g_report.ok;
+  auto &per_kind_stale = g_report.stale;
+  auto &per_kind = g_report.per_kind;
+  uint32_t &at_pre = g_report.at_pre, &at_callee = g_report.at_callee, &at_after = g_report.at_after;
+  uint32_t revoke_errors = 0, round = 1, batch = 0;
+  // 呼出しが通る / 拒まれる境目は、取消しの種類と呼び先の特権で大きく違うので別々に追う。
+  constexpr uint32_t CENTER_MIN = 72, CENTER_MAX = 8000, CENTER_STEP = 16;
+  for (auto &row : g_report.center)
+    for (auto &c : row) c = 400;
   while (BOARD::time_us() < until) {
     const bool privileged = (batch / 2u) & 1u; // U->U と U->P
     const uint32_t kind = batch % REV_KINDS;
@@ -589,7 +690,8 @@ void race_stage(uint64_t until) {
       mark(round);
       MAIL.mode = kind;
       // 3/4 は境目 (呼出しが通る / 拒まれる) の近く、1/4 は全域。1 単位 ≒ 3 cycle。
-      const uint32_t delay = random_below(4) == 0 ? random_below(1500)
+      uint32_t &center = g_report.center[privileged][kind <= REV_EXPORT ? kind : 0];
+      const uint32_t delay = random_below(4) == 0 ? random_below(3000)
                                                   : center + random_below(128) - 64u;
       MAIL.delay_call = delay;
       MAIL.callee_spin = random_below(300);
@@ -605,8 +707,9 @@ void race_stage(uint64_t until) {
         MAIL.grant_sel = 2; // 切替え中は読まない
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
         (void)await(MAIL.reading, 0);
-        revoke_errors += grant(OBJECT_C, next);
+        // 競わせる記述子は K 宛。先に取り消さないと、C の貸し替えの猶予が丸ごと前に入る。
         revoke_errors += grant(OBJECT_K, next);
+        revoke_errors += grant(OBJECT_C, next);
         MAIL.grant_sel = next;
         break;
       }
@@ -644,13 +747,12 @@ void race_stage(uint64_t until) {
       if ((round & 1u) && kind <= REV_EXPORT && !MAIL.issued_after_done) {
         if (MAIL.result_error == 0) {
           ++per_kind_ok[kind];
-          center = center < 1400 ? center + 8 : center;
+          if (kind <= REV_EXPORT) center = center < CENTER_MAX ? center + CENTER_STEP : center;
         } else if (MAIL.result_error == (uintptr_t)object_error::STALE_DESCRIPTOR) {
           ++per_kind_stale[kind];
-          center = center > 72 ? center - 8 : center;
+          if (kind <= REV_EXPORT) center = center > CENTER_MIN ? center - CENTER_STEP : center;
         } else {
-          bump(MAIL.unexpected);
-          MAIL.last_error = MAIL.result_error;
+          unexpected(AT_RACE_RESULT, object_api::CALL_METHOD_DESCRIPTOR, MAIL.result_error, round);
         }
       } else if (MAIL.issued_after_done && MAIL.result_error == 0 && (round & 1u) &&
                  kind <= REV_EXPORT) {
@@ -663,9 +765,6 @@ void race_stage(uint64_t until) {
     round += 1;
   }
   for (uint32_t k = 0; k < REV_KINDS; ++k) {
-    BOARD::diag_printf("[STRESS] revoke %s rounds=%lu raced_ok=%lu raced_stale=%lu\n", kRevName[k],
-                       (unsigned long)per_kind[k], (unsigned long)per_kind_ok[k],
-                       (unsigned long)per_kind_stale[k]);
     hit("race: rounds per revoke kind", per_kind[k]);
     if (k <= REV_EXPORT) {
       hit("race: revoke landed after the descriptor check (call succeeded)", per_kind_ok[k]);
@@ -674,9 +773,6 @@ void race_stage(uint64_t until) {
   }
   hit("race: revoke issued before callee entry", at_pre);
   hit("race: revoke issued while caller was in callee", at_callee);
-  BOARD::diag_printf("[STRESS] race issue sample: pre=%lu callee=%lu after=%lu center=%lu\n",
-                     (unsigned long)at_pre, (unsigned long)at_callee, (unsigned long)at_after,
-                     (unsigned long)center);
   zero("race: revoke operations succeeded", revoke_errors);
 }
 
@@ -799,6 +895,35 @@ void window_stage(uint64_t until) {
   check("window: touching a revoked grant faults", faults_seen == closed, faults_seen, closed);
   zero("window: core1 shadow differs from published after EXIT", shadow_bad);
   zero("window: revoke errors", errors);
+}
+
+// ---- 貸与窓を開いた呼び先から、貸与窓の無い caller へ戻る (U->U と U->P) -------
+//  戻りで region 7 を閉じる書込みを通常の呼出しで踏む。半分の回は走っていない Y の窓表を
+//  書き換えて世代を進め、像の書き戻しではなく再計算の経路で戻る。
+void return_stage(uint64_t until) {
+  stage(11, "return-closes-grant");
+  uint32_t errors = 0, dead = 0, round = 0;
+  for (uint32_t batch = 0; batch < 2 || BOARD::time_us() < until; ++batch) {
+    const uint32_t privileged = batch & 1u;
+    if (!prepare(privileged != 0)) { ++g_total.setup; break; }
+    errors += grant(OBJECT_C, 2); // caller は貸与窓なし。K は gA のまま
+    MAIL.grant_sel = 2;
+    if (!start_caller(C_RETURN, privileged)) { ++g_total.setup; break; }
+    for (uint32_t i = 0; i < 200 && (i < 20 || BOARD::time_us() < until); ++i) {
+      mark(++round);
+      step(40 + privileged);
+      if (i & 1u) errors += set_bounds(OBJECT_Y, (i & 2u) ? end_x() : end_y());
+      const uint64_t from = BOARD::time_us();
+      while (BOARD::time_us() - from < 50) {
+      }
+    }
+    if (!finish_caller()) ++dead;
+    ++g_total.rounds;
+  }
+  hit("return: U->U returned from a granted callee to a caller without grant", MAIL.returns[0]);
+  hit("return: U->P returned from a granted callee to a caller without grant", MAIL.returns[1]);
+  zero("return: caller died", dead);
+  zero("return: revoke errors", errors);
 }
 
 // ---- 呼び先の入口直後の入れ子呼出し × 貸与窓の取消し ------------------------
@@ -1002,15 +1127,25 @@ void revoker_stage(uint64_t until) {
   zero("revoker: revoke errors", MAIL.revoke_errors);
   zero("revoker: lender stopped", stuck);
   // svc の直前・直後の数命令でも in_revoke は立つので、回数は情報。
-  BOARD::diag_printf("[STRESS] revoker: expired=%lu with in_revoke=1: %lu revokes=%lu\n",
-                     (unsigned long)expired, (unsigned long)in_svc, (unsigned long)MAIL.revokes);
+  g_report.revoker_expired = expired;
+  g_report.revoker_in_revoke = in_svc;
+  g_report.revoker_revokes = MAIL.revokes;
 }
 
 // 項目 8: A -> B -> C の入れ子の貸し出し。
 uintptr_t middle(uintptr_t tid, uintptr_t, uintptr_t, uintptr_t) {
   while (!MAIL.caller_done) {
     const auto r = sys(object_api::RUN_FOR, tid, FOREVER);
-    if (r.error != 0) break;
+    // A の残りが最小の刻みに満たないと貸せない。次の切れでやり直す (ここで抜けると C が残る)。
+    if (r.error == (uintptr_t)object_error::NO_TIME) {
+      bump(MAIL.nest_no_time);
+      continue;
+    }
+    if (r.error != 0) {
+      if (!MAIL.caller_done)
+        unexpected(AT_MIDDLE_LEND, object_api::RUN_FOR, r.error, MAIL.nest_loops);
+      break;
+    }
     bump(MAIL.nest_loops);
     if (r.value == 0) bump(MAIL.nest_expired);
   }
@@ -1020,7 +1155,7 @@ uintptr_t middle(uintptr_t tid, uintptr_t, uintptr_t, uintptr_t) {
 
 void nested_stage(uint64_t until) {
   stage(9, "nested-grant");
-  uint32_t expired = 0, at_callee = 0, k = 0, errors = 0;
+  uint32_t expired = 0, at_callee = 0, k = 0, errors = 0, orphans = 0;
   uint32_t slice = ARCH::TIMER_MIN_CYCLES;
   while (BOARD::time_us() < until) {
     if (!prepare(false)) { ++g_total.setup; break; }
@@ -1037,7 +1172,8 @@ void nested_stage(uint64_t until) {
     while (!MAIL.ready && BOARD::time_us() < until + 1'000'000) {
       mark(++k);
       if (BOARD::time_us() >= until) MAIL.stop = 1;
-      slice = slice >= 4000 ? ARCH::TIMER_MIN_CYCLES * 2 : slice + 1;
+      // B の貸し出しを越えて C の呼出しの中まで届く長さを走査する。
+      slice = slice >= 12000 ? ARCH::TIMER_MIN_CYCLES * 2 : slice + 13;
       const auto r = sys(object_api::RUN_FOR, b.value, slice);
       if (r.error != 0) { ++errors; break; }
       if (r.value == 0) {
@@ -1048,11 +1184,25 @@ void nested_stage(uint64_t until) {
     reclaim();
     reclaim();
     if (!MAIL.ready) break;
+    // B が C を終わらせずに抜けたら、次の prepare の前に C を走り切らせる (残すと後で走る)。
+    if (!MAIL.caller_done) {
+      ++orphans;
+      MAIL.stop = 1;
+      for (uint32_t i = 0; !MAIL.caller_done && i < 1000; ++i) {
+        mark(++k);
+        if (sys(object_api::RUN_FOR, tid, 100'000).error != 0) break;
+      }
+      reclaim();
+    }
   }
+  g_report.nested_expired = expired;
+  g_report.nested_at_callee = at_callee;
+  g_report.nested_orphans = orphans;
   hit("nested: A's slice expired with B->C on top", expired);
   hit("nested: expired while C was in callee", at_callee);
   hit("nested: B saw its grant to C expire", MAIL.nest_expired);
   zero("nested: lend errors", errors);
+  zero("nested: B gave up with C unfinished", orphans);
 }
 
 void report_common() {
@@ -1060,8 +1210,6 @@ void report_common() {
        MAIL.violation_after);
   zero("common: API4 reached the replaced method after revoke returned", MAIL.violation_tag);
   zero("common: unexpected errors", MAIL.unexpected);
-  if (MAIL.unexpected)
-    BOARD::diag_printf("[STRESS] last unexpected error=%lu\n", (unsigned long)MAIL.last_error);
   zero("common: wrong return value", MAIL.bad_value);
   zero("common: r4-r11 / live values corrupted", MAIL.bad_regs);
   zero("common: stack canary corrupted", MAIL.bad_stack);
@@ -1069,20 +1217,10 @@ void report_common() {
   zero("common: wrong window contents", MAIL.bad_window);
   zero("common: caller thread died (fault)", g_total.dead);
   zero("common: setup failed", g_total.setup);
-  BOARD::diag_printf("[STRESS] rounds=%lu calls_ok=%lu calls_stale=%lu iterations=%lu\n",
-                     (unsigned long)g_total.rounds, (unsigned long)MAIL.calls_ok,
-                     (unsigned long)MAIL.calls_stale, (unsigned long)MAIL.iterations);
 }
 
 void report_expiry() {
   const auto &e = g_expiry;
-  BOARD::diag_printf("[STRESS] expiry lends=%lu expired=%lu pre=%lu callee=%lu exit=%lu after=%lu "
-                     "core0=%lu core1=%lu stopped_revoke=%lu stale=%lu/%lu\n",
-                     (unsigned long)e.lends, (unsigned long)e.expired, (unsigned long)e.at[1],
-                     (unsigned long)e.at[2], (unsigned long)e.at[3], (unsigned long)e.at[4],
-                     (unsigned long)e.on_core[0], (unsigned long)e.on_core[1],
-                     (unsigned long)e.revoked_stopped, (unsigned long)MAIL.stale_seen,
-                     (unsigned long)MAIL.stale_expected);
   hit("expiry: at CALL entry", e.at[1]);
   hit("expiry: inside callee", e.at[2]);
   hit("expiry: during EXIT", e.at[3]);
@@ -1097,39 +1235,97 @@ void report_expiry() {
   zero("expiry: borrower stopped being runnable (fault?)", e.dead);
 }
 
+struct marks_t {
+  uint32_t hit, miss, strict, skipped, shadow, stale, hazard, expired, deferred;
+  uint32_t bad_core, bad_region, bad_rbar, bad_rlar, want_rbar, want_rlar;
+} g_marks;
+
 void report_marks() {
 #if SHIZUKU_REVOKE_STRESS_MARKS
-  uint32_t hit_n = 0, miss = 0, strict = 0, skipped = 0, shadow = 0, stale = 0, hazard = 0,
-           expired = 0, deferred = 0;
+  auto &m = g_marks;
   for (uint32_t core = 0; core < 2; ++core) {
     const auto &c = revoke_stress_marks::g[core];
-    hit_n += c.restore_hit, miss += c.restore_miss, strict += c.strict_checks,
-        skipped += c.skipped, shadow += c.shadow_mismatch, stale += c.restore_stale,
-        hazard += c.recompute_stale, expired += c.expired, deferred += c.deferred;
+    m.hit += c.restore_hit, m.miss += c.restore_miss, m.strict += c.strict_checks,
+        m.skipped += c.skipped, m.shadow += c.shadow_mismatch, m.stale += c.restore_stale,
+        m.hazard += c.recompute_stale, m.expired += c.expired, m.deferred += c.deferred;
     if (c.shadow_mismatch)
-      BOARD::diag_printf("[STRESS] core%lu region%lu hw=%08lx/%08lx shadow=%08lx/%08lx\n",
-                         (unsigned long)core, (unsigned long)c.bad_region,
-                         (unsigned long)c.bad_rbar, (unsigned long)c.bad_rlar,
-                         (unsigned long)c.want_rbar, (unsigned long)c.want_rlar);
+      m.bad_core = core, m.bad_region = c.bad_region, m.bad_rbar = c.bad_rbar,
+      m.bad_rlar = c.bad_rlar, m.want_rbar = c.want_rbar, m.want_rlar = c.want_rlar;
   }
-  BOARD::diag_printf("[STRESS] marks restore_hit=%lu restore_miss=%lu checks=%lu skipped=%lu "
-                     "shadow_mismatch=%lu restore_stale=%lu recompute_stale=%lu expired=%lu "
-                     "deferred=%lu\n",
-                     (unsigned long)hit_n, (unsigned long)miss, (unsigned long)strict,
-                     (unsigned long)skipped, (unsigned long)shadow, (unsigned long)stale,
-                     (unsigned long)hazard, (unsigned long)expired, (unsigned long)deferred);
-  hit("marks: EXIT restored the saved image", hit_n);
-  hit("marks: EXIT recomputed because the epoch moved", miss);
-  hit("marks: MPU compared with published values", strict);
-  hit("marks: expiry deferred inside kernel object", deferred);
-  zero("marks: MPU registers differ from shadow", shadow);
-  zero("marks: EXIT restored a revoked window", stale);
+  hit("marks: EXIT restored the saved image", m.hit);
+  hit("marks: EXIT recomputed because the epoch moved", m.miss);
+  hit("marks: MPU compared with published values", m.strict);
+  hit("marks: expiry deferred inside kernel object", m.deferred);
+  zero("marks: MPU registers differ from shadow", m.shadow);
+  zero("marks: EXIT restored a revoked window", m.stale);
   // recompute_stale は情報 (合否にしない): 古い貸与窓を今の世代で張った回数。doorbell が直すまでの
   // 過渡だが、その間に入れ子で呼ぶと記録に保存される (疑い 1)。
-#else
-  BOARD::diag_printf("[STRESS] no-marks build: restore/recompute counts are not measured\n");
 #endif
 }
+
+#define REPORT(...)                                                                                \
+  do {                                                                                             \
+    BOARD::diag_printf(__VA_ARGS__);                                                               \
+    pace();                                                                                        \
+  } while (0)
+using ul = unsigned long;
+
+// 終了後に繰り返し出す全部。1 行ずつ吐き出させる。
+void print_report() {
+  const auto &g = g_report;
+  REPORT("[STRESS] summary passed=%lu failed=%lu seed=%lu marks=%d\n", (ul)passed, (ul)failed,
+         (ul)SHIZUKU_REVOKE_STRESS_SEED, SHIZUKU_REVOKE_STRESS_MARKS + 0);
+  for (uint32_t i = 0; i < g_fail_count && i < FAILS; ++i) {
+    const fail_t &f = g_fails[i];
+    REPORT("[STRESS] fail %lu/%lu %s: got %lu want %lu stage=%lu round=%lu\n", (ul)(i + 1),
+           (ul)g_fail_count, f.name, f.got, f.want, (ul)f.stage, (ul)f.round);
+  }
+  for (uint32_t i = 0; i < AT_SITES; ++i) {
+    const site_t &u = MAIL.site[i];
+    if (u.count)
+      REPORT("[STRESS] unexpected at=%s api=%lu error=%lu count=%lu stage=%lu kind=%lu round=%lu\n",
+             kSiteName[i], (ul)u.api, (ul)u.error, (ul)u.count, (ul)u.stage, (ul)u.kind,
+             (ul)u.round);
+  }
+  for (uint32_t k = 0; k < REV_KINDS; ++k)
+    REPORT("[STRESS] revoke %s rounds=%lu raced_ok=%lu raced_stale=%lu\n", kRevName[k],
+           (ul)g.per_kind[k], (ul)g.ok[k], (ul)g.stale[k]);
+  REPORT("[STRESS] race issue pre=%lu callee=%lu after=%lu center U->U=%lu/%lu/%lu "
+         "U->P=%lu/%lu/%lu\n",
+         (ul)g.at_pre, (ul)g.at_callee, (ul)g.at_after, (ul)g.center[0][0], (ul)g.center[0][1],
+         (ul)g.center[0][2], (ul)g.center[1][0], (ul)g.center[1][1], (ul)g.center[1][2]);
+  REPORT("[STRESS] rounds=%lu calls_ok=%lu calls_stale=%lu iterations=%lu returns=%lu/%lu\n",
+         (ul)g_total.rounds, (ul)MAIL.calls_ok, (ul)MAIL.calls_stale, (ul)MAIL.iterations,
+         (ul)MAIL.returns[0], (ul)MAIL.returns[1]);
+  const auto &e = g_expiry;
+  REPORT("[STRESS] expiry lends=%lu expired=%lu pre=%lu callee=%lu exit=%lu after=%lu\n",
+         (ul)e.lends, (ul)e.expired, (ul)e.at[1], (ul)e.at[2], (ul)e.at[3], (ul)e.at[4]);
+  REPORT("[STRESS] expiry core0=%lu core1=%lu stopped_revoke=%lu stale=%lu/%lu\n",
+         (ul)e.on_core[0], (ul)e.on_core[1], (ul)e.revoked_stopped, (ul)MAIL.stale_seen,
+         (ul)MAIL.stale_expected);
+  REPORT("[STRESS] revoker expired=%lu in_revoke=%lu revokes=%lu\n", (ul)g.revoker_expired,
+         (ul)g.revoker_in_revoke, (ul)g.revoker_revokes);
+  REPORT("[STRESS] nested expired=%lu in_callee=%lu b_expired=%lu b_loops=%lu no_time=%lu "
+         "orphans=%lu\n",
+         (ul)g.nested_expired, (ul)g.nested_at_callee, (ul)MAIL.nest_expired, (ul)MAIL.nest_loops,
+         (ul)MAIL.nest_no_time, (ul)g.nested_orphans);
+#if SHIZUKU_REVOKE_STRESS_MARKS
+  const auto &m = g_marks;
+  REPORT("[STRESS] marks restore_hit=%lu restore_miss=%lu checks=%lu skipped=%lu expired=%lu "
+         "deferred=%lu\n",
+         (ul)m.hit, (ul)m.miss, (ul)m.strict, (ul)m.skipped, (ul)m.expired, (ul)m.deferred);
+  REPORT("[STRESS] marks shadow_mismatch=%lu restore_stale=%lu recompute_stale=%lu\n",
+         (ul)m.shadow, (ul)m.stale, (ul)m.hazard);
+  if (m.shadow)
+    REPORT("[STRESS] marks core%lu region%lu hw=%08lx/%08lx shadow=%08lx/%08lx\n", (ul)m.bad_core,
+           (ul)m.bad_region, (ul)m.bad_rbar, (ul)m.bad_rlar, (ul)m.want_rbar, (ul)m.want_rlar);
+#else
+  REPORT("[STRESS] no-marks build: restore/recompute counts are not measured\n");
+#endif
+  REPORT("[STRESS] DONE passed=%lu failed=%lu seed=%lu\n", (ul)passed, (ul)failed,
+         (ul)SHIZUKU_REVOKE_STRESS_SEED);
+}
+#undef REPORT
 
 // カーネルの調整 SVC の戻り label (shizuku_v2_service_resume) は service_call を使う翻訳単位が定義する。
 // この像は kernel_services の試験を繋がないので、ここで 1 つ実体化する (呼ばない)。
@@ -1144,9 +1340,10 @@ void revoke_stress() {
   constexpr uint32_t kMagic = 0x52564B53u; // "RVKS"
   if (watchdog_hw->scratch[0] == kMagic && watchdog_caused_reboot()) {
     for (;;) {
-      BOARD::diag_printf("[STRESS] FAIL previous run hung: stage=%lu round=%lu seed=%lu\n",
+      BOARD::diag_printf("[STRESS] FAIL previous run hung: stage=%lu round=%lu step=%lu seed=%lu\n",
                          (unsigned long)watchdog_hw->scratch[1],
                          (unsigned long)watchdog_hw->scratch[2],
+                         (unsigned long)watchdog_hw->scratch[3],
                          (unsigned long)SHIZUKU_REVOKE_STRESS_SEED);
       const uint64_t from = BOARD::time_us();
       while (BOARD::time_us() - from < 2'000'000) watchdog_update();
@@ -1180,7 +1377,8 @@ void revoke_stress() {
     race_stage(at(30));
     grace_stage();
     both_stage(at(40));
-    window_stage(at(52));
+    window_stage(at(48));
+    return_stage(at(52));
     nest_stage(at(65));
     expiry_stage(at(74), false);
     expiry_stage(at(82), true);
@@ -1193,8 +1391,13 @@ void revoke_stress() {
   }
   watchdog_hw->scratch[0] = 0;
   watchdog_disable();
-  BOARD::diag_printf("[STRESS] DONE passed=%lu failed=%lu seed=%lu\n", (unsigned long)passed,
-                     (unsigned long)failed, (unsigned long)SHIZUKU_REVOKE_STRESS_SEED);
+  // 繋ぐのが遅れても、行が捨てられても読めるように繰り返し出す (戻らない)。
+  for (;;) {
+    print_report();
+    const uint64_t from = BOARD::time_us();
+    while (BOARD::time_us() - from < 5'000'000) {
+    }
+  }
 }
 
 } // namespace selftest
