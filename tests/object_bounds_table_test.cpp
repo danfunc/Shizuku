@@ -137,10 +137,94 @@ void single_core_with_code_range() {
   assert(code_arch::hw.code_limit == 0);
 }
 
+// ---- 2 面公開 (2 コア + doorbell の形) -------------------------------------
+struct two_face_arch : fake_arch {
+  static constexpr bool OBJECT_IMAGE_TWO_FACES = true;
+  static inline void (*in_grace)() = nullptr;
+  static inline unsigned quiesced = 0;
+  static void object_image_quiesce() {
+    ++quiesced;
+    if (in_grace) in_grace();
+  }
+};
+using two = shizuku::object_bounds_table<two_face_arch, 8, 2>;
+static_assert(two::two_faces() && !table::two_faces() && !code_table::two_faces());
+
+const fake_image &back_face(uint32_t id) {
+  return two::faces<two_face_arch>[id][two::current<two_face_arch>[id] ^ 1u];
+}
+
+void two_face_publication() {
+  fake_arch::writes = 0;
+  fake_arch::hw[0] = fake_arch::hw[1] = {};
+
+  // 登録は猶予期間を 1 回通る。同じ object の 2 回目の activate は書込み 0。
+  assert(two::set(3, data_only(0x1000, 0x2000)) == bounds_error::OK);
+  assert(two_face_arch::quiesced == 1 && two::image_of(3).data.rbar == 0x1000);
+  two::activate(3, 0);
+  two::activate(3, 1);
+  assert(fake_arch::writes == 2 && fake_arch::hw[1].data.rbar == 0x1000);
+  two::activate(3, 0);
+  two::activate(3, 1);
+  assert(fake_arch::writes == 2);
+
+  // 登録し直し: 猶予期間の中では新しい面が公開済みで旧面はそのまま。ハンドラが走るまでコアは
+  // 旧い窓のまま。旧面を書く次の登録は通らない。
+  two_face_arch::in_grace = [] {
+    assert(two::image_of(3).data.rbar == 0x3000);
+    assert(back_face(3).data.rbar == 0x1000 && back_face(3).data.rlar == 0x2000);
+    two::activate(3, 0);
+    assert(fake_arch::writes == 2 && fake_arch::hw[0].data.rbar == 0x1000);
+    assert(two::set(3, data_only(0x5000, 0x6000)) == bounds_error::BUSY);
+    assert(two::revoke(3) == bounds_error::BUSY);
+    assert(back_face(3).data.rbar == 0x1000);
+    two::refresh(0);
+    two::refresh(1);
+  };
+  assert(two::set(3, data_only(0x3000, 0x4000)) == bounds_error::OK);
+  two_face_arch::in_grace = nullptr;
+  assert(two_face_arch::quiesced == 2);
+  assert(fake_arch::writes == 4 && fake_arch::hw[0].data.rbar == 0x3000 &&
+         fake_arch::hw[1].data.rbar == 0x3000);
+  two::activate(3, 0);
+  assert(fake_arch::writes == 4);
+
+  // 別の object へ切り替えて戻ると公開中の面を書く。
+  two::activate(4, 0);
+  assert(fake_arch::writes == 5 && fake_arch::hw[0].data.rlar == 0);
+  two::activate(3, 0);
+  assert(fake_arch::writes == 6 && fake_arch::hw[0].data.rbar == 0x3000);
+
+  // 取消し: activate を通らないコア (走り続けている object) からも、返る前に窓が消える。
+  two_face_arch::in_grace = [] { two::refresh(0); two::refresh(1); };
+  assert(two::revoke(3) == bounds_error::OK);
+  two_face_arch::in_grace = nullptr;
+  assert(fake_arch::hw[0].data.rlar == 0 && fake_arch::hw[1].data.rlar == 0);
+
+  // 読めない番号と範囲外は空の image。持ち主を覚えないので refresh は何も書かない。
+  two::activate(two::kRows, 0);
+  assert(two::programmed_id[0] == UINT32_MAX && fake_arch::hw[0].data.rlar == 0);
+  const unsigned writes = fake_arch::writes;
+  two::refresh(0);
+  assert(fake_arch::writes == writes);
+  two::activate(two::kRows, 0);
+  assert(fake_arch::writes == writes + 1);
+
+  // 失敗した set は面も番号も変えず、猶予期間にも入らない。
+  const uint8_t face = two::current<two_face_arch>[3];
+  const unsigned quiesced = two_face_arch::quiesced;
+  assert(two::set(3, data_only(0x3001, 0x4000)) == bounds_error::NOT_REPRESENTABLE);
+  assert(two::current<two_face_arch>[3] == face && two_face_arch::quiesced == quiesced);
+  // 後続の試験は書込みの回数を 0 から数える。
+  fake_arch::writes = 0;
+  fake_arch::hw[0] = fake_arch::hw[1] = {};
+}
+
 } // namespace
 
 int main() {
   single_core_with_code_range();
+  two_face_publication();
   shizuku::object_bounds out{};
   uint32_t version = 0;
 

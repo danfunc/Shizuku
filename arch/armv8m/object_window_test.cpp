@@ -25,6 +25,9 @@ static_assert(arch::STACK_WINDOW_ALIGN == 32u);
 static_assert(arch::RESTRICT_UNPRIVILEGED_CREATE == false);
 
 using table = arch::bounds_table;
+// 2 コア + doorbell の構成: image は 2 面で、登録・取消しは猶予期間を通る。host に他コアは無い。
+static_assert(table::two_faces());
+void shizuku_armv8m_object_image_quiesce() {}
 
 // 旧来の 5 引数の形で表へ登録する。mmio がある登録には BOUNDS_DEVICE_ACCESS を付ける。
 bool set_bounds(uint32_t id, uintptr_t data_base, uintptr_t data_limit, uintptr_t mmio_base,
@@ -101,13 +104,13 @@ int main() {
     uint32_t version = 0;
     assert(table::read(5, copy, version));
     assert((version & 1u) == 0 && version != 0);
-    assert(copy.data.base == 0x20030000u && (table::image[5].data.rbar & ~31u) == 0x20030000u);
+    assert(copy.data.base == 0x20030000u && (table::image_of(5).data.rbar & ~31u) == 0x20030000u);
     const uint32_t previous = version;
     // Same owner, new bounds: both cores' cache keys must see a new version.
     assert(set_bounds(5, 0x20030200u, 0x20030300u, 0, 0));
     assert(table::read(5, copy, version));
     assert(version == previous + 2u);
-    assert(copy.data.base == 0x20030200u && (table::image[5].data.rbar & ~31u) == 0x20030200u);
+    assert(copy.data.base == 0x20030200u && (table::image_of(5).data.rbar & ~31u) == 0x20030200u);
     __atomic_store_n(&table::version[5], version + 1u, __ATOMIC_RELEASE);
     assert(!table::read(5, copy, version));
     assert(!set_bounds(5, 0, 0, 0, 0));
@@ -122,7 +125,7 @@ int main() {
     shizuku::object_bounds before{};
     uint32_t version = 0;
     assert(table::read(9, before, version));
-    const auto image = table::image[9];
+    const auto image = table::image_of(9);
     shizuku::object_bounds value = before;
     value.mmio = {0x50000000u, 0x50001000u};  // DMA
     assert(table::set(9, value) == shizuku::bounds_error::NOT_PERMITTED);
@@ -141,8 +144,8 @@ int main() {
     assert(table::read(9, after, after_version) && after_version == version);
     assert(after.data.base == 0x20040000u && after.data.limit == 0x20040100u);
     assert(after.mmio.base == 0x40070000u && after.mmio.limit == 0x40071000u);
-    assert(table::image[9].data.rbar == image.data.rbar && table::image[9].data.rlar == image.data.rlar);
-    assert(table::image[9].mmio.rbar == image.mmio.rbar && table::image[9].mmio.rlar == image.mmio.rlar);
+    assert(table::image_of(9).data.rbar == image.data.rbar && table::image_of(9).data.rlar == image.data.rlar);
+    assert(table::image_of(9).mmio.rbar == image.mmio.rbar && table::image_of(9).mmio.rlar == image.mmio.rlar);
     // 32B に揃っていれば受け付け、空の範囲は窓なしのまま。
     assert(set_bounds(9, 0x20040020u, 0x20040040u, 0, 0));
     assert(set_bounds(9, 0, 0, 0, 0));

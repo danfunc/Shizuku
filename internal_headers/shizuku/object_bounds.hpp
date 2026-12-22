@@ -237,6 +237,14 @@ namespace shizuku {
 //   version[id]: 0 = 未登録、奇数 = 書込み中、偶数 = 公開済み。image と bounds を同じ版で守る。
 //   programmed_*: いまこのコアに張ってある object と版 (1 コアは programmed_one)。自コアの例外の中だけで触る。
 //   行を書き換える口は set と revoke だけ (入口は set_user_entry)。arch / chip は列を直接書かない。
+//
+// ARCH::OBJECT_IMAGE_TWO_FACES の構成 (2 コア + doorbell) は image を 2 面持ち、切替えは版を見ない:
+//   書き手: 版を奇数に (書き手どうしの排他) → 使っていない面を書く → current を release で切り替える
+//           → ARCH::object_image_quiesce() → 版を偶数に。旧面は、次の書き手が書くまでに猶予期間が
+//           必ず 1 回終わっている。set / revoke は thread mode・割込み可でだけ呼べる。
+//   読み手: 同じ object なら何も書かない。違えば current の面を読んで書く (例外の中だけ)。
+//   コアごと: doorbell のハンドラが refresh(core) で張ってある object を書き直す (走り続けている
+//           object にも、登録し直し・取消しが返る前に新しい窓が届く)。
 template <class ARCH, size_t N, unsigned CORES> class object_bounds_table {
   static constexpr uint32_t kNone = UINT32_MAX;
   static constexpr std::array<uint32_t, CORES == 1 ? 0 : CORES> none() {
@@ -264,6 +272,28 @@ public:
     else return version[id];
   }
   static const image_type &image_of(uint32_t id) { return image_ref(id); }
+
+  static constexpr bool two_faces() {
+    if constexpr (requires { ARCH::OBJECT_IMAGE_TWO_FACES; })
+      return CORES > 1 && ARCH::OBJECT_IMAGE_TWO_FACES;
+    else
+      return false;
+  }
+  // 2 面の構成の実体 (image は使わない)。変数 template: 使う構成だけ定義が出る。
+  template <class A = ARCH>
+  static inline image_type faces[N][2] = {};
+  template <class A = ARCH>
+  static inline uint8_t current[N] = {};
+
+  // このコアに張ってある object の窓を、いま公開されている面で書き直す (doorbell のハンドラ)。
+  static void refresh(uint32_t core)
+    requires(CORES > 1)
+  {
+    const uint32_t id = programmed_id[core];
+    if (id == kNone) return;
+    programmed_id[core] = kNone;
+    activate(id, core);
+  }
 
   // 登録・登録し直し (特権、thread mode)。失敗したら表も版も変えない。
   static bounds_error set(uint32_t id, const object_bounds &value) {
@@ -340,10 +370,21 @@ public:
 
 private:
   [[gnu::always_inline]] static inline void activate_shared(uint32_t id, uint32_t core) {
+    if constexpr (two_faces()) {
+      if (__builtin_expect(id < N, 1)) {
+        if (programmed_id[core] == id) return;
+        ARCH::write_object_image(image_ref(id), core);
+        programmed_id[core] = id;
+        return;
+      }
+      ARCH::write_object_image(ARCH::EMPTY_IMAGE, core);
+      programmed_id[core] = kNone;
+    } else {
     const auto acquire = [](const uint32_t &word) { return load(word); };
     object_bounds_detail::ensure_window(
         id, programmed_id[core], programmed_version[core], image, version, acquire, acquire,
         [core](const image_type &next) { ARCH::write_object_image(next, core); });
+    }
   }
 
 public:
@@ -411,6 +452,8 @@ private:
 
   [[gnu::always_inline]] static inline image_type &image_ref(uint32_t id) {
     if constexpr (CORES == 1) return one_core<>.image[id];
+    else if constexpr (two_faces())
+      return faces<>[id][__atomic_load_n(&current<>[id], __ATOMIC_ACQUIRE)];
     else return image[id];
   }
   [[gnu::always_inline]] static inline auto &entry_ref(uint32_t id) {
@@ -447,20 +490,31 @@ private:
     store_range(row.data, value.data);
     store_range(row.mmio, value.mmio);
     ARCH::store_release32(&row.attributes, value.attributes);
-    image_type &out = image_ref(id);
-    if constexpr (CORES == 1) {
-      // image の形は arch が決める。読み手は版が偶数のときだけ読み、並走もしない。
-      out = next;
+    if constexpr (two_faces()) {
+      const uint8_t back = current<>[id] ^ 1u;
+      faces<>[id][back] = next;
+      // release: 対は image_ref の acquire。新しい番号を見たコアは中身も見る。
+      __atomic_store_n(&current<>[id], back, __ATOMIC_RELEASE);
     } else {
-      ARCH::store_release32(&out.data.rbar, next.data.rbar);
-      ARCH::store_release32(&out.data.rlar, next.data.rlar);
-      ARCH::store_release32(&out.mmio.rbar, next.mmio.rbar);
-      ARCH::store_release32(&out.mmio.rlar, next.mmio.rlar);
+      image_type &out = image_ref(id);
+      if constexpr (CORES == 1) {
+        // image の形は arch が決める。読み手は版が偶数のときだけ読み、並走もしない。
+        out = next;
+      } else {
+        ARCH::store_release32(&out.data.rbar, next.data.rbar);
+        ARCH::store_release32(&out.data.rlar, next.data.rlar);
+        ARCH::store_release32(&out.mmio.rbar, next.mmio.rbar);
+        ARCH::store_release32(&out.mmio.rlar, next.mmio.rlar);
+      }
     }
     if constexpr (ARCH::HAS_OBJECT_USER_ENTRY) {
       if constexpr (ARCH::HAS_OBJECT_CODE_RANGE)
         entry_ref(id) = ARCH::DEFAULT_USER_ENTRY;
     }
+    // 旧面を読んでいるコアが抜け、走っている object の窓も書き直されるまで待つ。版は奇数のまま
+    // なので、待つ間の次の書き手は BUSY になり、旧面を書けない。
+    if constexpr (two_faces())
+      ARCH::object_image_quiesce();
     ARCH::store_release32(seq, before + 2u); // 公開点
     return bounds_error::OK;
   }

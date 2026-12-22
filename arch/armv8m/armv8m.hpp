@@ -27,6 +27,8 @@ void shizuku_armv8m_call_entry();
 void shizuku_armv8m_pendsv_entry();
 // タイマ例外の入口。文脈は触らないので普通の C 関数でよい (切替を起票するだけ)。
 void shizuku_armv8m_systick_entry();
+// object 窓の表を書き換えた側が、全コアへの反映を待つ (board が定義する。thread mode・割込み可)。
+void shizuku_armv8m_object_image_quiesce();
 // フォールト入口 (退避 → 判断 → 復帰。普通の例外と同じ経路)。
 void shizuku_armv8m_fault_entry();
 struct shizuku_armv8m_context;
@@ -651,6 +653,15 @@ public:
 
   static constexpr size_t kMaxObjectWindows = 72;  // OBJECT_COUNT (configs/kit.bzl) 以上にする
   // object の data / MMIO 窓の表 (版・張ってある object もそこ)。共通側の型に arch の値を入れる。
+  // 2 コア + doorbell: image を 2 面公開し、切替えは版を見ない (object_bounds.hpp)。
+  static constexpr bool OBJECT_IMAGE_TWO_FACES = true;
+  // 全コアが猶予期間を終え、窓を書き直すまで待つ (board が定義する)。
+  static void object_image_quiesce() { shizuku_armv8m_object_image_quiesce(); }
+  // doorbell のハンドラが呼ぶ。このコアの窓を公開中の面にそろえ、例外復帰の前に完了させる。
+  static void object_image_refresh(uint32_t core) {
+    bounds_table::refresh(core);
+    mpu_sync(core);
+  }
   using bounds_table = object_bounds_table<armv8m, kMaxObjectWindows, 2>;
   static constexpr protection_image EMPTY_IMAGE{};
   // 登録できる MMIO は、DMA / PIO / PPB に 1 バイトもかからないもの。

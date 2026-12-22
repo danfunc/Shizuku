@@ -201,6 +201,85 @@ void revoke_under_calls() {
                      (unsigned long)hi, (unsigned long)revoked);
 }
 
+// ---- 走り続ける非特権 object の窓 -------------------------------------------
+// ★番号は増やさない (上と同じく call_cost が riscv でだけ使うもの)。
+constexpr uintptr_t OBJECT_WINDOW = object_id::cost_dinner;
+// [0] = 止める合図、[1] = 回った回数。窓の中にある。
+alignas(128) volatile uint32_t g_window_data[32];
+
+uintptr_t window_spinner(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
+  while (g_window_data[0] == 0)
+    g_window_data[1] = g_window_data[1] + 1;
+  return 0;
+}
+
+uint32_t core1_rlar(uint32_t region) {
+  return __atomic_load_n(&ARCH::s_programmed_region[1][region].rlar, __ATOMIC_RELAXED);
+}
+
+bool beats_advance() {
+  const uint32_t seen = g_window_data[1];
+  const uint64_t from = BOARD::time_us();
+  while (g_window_data[1] == seen) {
+    if (BOARD::time_us() - from > ROUND_LIMIT_US)
+      return false;
+  }
+  return true;
+}
+
+// 別コアが非特権 object を走らせたまま登録し直す。set が返った時点で、そのコアの MPU に旧い窓が
+// 残っていないこと (走り続ける object は自分では窓を書き直さない)。
+void reregister_under_user() {
+  using table = ARCH::bounds_table;
+  const uintptr_t base = reinterpret_cast<uintptr_t>(&g_window_data[0]);
+  object_bounds wide{};
+  wide.data = {base, base + 64};
+  wide.mmio = {0x400B0000u, 0x400B0020u}; // 触らない。取り消す対象
+  wide.attributes = BOUNDS_DEVICE_ACCESS;
+  g_window_data[0] = 0;
+  g_window_data[1] = 0;
+  const bool ready =
+      table::set(OBJECT_WINDOW, wide) == bounds_error::OK &&
+      api(object_api::CREATE_OBJECT, OBJECT_WINDOW, method_entry<ARCH, &window_spinner>(),
+          OBJECT_UNPRIVILEGED) == 0 &&
+      api(object_api::SET_OBJECT_AFFINITY, OBJECT_WINDOW, 1u << 1) == 0 &&
+      api(object_api::SPAWN, OBJECT_WINDOW, METHOD_MAIN, 0) == 0;
+  const bool running = ready && beats_advance();
+  check("quiescence: unprivileged spinner runs on core1", running, running, 1);
+  if (!running) {
+    g_window_data[0] = 1;
+    return;
+  }
+  const uint32_t old_data = core1_rlar(ARCH::REGION_DATA);
+  check("quiescence: core1 holds the object's data and mmio windows",
+        old_data == table::image_of(OBJECT_WINDOW).data.rlar && core1_rlar(ARCH::REGION_MMIO) != 0,
+        old_data, table::image_of(OBJECT_WINDOW).data.rlar);
+
+  object_bounds narrow{};
+  narrow.data = {base, base + 128};
+  const bool set = table::set(OBJECT_WINDOW, narrow) == bounds_error::OK;
+  const uint32_t data = core1_rlar(ARCH::REGION_DATA);
+  const uint32_t mmio = core1_rlar(ARCH::REGION_MMIO);
+  check("quiescence: re-registration reaches a running core before it returns",
+        set && data != old_data && data == table::image_of(OBJECT_WINDOW).data.rlar, data,
+        table::image_of(OBJECT_WINDOW).data.rlar);
+  check("quiescence: the revoked mmio window is gone from the running core", mmio == 0, mmio, 0);
+  const bool alive = beats_advance();
+  check("quiescence: the spinner keeps running on the new window", alive, alive, 1);
+
+  g_window_data[0] = 1;
+  for (const uint64_t from = BOARD::time_us(); BOARD::time_us() - from < 10'000;)
+    api(object_api::YIELD);
+  // 非特権の後の特権の再開は、stack 窓と貸与窓を閉じる。
+  const uint32_t stack = core1_rlar(ARCH::REGION_STACK);
+  const uint32_t grant = core1_rlar(ARCH::GRANT_REGION_INDEX);
+  check("quiescence: privileged resume after the spinner closes stack and grant windows",
+        stack == 0 && grant == 0, stack | grant, 0);
+  const bool revoked = table::revoke(OBJECT_WINDOW) == bounds_error::OK;
+  const uint32_t left = core1_rlar(ARCH::REGION_DATA);
+  check("quiescence: revoke leaves no data window on core1", revoked && left == 0, left, 0);
+}
+
 } // namespace
 
 void quiescence_probe() {
@@ -261,6 +340,7 @@ void quiescence_probe() {
                        (unsigned long)lo, (unsigned long)hi);
   }
   revoke_under_calls();
+  reregister_under_user();
   BOARD::diag_printf("[SELFTEST] quiescence probe done\n");
 }
 

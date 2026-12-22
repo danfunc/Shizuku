@@ -88,7 +88,13 @@ struct quiesce_port {
   static void fail(const char *message) { rp2350_pico2::panic(message); }
 };
 
-quiescence::domain<rp2350_pico2::QUIESCE_MODE, rp2350_pico2::CORE_COUNT, quiesce_port>
+// ack の前に、このコアの MPU に張ってある object の窓を公開中のものへ書き直す。
+struct object_window_shadow {
+  static void invalidate(uint32_t core) { ARCH_TYPE::object_image_refresh(core); }
+};
+
+quiescence::domain<rp2350_pico2::QUIESCE_MODE, rp2350_pico2::CORE_COUNT, quiesce_port,
+                   object_window_shadow>
     g_quiescence;
 
 void quiesce_bell_irq() {
@@ -112,6 +118,14 @@ void quiesce_init(uint32_t core) {
 } // namespace
 
 bool rp2350_pico2::quiesce() { return g_quiescence.synchronize(); }
+} // namespace boards
+} // namespace shizuku
+// arch が object 窓の表を書き換えた後に呼ぶ (arch は board を知らないので C の名前で結ぶ)。
+extern "C" void shizuku_armv8m_object_image_quiesce() {
+  shizuku::boards::rp2350_pico2::quiesce();
+}
+namespace shizuku {
+namespace boards {
 uint32_t rp2350_pico2::quiesce_request() { return g_quiescence.request(); }
 bool rp2350_pico2::quiesce_done(uint32_t ticket) { return g_quiescence.done(ticket); }
 bool rp2350_pico2::quiesce_wait(uint32_t ticket) { return g_quiescence.wait(ticket); }
