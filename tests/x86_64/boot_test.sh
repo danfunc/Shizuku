@@ -28,6 +28,7 @@ EXPECTED_D1_PASSED="${EXPECTED_D1_PASSED:-22}"
 EXPECTED_D2_PASSED="${EXPECTED_D2_PASSED:-20}"
 EXPECTED_D3_PASSED="${EXPECTED_D3_PASSED:-41}"
 EXPECTED_D4_PASSED="${EXPECTED_D4_PASSED:-19}"
+EXPECTED_D5_PASSED="${EXPECTED_D5_PASSED:-20}"
 QEMU_CPU="${QEMU_CPU:-qemu64}"
 QEMU_ICOUNT="${QEMU_ICOUNT:-shift=0}"
 OMIT_KERNEL="${OMIT_KERNEL:-0}"
@@ -336,6 +337,20 @@ if [[ -f "${SERIAL_LOG}" ]]; then
 fi
 if [[ "${D4_PASS_COUNT}" -ne "${EXPECTED_D4_PASSED}" ]]; then
     echo "FAIL: [D4] PASS count mismatch (got ${D4_PASS_COUNT}, expected ${EXPECTED_D4_PASSED})" >&2
+    FAILED=1
+fi
+
+if [[ -f "${SERIAL_LOG}" ]] && grep -Fq -- "[D5] FAIL " "${SERIAL_LOG}"; then
+    echo "FAIL: found [D5] FAIL line in serial log" >&2
+    FAILED=1
+fi
+
+D5_PASS_COUNT=0
+if [[ -f "${SERIAL_LOG}" ]]; then
+    D5_PASS_COUNT="$(grep -Fc -- "[D5] PASS " "${SERIAL_LOG}" || true)"
+fi
+if [[ "${D5_PASS_COUNT}" -ne "${EXPECTED_D5_PASSED}" ]]; then
+    echo "FAIL: [D5] PASS count mismatch (got ${D5_PASS_COUNT}, expected ${EXPECTED_D5_PASSED})" >&2
     FAILED=1
 fi
 

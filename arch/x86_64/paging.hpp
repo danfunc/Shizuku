@@ -62,6 +62,8 @@ const KernelSections& kernel_sections();
 bool set_user_access(uint64_t vaddr, bool user, bool writable);
 /* Present and not executable: a page that a data window may cover. */
 bool data_page(uint64_t vaddr);
+/* Present with both cache-disable bits (PWT and PCD). */
+bool uncached_page(uint64_t vaddr);
 /* Number of leaf pages CPL3 can reach, over the whole page table. */
 uint64_t count_user_pages();
 bool set_page_attrs(uint64_t vaddr, PageAttrs attrs);

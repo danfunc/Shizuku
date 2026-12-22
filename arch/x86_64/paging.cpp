@@ -174,6 +174,12 @@ bool data_page(uint64_t vaddr) {
     return pte != nullptr && (*pte & (kPtePresent | kPteNx)) == (kPtePresent | kPteNx);
 }
 
+bool uncached_page(uint64_t vaddr) {
+    const uint64_t* pte = walk_to_pte(vaddr, false);
+    constexpr uint64_t kBits = kPtePresent | kPtePwt | kPtePcd;
+    return pte != nullptr && (*pte & kBits) == kBits;
+}
+
 namespace {
 
 /* level 4 = PML4. Intermediate tables carry U, so the leaf decides. */

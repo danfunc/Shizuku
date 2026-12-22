@@ -584,6 +584,7 @@ cc_library(
         "//boards/x86_64_qemu:selftest_d2.cpp",
         "//boards/x86_64_qemu:selftest_d3.cpp",
         "//boards/x86_64_qemu:selftest_d4.cpp",
+        "//boards/x86_64_qemu:selftest_d5.cpp",
         "//boards/x86_64_qemu:selftest_runner.cpp",
     ],
     # This image carries the selftests; only then does the syscall trap call the

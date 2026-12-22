@@ -10,6 +10,7 @@ exports_files([
     "selftest_d2.cpp",
     "selftest_d3.cpp",
     "selftest_d4.cpp",
+    "selftest_d5.cpp",
     "selftest_runner.cpp",
 ])
 
