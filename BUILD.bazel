@@ -556,3 +556,31 @@ cc_library(
         "//modules/led_blink:led_blink",
     ],
 )
+
+# x86_64 / UEFI (QEMU) 向けカーネルライブラリ (Stage C).
+cc_library(
+    name = "shizuku_kernel_x86_64",
+    srcs = KERNEL_SRCS + KERNEL_OBJECT_SRCS + [
+        "//arch/x86_64:trap.cpp",
+        "//arch/x86_64:trap.S",
+        "//boards/x86_64_qemu:board.cpp",
+        "//boards/x86_64_qemu:early_boot.cpp",
+        "//boards/x86_64_qemu:freestanding_heap.cpp",
+    ],
+    alwayslink = True,
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":internal_headers",
+        "//configs:config",
+        "//arch/x86_64:arch_headers",
+        "//arch/x86_64:cpu",
+        "//arch/x86_64:gdt",
+        "//arch/x86_64:idt",
+        "//arch/x86_64:lapic",
+        "//arch/x86_64:serial_com1",
+        "//arch/x86_64:trap_frame",
+        "//boards/x86_64_qemu:headers",
+        "//boards/x86_64_qemu:isa_debug_exit",
+    ],
+)

@@ -31,6 +31,7 @@ struct ExceptionExpectation {
 void init();
 void set_fatal_handler(FatalHandler fn);
 void register_irq_handler(uint8_t vector, IrqHandler fn);
+void set_raw_gate(uint8_t vector, uint64_t handler, uint8_t ist, uint8_t dpl);
 void set_present(uint8_t vector, bool present);
 
 void arm_expected_exception(uint8_t expected_vector,

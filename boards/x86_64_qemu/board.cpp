@@ -6,6 +6,7 @@
 
 #include "arch/x86_64/cpu.hpp"
 #include "arch/x86_64/serial_com1.hpp"
+#include "arch/x86_64/x86_64.hpp"
 #include "boards/x86_64_qemu/isa_debug_exit.hpp"
 
 extern "C" {
@@ -234,6 +235,7 @@ void x86_64_qemu::init(uint32_t core) {
   if (core != 0) {
     panic("x86_64_qemu supports only core 0");
   }
+  shizuku::archs::x86_64::install_syscall_gate();
 }
 
 void x86_64_qemu::init_clock(uint32_t lapic_ticks_per_10ms,

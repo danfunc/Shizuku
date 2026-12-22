@@ -18,6 +18,7 @@ inline constexpr uint16_t kTssSelector = 0x28;
 inline constexpr uint8_t kIstDoubleFault = 1;
 inline constexpr uint8_t kIstNmi = 2;
 inline constexpr uint8_t kIstMachineCheck = 3;
+inline constexpr uint8_t kIstSyscall = 4;
 
 inline constexpr uint64_t kIstStackSize = 16384;
 

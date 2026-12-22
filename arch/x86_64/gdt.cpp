@@ -26,6 +26,7 @@ static_assert(sizeof(Gdtr) == 10, "64-bit GDTR must be 10 bytes");
 alignas(16) uint8_t g_ist1_stack[kIstStackSize];  // #DF
 alignas(16) uint8_t g_ist2_stack[kIstStackSize];  // NMI
 alignas(16) uint8_t g_ist3_stack[kIstStackSize];  // #MC
+alignas(16) uint8_t g_ist4_stack[kIstStackSize];  // int 0x80 syscall
 
 alignas(16) Tss64 g_tss{};
 alignas(16) uint64_t g_gdt[7]{};
@@ -58,6 +59,7 @@ void init(uint64_t initial_rsp0) {
     g_tss.ist[kIstDoubleFault - 1] = stack_top(g_ist1_stack);
     g_tss.ist[kIstNmi - 1] = stack_top(g_ist2_stack);
     g_tss.ist[kIstMachineCheck - 1] = stack_top(g_ist3_stack);
+    g_tss.ist[kIstSyscall - 1] = stack_top(g_ist4_stack);
     g_tss.iomap_base = static_cast<uint16_t>(sizeof(Tss64));
 
     g_gdt[0] = 0x0000000000000000ULL;  // Null
@@ -90,6 +92,8 @@ StackRange ist_stack_range(uint8_t ist_index) {
             return {reinterpret_cast<uint64_t>(g_ist2_stack), stack_top(g_ist2_stack)};
         case kIstMachineCheck:
             return {reinterpret_cast<uint64_t>(g_ist3_stack), stack_top(g_ist3_stack)};
+        case kIstSyscall:
+            return {reinterpret_cast<uint64_t>(g_ist4_stack), stack_top(g_ist4_stack)};
         default:
             return {0, 0};
     }
