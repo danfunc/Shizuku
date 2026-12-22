@@ -40,6 +40,9 @@
 #include "shizuku/native_call.hpp"
 #include "shizuku/hot.hpp"
 #include "shizuku/stack_budget.hpp"
+#if SHIZUKU_REVOKE_STRESS_MARKS
+#include "shizuku/revoke_stress_marks.hpp"
+#endif
 #include <array>
 
 #if defined(SHIZUKU_RP2040) && defined(SHIZUKU_BOOT_STAGE_TRACE) && SHIZUKU_BOOT_STAGE_TRACE > 0
@@ -1059,10 +1062,16 @@ template <> SHIZUKU_SVC_RAM void KERNEL::pendsv_dispatch(KERNEL::CONTEXT *contex
   //   共有台帳等の同期保護のため取り上げを見送る (指摘3: execution role)。
   if (current_thread_for(*this, core).current_kind() == (uint32_t)object_kind::HANDLER ||
       current_thread_for(*this, core).current_kind() == (uint32_t)object_kind::KERNEL_OBJECT) {
+#if SHIZUKU_REVOKE_STRESS_MARKS
+    ++revoke_stress_marks::g[core_idx].deferred;
+#endif
     grants.frames[grants.depth - 1].remaining = GRANT_RETRY_CYCLES;
     arm_timer();
     return;
   }
+#if SHIZUKU_REVOKE_STRESS_MARKS
+  ++revoke_stress_marks::g[core_idx].expired;
+#endif
   grant_unwind(grant_end::EXPIRED);
 }
 

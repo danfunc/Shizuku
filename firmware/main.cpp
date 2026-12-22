@@ -165,6 +165,27 @@ void shizuku::app_entry() {
     shizuku::KERNEL::BOARD::diag_printf(
         "[FLASHFS_ONLY] FAIL: skipped flash writes because core 1 is not ready\n");
   }
+#elif SHIZUKU_REVOKE_STRESS
+  // 取消しの負荷試験の専用像: 他の selftest は走らせない。
+  secondary_core_ready = shizuku::kernel_object_instance.start_secondary_core();
+#if defined(CYW43_WL_GPIO_LED_PIN)
+  if (secondary_core_ready) {
+    const uint64_t lockout_deadline_us = time_us_64() + 1000000ull;
+    while (!multicore_lockout_victim_is_initialized(1) &&
+           time_us_64() < lockout_deadline_us)
+      tight_loop_contents();
+    secondary_core_ready = multicore_lockout_victim_is_initialized(1);
+  }
+#endif
+  if (secondary_core_ready)
+    shizuku::selftest::revoke_stress();
+  // 繋ぐのが遅れても結果が読めるように繰り返し出す。
+  for (;;) {
+    shizuku::KERNEL::BOARD::diag_printf(
+        "[STRESS] summary core1=%u passed=%lu failed=%lu\n", secondary_core_ready ? 1u : 0u,
+        (unsigned long)shizuku::selftest::passed, (unsigned long)shizuku::selftest::failed);
+    sleep_ms(5000);
+  }
 #elif !defined(SHIZUKU_SKIP_SELFTEST)
 #if defined(SHIZUKU_BOOT_LOG_WAIT) && defined(CYW43_WL_GPIO_LED_PIN)
   shizuku::objects::usb_cdc_boot_diag_set_stage(
@@ -294,7 +315,7 @@ void shizuku::app_entry() {
     shizuku::KERNEL::BOARD::diag_printf("[BOOT] secondary core unavailable\n");
 #endif
 
-#if !defined(SHIZUKU_RP2040) && !defined(SHIZUKU_SKIP_SELFTEST) && !defined(SHIZUKU_FLASHFS_ONLY)
+#if !defined(SHIZUKU_RP2040) && !defined(SHIZUKU_SKIP_SELFTEST) && !defined(SHIZUKU_FLASHFS_ONLY) && !SHIZUKU_REVOKE_STRESS
   // ★GDB stub。繋がれるまでは何もしない (繋がれた瞬間に診断出力を GDB へ譲る)。
   // ★★2026-08-24 デモ用: 合成の debuggee ではなく実在の blink (LED を叩く
   //   スレッド) を対象にする。attach するだけで LED が目に見えて止まり、

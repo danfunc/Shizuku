@@ -3,6 +3,9 @@
 #include "shizuku/hot.hpp"
 #include "shizuku/kernel.hpp"
 #include "shizuku/svc_inline_cnt.hpp"
+#if SHIZUKU_REVOKE_STRESS_MARKS
+#include "shizuku/revoke_stress_marks.hpp"
+#endif
 
 namespace shizuku {
 
@@ -70,11 +73,19 @@ template <bool RefreshGrant = true, bool Measure = false, bool FromRecord = fals
       if (Arch::restore_unprivileged_resume(core, thread.stack_rbar,
                                             Arch::resume_image_of_returned(*context),
                                             thread.identity_object())) {
+#if SHIZUKU_REVOKE_STRESS_MARKS
+        ++revoke_stress_marks::g[core.index()].restore_hit;
+        revoke_stress_marks::resume(core.index(), thread.identity_object(), objects, true,
+                                    Arch::resume_image_of_returned(*context).window_epoch);
+#endif
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
         if constexpr (Measure) svc_inline_cnt::end_mpu(core.index());
 #endif
         return context;
       }
+#if SHIZUKU_REVOKE_STRESS_MARKS
+      ++revoke_stress_marks::g[core.index()].restore_miss;
+#endif
     }
     // Dispatch activations always resume privileged.
     const uint32_t object = RefreshGrant ? thread.identity_object() : thread.entered_call_object();
@@ -84,6 +95,10 @@ template <bool RefreshGrant = true, bool Measure = false, bool FromRecord = fals
       stack_limit = ARCH::shrink_stack_limit(thread.stack_rlar, ARCH::record_return_sp(thread.call_stack.top));
     Arch::program_unprivileged_resume(core, thread.stack_rbar, stack_limit, object,
                                       context->region_base, context->region_limit);
+#if SHIZUKU_REVOKE_STRESS_MARKS
+    revoke_stress_marks::resume(core.index(), object, objects, false,
+                                ARCH::s_programmed_region[core.index()].resume_epoch);
+#endif
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
     if constexpr (Measure) svc_inline_cnt::end_mpu(core.index());
 #endif

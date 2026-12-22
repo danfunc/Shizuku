@@ -485,6 +485,7 @@ cc_library(
         "//conditions:default": [
             "source/selftest/mailbox_switch.cpp",
             "source/selftest/quiescence.cpp",
+            "source/selftest/revoke_stress.cpp",
         ],
     }),
     visibility = ["//visibility:public"],
@@ -496,6 +497,7 @@ cc_library(
         "//modules/pico_sdk_support/objects:flash_layout",
         "//modules/pico_sdk_support/objects:flash_ops",
         "//modules/pico_sdk_support/objects:peripherals",
+        "@pico-sdk//src/rp2_common/hardware_watchdog:hardware_watchdog",
     ],
 )
 

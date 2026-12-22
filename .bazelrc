@@ -165,6 +165,17 @@ build:esp32c6_ble --copt=-DSHIZUKU_ESP_BLE=1
 build:bench_opt_o2 --per_file_copt=^source/(kernel|kernel_object|cpu_manager|selftest|apps)/,^firmware/,^chips/esp32_c[56]/trap\.cpp$,^modules/pico_sdk_support/rp2350/arch_glue\.cpp$,^modules/pico_sdk_support/rp2040/arch_glue_v6m\.cpp$@-O2
 build:bench_opt_o3 --per_file_copt=^source/(kernel|kernel_object|cpu_manager|selftest|apps)/,^firmware/,^chips/esp32_c[56]/trap\.cpp$,^modules/pico_sdk_support/rp2350/arch_glue\.cpp$,^modules/pico_sdk_support/rp2040/arch_glue_v6m\.cpp$@-O3
 
+# 取消しの競合と途中の期限切れの負荷試験 (RP2350 Pico 2 W 専用の像。source/selftest/revoke_stress.cpp)。
+#   bazelisk build --config=revoke_stress //firmware:shizuku_uf2
+# 長さと乱数の種: --copt=-DSHIZUKU_REVOKE_STRESS_SECONDS=300 --copt=-DSHIZUKU_REVOKE_STRESS_SEED=7
+build:revoke_stress --config=rp2350_pico2_w
+build:revoke_stress --copt=-DSHIZUKU_REVOKE_STRESS=1
+build:revoke_stress --copt=-DSHIZUKU_REVOKE_STRESS_MARKS=1
+# 印なし・監査なし (製品の経路に何も足さない版)。
+build:revoke_stress_nomark --config=rp2350_pico2_w
+build:revoke_stress_nomark --copt=-DSHIZUKU_REVOKE_STRESS=1
+build:revoke_stress_nomark --copt=-USHIZUKU_DESCRIPTOR_AUDIT
+
 test --platforms=@platforms//host
 
 

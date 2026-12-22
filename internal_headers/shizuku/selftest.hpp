@@ -78,6 +78,9 @@ void multicore_probe();
 // doorbell を持つ構成 (RP2350) だけがビルドする。
 void quiescence_probe();
 
+// --config=revoke_stress だけ: 取消しの競合と途中の期限切れの負荷試験 (2 コア、終わったら戻る)。
+void revoke_stress();
+
 // ストリームの梯子: 2 コアで押し引きして、1 個も落とさず順序どおりに届くかを見る。
 void stream_ladder();
 
