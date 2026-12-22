@@ -32,6 +32,11 @@ cc_library(
 )
 
 cc_library(
+    name = "trap_policy",
+    hdrs = ["trap_policy.hpp"],
+)
+
+cc_library(
     name = "gdt",
     srcs = [
         "gdt.cpp",
@@ -62,6 +67,7 @@ cc_library(
 cc_library(
     name = "cpu",
     hdrs = ["cpu.hpp"],
+    deps = [":trap_policy"],
 )
 
 cc_library(
@@ -117,6 +123,7 @@ cc_library(
         ":cpu",
         ":gdt",
         ":trap_frame",
+        ":trap_policy",
         "//:arch_headers",
     ],
 )

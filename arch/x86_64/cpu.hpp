@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+#include "arch/x86_64/trap_policy.hpp"
+
 namespace shizuku::arch::x86_64::cpu {
 
 inline constexpr uint32_t kMsrIa32ApicBase = 0x0000001BU;
@@ -103,6 +105,18 @@ inline uint64_t rdtsc() {
     uint32_t hi = 0;
     asm volatile("lfence; rdtsc" : "=a"(lo), "=d"(hi));
     return (static_cast<uint64_t>(hi) << 32) | lo;
+}
+
+inline bool umip_supported() {
+    const uint32_t max_leaf = cpuid(0).eax;
+    const uint32_t leaf7_ecx = max_leaf >= 7U ? cpuid(7).ecx : 0U;
+    return policy::cpuid_has_umip(max_leaf, leaf7_ecx);
+}
+
+/* No FPU/SSE for anyone, RDPMC and (with UMIP) SGDT/SIDT/SMSW/... ring0 only. */
+inline void apply_user_isolation_controls() {
+    write_cr0(policy::isolate_cr0(read_cr0()));
+    write_cr4(policy::isolate_cr4(read_cr4(), umip_supported()));
 }
 
 }  // namespace shizuku::arch::x86_64::cpu
