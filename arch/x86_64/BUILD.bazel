@@ -1,0 +1,28 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["boot_info.h"])
+
+cc_library(
+    name = "boot_info",
+    hdrs = ["boot_info.h"],
+)
+
+cc_library(
+    name = "port_io",
+    hdrs = ["port_io.hpp"],
+)
+
+cc_library(
+    name = "serial_com1",
+    srcs = ["serial_com1.cpp"],
+    hdrs = ["serial_com1.hpp"],
+    deps = [":port_io"],
+)
+
+cc_library(
+    name = "entry",
+    srcs = ["entry.S"],
+    alwayslink = True,
+)

@@ -1,0 +1,38 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "isa_debug_exit",
+    hdrs = ["isa_debug_exit.hpp"],
+    deps = ["//arch/x86_64:port_io"],
+)
+
+cc_binary(
+    name = "kernel.elf",
+    srcs = ["kmain.cpp"],
+    additional_linker_inputs = ["kernel.ld"],
+    linkopts = [
+        "-T",
+        "$(location kernel.ld)",
+    ],
+    deps = [
+        ":isa_debug_exit",
+        "//arch/x86_64:boot_info",
+        "//arch/x86_64:entry",
+        "//arch/x86_64:serial_com1",
+    ],
+)
+
+alias(
+    name = "kernel",
+    actual = ":kernel.elf",
+)
+
+filegroup(
+    name = "images",
+    srcs = [
+        ":kernel.elf",
+        "//boards/x86_64_qemu/uefi:bootx64_efi",
+    ],
+)

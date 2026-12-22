@@ -25,6 +25,7 @@ string_flag(
         "rp2350_pico2_w",
         "esp32_c6",
         "esp32_c5",
+        "x86_64_qemu",
     ],
     visibility = ["//visibility:public"],
 )
@@ -167,6 +168,13 @@ config_setting(
     name = "esp32_c6",
     flag_values = {
         ":board": "esp32_c6",
+    },
+    visibility = ["//visibility:public"],
+)
+config_setting(
+    name = "x86_64_qemu",
+    flag_values = {
+        ":board": "x86_64_qemu",
     },
     visibility = ["//visibility:public"],
 )

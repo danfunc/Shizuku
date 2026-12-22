@@ -1,0 +1,56 @@
+load("@rules_cc//cc:defs.bzl", "cc_toolchain")
+load("@x86_64_llvm_host//:defs.bzl", "BUILTIN_INCLUDE_DIRS")
+load(":cc_toolchain_config.bzl", "x86_64_elf_cc_toolchain_config")
+
+package(default_visibility = ["//visibility:public"])
+
+platform(
+    name = "x86_64_elf",
+    constraint_values = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:none",
+    ],
+)
+
+filegroup(
+    name = "wrappers",
+    srcs = glob(["bin/*"]),
+)
+
+filegroup(
+    name = "all_files",
+    srcs = [
+        ":wrappers",
+        "@x86_64_llvm_host//:all_files",
+    ],
+)
+
+x86_64_elf_cc_toolchain_config(
+    name = "x86_64_elf_config",
+    builtin_include_directories = BUILTIN_INCLUDE_DIRS,
+)
+
+cc_toolchain(
+    name = "x86_64_elf_cc_toolchain",
+    all_files = ":all_files",
+    ar_files = ":all_files",
+    as_files = ":all_files",
+    compiler_files = ":all_files",
+    dwp_files = ":all_files",
+    linker_files = ":all_files",
+    objcopy_files = ":all_files",
+    strip_files = ":all_files",
+    supports_param_files = 0,
+    toolchain_config = ":x86_64_elf_config",
+    toolchain_identifier = "x86_64_elf",
+)
+
+toolchain(
+    name = "x86_64_elf_toolchain",
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:none",
+    ],
+    toolchain = ":x86_64_elf_cc_toolchain",
+    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
+)
