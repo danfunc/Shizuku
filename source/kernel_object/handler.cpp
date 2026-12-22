@@ -161,7 +161,10 @@ static_assert(KERNEL_OBJECT::MAX_DEPTH <= KERNEL::THREAD::CALL_IDENTITY_CAPACITY
 #if defined(SHIZUKU_C5_BLE)
 static_assert(BOOKKEEPING_BYTES == 16 * 1024 && OBJECT_ARENA_BYTES == 56 * 1024, "C5 BLE capacities");
 #else
-static_assert(BOOKKEEPING_BYTES == 64 * 1024 && OBJECT_ARENA_BYTES == 128 * 1024, "default capacities");
+static_assert(BOOKKEEPING_BYTES == 64 * 1024 &&
+                  (OBJECT_ARENA_BYTES == 128 * 1024 ||
+                   (sizeof(void *) > 4 && OBJECT_ARENA_BYTES == 1024 * 1024)),
+              "default capacities");
 #endif
 inline constexpr size_t kBookkeepingStorageBytes =
     sizeof(void *) > 4 ? BOOKKEEPING_BYTES / 2 * 3 : BOOKKEEPING_BYTES;
@@ -266,7 +269,11 @@ template <> void KERNEL_OBJECT::init() {
 //   malloc していると「スレッドの記憶は誰のものか」が二枚舌になる。
 //   ブートスレッドは組み立てと自己テストを走らせるので少し厚めに取る。
 template <> KERNEL_OBJECT::lent_stack KERNEL_OBJECT::lend_boot_stack() {
+#if defined(__x86_64__)
+  constexpr uintptr_t BOOT_STACK_BYTES = 16384;
+#else
   constexpr uintptr_t BOOT_STACK_BYTES = 8192;
+#endif
   const uintptr_t base =
       arena_allocate(m_objects_arena, BOOT_STACK_BYTES, ROOT_OBJECT);
   if (base == 0)
@@ -1248,7 +1255,11 @@ template <> bool KERNEL_OBJECT::stream_stack_range(uint32_t thread,
   // spawn は stack 窓の揃えのぶん余分に取って揃える (確保した範囲の内側に収まる)。
   constexpr uintptr_t kStackSlack =
       ARCH::STACK_WINDOW_ALIGN > BLOCK_ALIGN ? ARCH::STACK_WINDOW_ALIGN : 0;
+#if defined(__x86_64__)
+  const uintptr_t size = thread == 0 ? 16384u : THREAD_STACK_BYTES + kStackSlack;
+#else
   const uintptr_t size = thread == 0 ? 8192u : THREAD_STACK_BYTES + kStackSlack;
+#endif
   return base <= UINTPTR_MAX - size && address >= base &&
          address + bytes <= base + size;
 }

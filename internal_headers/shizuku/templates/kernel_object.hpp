@@ -51,7 +51,11 @@ public:
   // ★スレッドを何本まで作れるかは**こちらが決める** (記憶を出すのがこちらなので)。
   static constexpr uintptr_t THREAD_COUNT = THREAD_COUNT_T;
   // 1 スレッドあたりのスタック。深さの上限も方針。
+#if defined(__x86_64__)
+  static constexpr uintptr_t THREAD_STACK_BYTES = 16384;
+#else
   static constexpr uintptr_t THREAD_STACK_BYTES = 4096;
+#endif
   // スレッドへ CPU を渡すときの既定の量 [クロック]。★時間ではなく仕事量で書く
   //   (kernel.hpp の grant_frame を参照)。目安として 150MHz なら約 2ms だが、
   //   **その換算はここの意味ではない** — クロックを上げれば同じ数字がより短い
