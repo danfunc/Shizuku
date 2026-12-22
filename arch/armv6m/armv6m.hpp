@@ -86,6 +86,7 @@ public:
   static constexpr bool HAS_CYCLE_COUNTER=false; // M0+ に DWT CYCCNT は無い
   static constexpr bool IS_ARMV8M=false;
   struct context_t {
+    static constexpr bool HAS_STACK_WINDOW = false;
     uint32_t r4=0,r5=0,r6=0,r7=0,r8=0,r9=0,r10=0,r11=0;
     exception_frame_t *sp=nullptr;
     uint32_t exc_return=0xFFFFFFFD;
@@ -200,6 +201,15 @@ public:
   static void set_priv(context_t &c,bool p){c.control=p?CONTROL_PRIV_PSP:CONTROL_UNPRIV_PSP;}
   static bool set_region_window(context_t &c,uintptr_t b,uintptr_t e){return e==0?(c.region_base=c.region_limit=0,true):grant_set(c,b,e);}
   static constexpr bool HAS_OBJECT_PROTECTION = true;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 256;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = false;
+  static constexpr grant_access GRANT_ACCESS = grant_access::READ_ONLY;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = false;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = true;
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
+  static constexpr bool HAS_STACK_WINDOW = context_t::HAS_STACK_WINDOW;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
   static bool context_unprivileged(const context_t &c){return (c.control&1u)!=0;}
   [[gnu::always_inline]] static inline bool context_privileged(const context_t &c) {
     return (c.control & 1u) == 0;
@@ -407,5 +417,7 @@ static_assert(offsetof(armv6m_rp2040::context_t,stack_limit_addr)==52);
 #endif
 static_assert((uintptr_t)shizuku::primitive::RETURN==2);
 static_assert(shizuku::concepts::arch_requires<armv6m_rp2040>);
+static_assert(shizuku::protection_backend<armv6m_rp2040>);
+static_assert(shizuku::protection_config_ok<armv6m_rp2040, true>);
 }
 #endif

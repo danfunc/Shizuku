@@ -88,20 +88,33 @@ template <class K, class Core>
 template <class A, class Core>
 [[gnu::always_inline]] inline void dispatch_switch_caller_protection(
     uint32_t caller_object, Core core) {
-  if constexpr (arch_has_core_num<A>) {
-    A::switch_caller_protection(caller_object, core);
+  if constexpr (A::HAS_OBJECT_PROTECTION) {
+    if constexpr (arch_has_core_num<A>) {
+      A::switch_caller_protection(caller_object, core);
+    } else {
+      A::switch_caller_protection(caller_object);
+    }
   } else {
-    A::switch_caller_protection(caller_object);
+    (void)caller_object;
+    (void)core;
   }
 }
 
 template <class A, class Frame, class Context, class Core>
 [[gnu::always_inline]] inline void dispatch_switch_callee_protection(
     Context &context, Frame &frame, uint32_t callee_object, bool privileged, Core core) {
-  if constexpr (arch_has_core_num<A>) {
-    A::switch_callee_protection(context, frame, callee_object, privileged, core);
-  } else if constexpr (requires { A::switch_callee_protection(context, frame, callee_object, privileged); }) {
-    A::switch_callee_protection(context, frame, callee_object, privileged);
+  if constexpr (A::HAS_OBJECT_PROTECTION) {
+    if constexpr (arch_has_core_num<A>) {
+      A::switch_callee_protection(context, frame, callee_object, privileged, core);
+    } else {
+      A::switch_callee_protection(context, frame, callee_object, privileged);
+    }
+  } else {
+    (void)context;
+    (void)frame;
+    (void)callee_object;
+    (void)privileged;
+    (void)core;
   }
 }
 

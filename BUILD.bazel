@@ -169,6 +169,39 @@ cc_test(
 )
 
 cc_test(
+    name = "protection_backend_test",
+    srcs = ["tests/protection_backend_test.cpp"],
+    copts = ["-std=c++20"],
+    deps = [
+        ":internal_headers",
+        "//arch/armv6m:headers",
+        "//chips/esp32_c5:headers",
+        "//chips/esp32_c6:headers",
+    ],
+)
+
+cc_test(
+    name = "protection_backend_c6_umode_off_test",
+    srcs = ["tests/protection_backend_test.cpp"],
+    copts = [
+        "-std=c++20",
+        "-USHIZUKU_C6_UMODE",
+    ],
+    deps = [
+        ":internal_headers",
+        "//arch/armv6m:headers",
+        "//chips/esp32_c5:headers",
+        "//chips/esp32_c6:headers",
+    ],
+)
+
+sh_test(
+    name = "protection_check_fail_test",
+    srcs = ["tests/protection_check_fail_test.sh"],
+    data = [":arch_internal_header_files"],
+)
+
+cc_test(
     name = "descriptor_snapshot_test",
     size = "small",
     srcs = ["tests/descriptor_snapshot_test.cpp"],

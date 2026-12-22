@@ -9,6 +9,20 @@
 using arch = shizuku::archs::armv8m<8, 4>;
 using thread_t = shizuku::templates::thread<arch::context_t>;
 
+static_assert(shizuku::protection_backend<arch>);
+static_assert(shizuku::protection_config_ok<arch, true>);
+static_assert(arch::HAS_OBJECT_PROTECTION == true);
+static_assert(arch::PROTECTION_GRANULE_BYTES == 32u);
+static_assert(arch::HAS_OBJECT_CODE_RANGE == false);
+static_assert(arch::HAS_OBJECT_USER_ENTRY == true);
+static_assert(arch::GRANT_ACCESS == shizuku::grant_access::READ_ONLY);
+static_assert(arch::GRANT_ROUNDS_OUTWARD == true);
+static_assert(arch::GRANT_CLEARED_BY_RESUME_FRAME == true);
+static_assert(arch::OBJECT_WINDOW_AT_RESUME == true);
+static_assert(arch::HAS_STACK_WINDOW == false);
+static_assert(arch::STACK_WINDOW_ALIGN == 32u);
+static_assert(arch::RESTRICT_UNPRIVILEGED_CREATE == false);
+
 int main() {
   // ---- データ窓: 32B 単位に上丸め、RW_ALL・XN・Attr1 (通常メモリ) ----
   {

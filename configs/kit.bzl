@@ -45,6 +45,7 @@ def config_substitutions(arch, chip, board, ble = False):
             "${SHIZUKU_ARCH_TYPE}": "shizuku::chips::esp32_c5::chip::arch_type",
             "${SHIZUKU_CHIP}": chip,
             "${SHIZUKU_BOARD}": board,
+            "${SHIZUKU_OBJECT_PROTECTION_REQUIRED}": "false",
         }
     if arch == "rv32_c6":
         c6_config = _CONFIG_COMMON | {
@@ -61,6 +62,7 @@ def config_substitutions(arch, chip, board, ble = False):
             "${SHIZUKU_ARCH_TYPE}": "shizuku::chips::esp32_c6::chip::arch_type",
             "${SHIZUKU_CHIP}": chip,
             "${SHIZUKU_BOARD}": board,
+            "${SHIZUKU_OBJECT_PROTECTION_REQUIRED}": "true",
         }
         if ble:
             c6_config = c6_config | {
@@ -81,6 +83,7 @@ def config_substitutions(arch, chip, board, ble = False):
             "${SHIZUKU_ARCH_TYPE}": "shizuku::archs::armv6m<shizuku::chips::rp2040::chip::kMpuRegionCount, shizuku::chips::rp2040::chip::kNvicPriorityBits>",
             "${SHIZUKU_CHIP}": chip,
             "${SHIZUKU_BOARD}": board,
+            "${SHIZUKU_OBJECT_PROTECTION_REQUIRED}": "true",
         }
     return _CONFIG_COMMON | {
         "${INCLUDE_HEADERS_INSTRUCTION}": "\n".join([
@@ -94,4 +97,5 @@ def config_substitutions(arch, chip, board, ble = False):
         "${SHIZUKU_ARCH_TYPE}": "shizuku::archs::armv8m<shizuku::chips::rp2350::chip::kMpuRegionCount, shizuku::chips::rp2350::chip::kNvicPriorityBits>",
         "${SHIZUKU_CHIP}": chip,
         "${SHIZUKU_BOARD}": board,
+        "${SHIZUKU_OBJECT_PROTECTION_REQUIRED}": "true",
     }

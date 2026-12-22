@@ -100,6 +100,7 @@ public:
   // armv8m_ctx.S の .equ (CTX_*) と一致させること。下の static_assert が両縛りする。
   struct context_t {
     static constexpr bool COMPACT_LEDGER = true;
+    static constexpr bool HAS_STACK_WINDOW = false;
     // in-place call (記録を caller の stack 枠に置く)。thread.hpp の call_in_place_of。ARCH::CALL_IN_PLACE と一致させる。
     static constexpr bool CALL_IN_PLACE = true;
     uint32_t r4 = 0, r5 = 0, r6 = 0, r7 = 0;   // offset 0..12
@@ -458,9 +459,17 @@ public:
     context.region_limit = (uint32_t)limit;
   }
   static constexpr bool HAS_OBJECT_PROTECTION = true;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 32;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = true;
+  static constexpr grant_access GRANT_ACCESS = grant_access::READ_ONLY;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = true;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = true;
   // Object MPU windows (data/MMIO) are programmed once in armv8m_prepare_resume,
   // not at native call entry/return.
   static constexpr bool OBJECT_WINDOW_AT_RESUME = true;
+  static constexpr bool HAS_STACK_WINDOW = context_t::HAS_STACK_WINDOW;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
   // The converter owns normal register preservation; only exception paths scrub.
   static constexpr bool SCRUB_CALLEE_SAVED_ON_CALL = false;
 
@@ -1028,6 +1037,21 @@ static_assert((uintptr_t)shizuku::primitive::RETURN == 2,
               "armv8m_ctx.S の return stub が撃つ番号と一致させること");
 static_assert(shizuku::concepts::arch_requires<armv8m_rp2350>,
               "armv8m does not satisfy the arch concept");
+static_assert(shizuku::protection_backend<armv8m_rp2350>,
+              "armv8m must satisfy protection_backend");
+static_assert(shizuku::protection_config_ok<armv8m_rp2350, true>,
+              "armv8m must satisfy protection_config_ok<true>");
+static_assert(armv8m_rp2350::HAS_OBJECT_PROTECTION == true);
+static_assert(armv8m_rp2350::PROTECTION_GRANULE_BYTES == 32u);
+static_assert(armv8m_rp2350::HAS_OBJECT_CODE_RANGE == false);
+static_assert(armv8m_rp2350::HAS_OBJECT_USER_ENTRY == true);
+static_assert(armv8m_rp2350::GRANT_ACCESS == shizuku::grant_access::READ_ONLY);
+static_assert(armv8m_rp2350::GRANT_ROUNDS_OUTWARD == true);
+static_assert(armv8m_rp2350::GRANT_CLEARED_BY_RESUME_FRAME == true);
+static_assert(armv8m_rp2350::OBJECT_WINDOW_AT_RESUME == true);
+static_assert(armv8m_rp2350::HAS_STACK_WINDOW == false);
+static_assert(armv8m_rp2350::STACK_WINDOW_ALIGN == 32u);
+static_assert(armv8m_rp2350::RESTRICT_UNPRIVILEGED_CREATE == false);
 
 } // namespace archs
 } // namespace shizuku

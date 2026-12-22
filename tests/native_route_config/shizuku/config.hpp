@@ -6,6 +6,7 @@
 #include "boards/esp32_c6/esp32_c6.hpp"
 #include "shizuku/concepts/arch.hpp"
 #include "shizuku/concepts/board.hpp"
+#include "shizuku/object_bounds.hpp"
 #include "shizuku/memory_managers/freestanding.hpp"
 #include "shizuku/templates/cpu_manager.hpp"
 #include "shizuku/templates/kernel.hpp"
@@ -26,6 +27,13 @@ using KERNEL_OBJECT = shizuku::templates::kernel_object<KERNEL, 72, 16, 32, 32>;
 inline constexpr bool xip_cost_probe_enabled = false;
 inline constexpr bool route_cost_probe_enabled = false;
 inline constexpr unsigned layout_pad_bytes = 0;
+#if defined(SHIZUKU_C6_UMODE)
+inline constexpr bool OBJECT_PROTECTION_REQUIRED = true;
+#else
+inline constexpr bool OBJECT_PROTECTION_REQUIRED = false;
+#endif
 }  // namespace shizuku
+
+template struct shizuku::protection_check<shizuku::ARCH, shizuku::OBJECT_PROTECTION_REQUIRED>;
 
 #endif  // SHIZUKU_CONFIG_HPP

@@ -7,6 +7,7 @@
 
 #include "arch/armv8m/armv8m.hpp"
 #include "shizuku/concepts/board.hpp"
+#include "shizuku/object_bounds.hpp"
 #include "chips/rp2350/chip.hpp"
 #include "shizuku/memory_managers/freestanding.hpp"
 #include "shizuku/templates/cpu_manager.hpp"
@@ -83,6 +84,9 @@ using CPU_MANAGER = templates::cpu_manager<ARCH, CHIP, BOARD, 2>;
 using MEMORY_MANAGER = memory_managers::freestanding;
 using KERNEL = templates::kernel<CPU_MANAGER, MEMORY_MANAGER>;
 using KERNEL_OBJECT = templates::kernel_object<KERNEL, 72, 16, 32, 32>;
+inline constexpr bool OBJECT_PROTECTION_REQUIRED = true;
 }  // namespace shizuku
+
+template struct shizuku::protection_check<shizuku::ARCH, shizuku::OBJECT_PROTECTION_REQUIRED>;
 
 #endif  // SHIZUKU_CONFIG_HPP

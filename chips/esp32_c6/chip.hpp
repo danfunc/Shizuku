@@ -28,6 +28,17 @@ namespace shizuku::chips::esp32_c6 {
 // rv32<...>::IntMode としてだけ使う。定義は trap.cpp (本体) と modules/esp_idf_support/c6/link_stubs.cpp (未実装部)。
 // 将来 C5 (CLIC 直接エントリ + mtvt 関数ポインタ表) を載せるなら、別の IntMode 型を同じ形で作る。
 struct plic_vector_mode {
+#if defined(SHIZUKU_C6_UMODE)
+  static constexpr bool HAS_OBJECT_PROTECTION = true;
+#else
+  static constexpr bool HAS_OBJECT_PROTECTION = false;
+#endif
+  static constexpr bool HAS_OBJECT_CODE_RANGE = HAS_OBJECT_PROTECTION;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = HAS_OBJECT_PROTECTION;
+  static constexpr shizuku::grant_access GRANT_ACCESS =
+      HAS_OBJECT_PROTECTION ? shizuku::grant_access::READ_WRITE : shizuku::grant_access::NONE;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = HAS_OBJECT_PROTECTION;
+  static constexpr bool HAS_STACK_WINDOW = HAS_OBJECT_PROTECTION;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = true;
   // M-only pilot の policy 値 (従来値のまま。generic arch からは IntMode 経由で参照)。
   static constexpr uint32_t CALL_HEADROOM = 256;

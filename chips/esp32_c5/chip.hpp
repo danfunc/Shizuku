@@ -13,6 +13,13 @@ namespace shizuku::chips::esp32_c5 {
 // modules/esp_idf_support/c5/link_stubs.cpp (未実装部)。
 // 割込みはすべて non-vectored (clicintattr.shv=0) にして mtvec の 1 エントリへ集める。
 struct clic_direct_mode {
+  static constexpr bool HAS_OBJECT_PROTECTION = false;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = false;
+  static constexpr shizuku::grant_access GRANT_ACCESS = shizuku::grant_access::NONE;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = false;
+  static constexpr bool HAS_STACK_WINDOW = false;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
   static constexpr uint32_t CALL_HEADROOM = 256;
   // U-mode からの rdcycle (mcounteren.CY) は未検証のため false (C6 と同じ)。
   static constexpr bool HAS_CYCLE_COUNTER = false;

@@ -30,6 +30,8 @@ using rv32_c6 = shizuku::chips::esp32_c6::chip::arch_type;
 
 static_assert(shizuku::concepts::arch_requires<rv32_c6>,
               "rv32_c6 must satisfy the arch concept");
+static_assert(shizuku::protection_backend<rv32_c6>,
+              "rv32_c6 must satisfy protection_backend");
 
 } // namespace archs
 } // namespace shizuku

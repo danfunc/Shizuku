@@ -2,6 +2,7 @@
 #define SHIZUKU_SVC_ATTRIBUTES_HPP
 #include "shizuku/object_api.hpp"
 #include <array>
+#include <concepts>
 
 namespace shizuku {
 enum class svc_permission { unprivileged_allowed, privileged_only };
@@ -62,25 +63,24 @@ constexpr bool svc_permission_allows(uintptr_t id, bool privileged,
   }
   return true;
 }
-// Architectures opt in without changing the common CREATE_OBJECT policy.
+// Architectures must explicitly declare RESTRICT_UNPRIVILEGED_CREATE.
 template<class A>
+  requires std::same_as<decltype(A::RESTRICT_UNPRIVILEGED_CREATE), const bool>
 constexpr bool create_privilege_policy_allows(bool privileged, uintptr_t flags) {
-  if constexpr (requires { typename A::interrupt_mode; }) {
-    using mode = typename A::interrupt_mode;
-    if constexpr (requires { mode::RESTRICT_UNPRIVILEGED_CREATE; }) {
-      if constexpr (mode::RESTRICT_UNPRIVILEGED_CREATE)
-        return privileged || (flags & OBJECT_UNPRIVILEGED) != 0;
-    }
-  }
-  return true;
+  if constexpr (A::RESTRICT_UNPRIVILEGED_CREATE)
+    return privileged || (flags & OBJECT_UNPRIVILEGED) != 0;
+  else
+    return true;
 }
 namespace create_policy_checks {
 struct default_arch {};
 struct default_mode_arch { struct interrupt_mode {}; };
-struct disabled_arch { struct interrupt_mode { static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false; }; };
-struct restricted_arch { struct interrupt_mode { static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = true; }; };
-static_assert(create_privilege_policy_allows<default_arch>(false, 0));
-static_assert(create_privilege_policy_allows<default_mode_arch>(false, 0));
+struct disabled_arch { static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false; };
+struct restricted_arch { static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = true; };
+template <class A>
+concept can_check_create_policy = requires { create_privilege_policy_allows<A>(false, 0); };
+static_assert(!can_check_create_policy<default_arch>);
+static_assert(!can_check_create_policy<default_mode_arch>);
 static_assert(create_privilege_policy_allows<disabled_arch>(false, 0));
 static_assert(!create_privilege_policy_allows<restricted_arch>(false, 0));
 static_assert(!create_privilege_policy_allows<restricted_arch>(false, OBJECT_PRIVILEGED));

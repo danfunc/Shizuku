@@ -21,8 +21,14 @@ using OldArch = shizuku::archs::armv8m_window_host<false>;
 using NewArch = shizuku::archs::armv8m_window_host<true>;
 using NoTraitArch = shizuku::archs::armv8m_window_host_no_trait;
 
-static_assert(!shizuku::arch_object_window_at_resume<NoTraitArch>(),
-              "Arch without OBJECT_WINDOW_AT_RESUME must default to false via requires");
+template <class A>
+concept has_object_window_at_resume_trait = requires {
+  shizuku::arch_object_window_at_resume<A>();
+};
+static_assert(!has_object_window_at_resume_trait<NoTraitArch>,
+              "Arch without OBJECT_WINDOW_AT_RESUME must be rejected");
+static_assert(!shizuku::protection_backend<NoTraitArch>,
+              "Arch without OBJECT_WINDOW_AT_RESUME must fail protection_backend");
 static_assert(!shizuku::arch_object_window_at_resume<OldArch>(),
               "OBJECT_WINDOW_AT_RESUME == false must be detected as false");
 static_assert(shizuku::arch_object_window_at_resume<NewArch>(),
@@ -497,8 +503,6 @@ void test_four_privilege_transitions() {
         c.caller_obj, c.caller_priv, c.callee_obj, c.callee_priv, c.preempt, c.return_stub);
     const auto new_r = run_single_transition<NewArch>(
         c.caller_obj, c.caller_priv, c.callee_obj, c.callee_priv, c.preempt, c.return_stub);
-    const auto notrait_r = run_single_transition<NoTraitArch>(
-        c.caller_obj, c.caller_priv, c.callee_obj, c.callee_priv, c.preempt, c.return_stub);
 
     // native_call.hpp must skip protection switches when OBJECT_WINDOW_AT_RESUME == true.
     assert(new_r.entry_callee_calls == 0);
@@ -506,17 +510,13 @@ void test_four_privilege_transitions() {
     assert(new_r.return_callee_calls == 0);
     assert(new_r.return_caller_calls == 0);
 
-    // Old / NoTrait behavior still switches in native_call.hpp.
+    // Old (OBJECT_WINDOW_AT_RESUME == false) behavior still switches in native_call.hpp.
     assert(old_r.entry_callee_calls == 1);
-    assert(notrait_r.entry_callee_calls == 1);
     assert(old_r.return_caller_calls == (!c.caller_priv ? 1u : 0u));
-    assert(notrait_r.return_caller_calls == (!c.caller_priv ? 1u : 0u));
 
     // Equivalence of all MPU shadow/hw regions after armv8m_prepare_resume + non-vacuity.
     assert_snapshot_match(old_r.after_entry, new_r.after_entry, !c.callee_priv, c.callee_obj);
-    assert_snapshot_match(notrait_r.after_entry, new_r.after_entry, !c.callee_priv, c.callee_obj);
     assert_snapshot_match(old_r.after_return, new_r.after_return, !c.caller_priv, c.caller_obj);
-    assert_snapshot_match(notrait_r.after_return, new_r.after_return, !c.caller_priv, c.caller_obj);
 
     // Non-vacuous cross-check for U->U: entry window (U2) differs from return window (U1).
     if (!c.caller_priv && !c.callee_priv) {
@@ -1083,6 +1083,7 @@ void test_multicore_isolation() {
 // ---------------------------------------------------------------------------
 struct metadata_arch : BaseArch {
   static constexpr bool OBJECT_WINDOW_AT_RESUME = true;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = true;
   static inline unsigned metadata_calls = 0;
   static inline uintptr_t last_ret_sp = 0;
   static inline bool last_scrub = false;

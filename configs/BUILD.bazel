@@ -283,6 +283,7 @@ cost_probe_config(
     name = "config_hpp",
     out = "internal_headers/shizuku/config.hpp",
     is_rp2350 = select({":rp2350": True, "//conditions:default": False}),
+    c6_umode_enabled = select({":c6_umode_enabled": True, "//conditions:default": False}),
     xip_probe = ":rp2350_xip_cost_probe",
     route_probe = ":rp2350_route_cost_probe",
     layout_pad = ":layout_pad_bytes",

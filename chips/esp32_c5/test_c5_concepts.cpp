@@ -9,6 +9,19 @@ using board = shizuku::boards::esp32_c5;
 namespace c5 = shizuku::chips::esp32_c5;
 
 static_assert(shizuku::concepts::arch_requires<arch>, "rv32_c5 must satisfy arch concept");
+static_assert(shizuku::protection_backend<arch>, "rv32_c5 must satisfy protection_backend");
+static_assert(shizuku::protection_config_ok<arch, false>, "rv32_c5 must satisfy protection_config_ok<false>");
+static_assert(arch::HAS_OBJECT_PROTECTION == false);
+static_assert(arch::PROTECTION_GRANULE_BYTES == 0u);
+static_assert(arch::HAS_OBJECT_CODE_RANGE == false);
+static_assert(arch::HAS_OBJECT_USER_ENTRY == false);
+static_assert(arch::GRANT_ACCESS == shizuku::grant_access::NONE);
+static_assert(arch::GRANT_ROUNDS_OUTWARD == false);
+static_assert(arch::GRANT_CLEARED_BY_RESUME_FRAME == false);
+static_assert(arch::OBJECT_WINDOW_AT_RESUME == false);
+static_assert(arch::HAS_STACK_WINDOW == false);
+static_assert(arch::STACK_WINDOW_ALIGN == 8u);
+static_assert(arch::RESTRICT_UNPRIVILEGED_CREATE == false);
 static_assert(shizuku::concepts::board_requires<board>, "esp32_c5 must satisfy board concept");
 static_assert(sizeof(arch::exception_frame_t) == RV32_FRAME_BYTES);
 

@@ -5,6 +5,7 @@ ${INCLUDE_HEADERS_INSTRUCTION}
 
 #include "shizuku/concepts/arch.hpp"
 #include "shizuku/concepts/board.hpp"
+#include "shizuku/object_bounds.hpp"
 #include "shizuku/templates/cpu_manager.hpp"
 #include "shizuku/templates/kernel.hpp"
 #include "shizuku/templates/kernel_object.hpp"
@@ -27,7 +28,10 @@ namespace shizuku{
     // Bytes of padding the RP2350 U-cost tester places in flash code, RAM code and .bss
     // (--//configs:layout_pad_bytes). 0 adds nothing; it only moves addresses.
     inline constexpr unsigned layout_pad_bytes = ${SHIZUKU_LAYOUT_PAD_BYTES};
+    inline constexpr bool OBJECT_PROTECTION_REQUIRED = ${SHIZUKU_OBJECT_PROTECTION_REQUIRED};
 };
+
+template struct shizuku::protection_check<shizuku::ARCH, shizuku::OBJECT_PROTECTION_REQUIRED>;
 
 #include "shizuku/svc_ram_instances.hpp"
 

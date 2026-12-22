@@ -1,5 +1,6 @@
 #ifndef SHIZUKU_TEMPLATE_THREAD_HPP
 #define SHIZUKU_TEMPLATE_THREAD_HPP
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
@@ -59,13 +60,11 @@ struct ledger_payload_trait<CONTEXT, std::void_t<typename CONTEXT::ledger_payloa
 template <typename CONTEXT>
 using ledger_payload_of = typename ledger_payload_trait<CONTEXT>::type;
 
-// stack 窓機構 (open/extend/zero) を持つ文脈か。context_t が HAS_STACK_WINDOW = true を宣言した
-// arch だけ (C6 U-mode)。既定は false で、ARM など他 arch に新メンバを要求しない。
-template <typename CONTEXT> constexpr bool stack_window_enabled() {
-  if constexpr (requires { CONTEXT::HAS_STACK_WINDOW; })
-    return CONTEXT::HAS_STACK_WINDOW;
-  else
-    return false;
+// stack 窓機構 (open/extend/zero) を持つ文脈か。context_t::HAS_STACK_WINDOW の宣言を必須とする。
+template <typename CONTEXT>
+  requires std::same_as<decltype(CONTEXT::HAS_STACK_WINDOW), const bool>
+constexpr bool stack_window_enabled() {
+  return CONTEXT::HAS_STACK_WINDOW;
 }
 
 template <typename CONTEXT> constexpr bool compact_ledger_enabled() {

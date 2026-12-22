@@ -38,6 +38,31 @@ static_assert(shizuku::chips::esp32_c6::make_irq_dispatch_hooks<test_full_policy
 // static_assert による concept 検証
 static_assert(shizuku::concepts::arch_requires<arch>,
               "rv32_c6 must strictly satisfy concepts::arch_requires");
+static_assert(shizuku::protection_backend<arch>,
+              "rv32_c6 must satisfy protection_backend");
+#if defined(SHIZUKU_C6_UMODE)
+static_assert(shizuku::protection_config_ok<arch, true>);
+static_assert(arch::HAS_OBJECT_PROTECTION == true);
+static_assert(arch::PROTECTION_GRANULE_BYTES == 4u);
+static_assert(arch::HAS_OBJECT_CODE_RANGE == true);
+static_assert(arch::HAS_OBJECT_USER_ENTRY == true);
+static_assert(arch::GRANT_ACCESS == shizuku::grant_access::READ_WRITE);
+static_assert(arch::GRANT_ROUNDS_OUTWARD == true);
+static_assert(arch::HAS_STACK_WINDOW == true);
+#else
+static_assert(shizuku::protection_config_ok<arch, false>);
+static_assert(arch::HAS_OBJECT_PROTECTION == false);
+static_assert(arch::PROTECTION_GRANULE_BYTES == 0u);
+static_assert(arch::HAS_OBJECT_CODE_RANGE == false);
+static_assert(arch::HAS_OBJECT_USER_ENTRY == false);
+static_assert(arch::GRANT_ACCESS == shizuku::grant_access::NONE);
+static_assert(arch::GRANT_ROUNDS_OUTWARD == false);
+static_assert(arch::HAS_STACK_WINDOW == false);
+#endif
+static_assert(arch::GRANT_CLEARED_BY_RESUME_FRAME == false);
+static_assert(arch::OBJECT_WINDOW_AT_RESUME == false);
+static_assert(arch::STACK_WINDOW_ALIGN == 8u);
+static_assert(arch::RESTRICT_UNPRIVILEGED_CREATE == true);
 static_assert(shizuku::concepts::board_requires<board>,
               "esp32_c6 must strictly satisfy concepts::board_requires");
 

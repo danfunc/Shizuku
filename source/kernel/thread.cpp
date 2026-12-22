@@ -72,7 +72,7 @@ template <> void KERNEL::set_thread_storage(void *memory, uintptr_t bytes) {
     m_threads[index].thread = THREAD{};
     m_threads[index].context = CONTEXT{};
     m_threads[index].thread.context = &m_threads[index].context;
-    if constexpr (requires { ARCH::HAS_OBJECT_PROTECTION; } && ARCH::HAS_OBJECT_PROTECTION) {
+    if constexpr (ARCH::HAS_OBJECT_PROTECTION) {
       using returns = thread_return_storage<THREAD::IN_PLACE>;
       if (index < returns::kThreads) {
         m_threads[index].thread.return_records = returns::get(index);
@@ -97,7 +97,7 @@ template <> void KERNEL::set_thread_ledger(
   if (capacity > UINT16_MAX)
     BOARD::panic("call ledger capacity exceeds 16-bit depth");
   THREAD &thread = m_threads[id].thread;
-  if constexpr (requires { ARCH::HAS_OBJECT_PROTECTION; } && ARCH::HAS_OBJECT_PROTECTION) {
+  if constexpr (ARCH::HAS_OBJECT_PROTECTION) {
     using returns = thread_return_storage<THREAD::IN_PLACE>;
     if (id < returns::kThreads) {
       thread.return_records = returns::get(id);

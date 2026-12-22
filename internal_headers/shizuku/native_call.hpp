@@ -10,6 +10,7 @@
 //  レジスタは素通し (arch/riscv/rv32_frame.h の目印): 戻りで消すのは callee が自分の意思で戻らない
 //  巻き戻し (2 段以上の EXIT_METHOD、FORWARD_CHILD_EXIT) だけで、普通の 1 段の戻りは消さない。
 //  ヘッダ枠方式でない ARCH (ARM) ではこの本体は使わない (if constexpr で落ちる)。
+#include <concepts>
 #include <cstdint>
 #include <type_traits>
 #include "shizuku/core_num.hpp"
@@ -37,11 +38,10 @@ template <class A> constexpr bool arch_call_in_place() {
     return false;
 }
 
-template <class A> constexpr bool arch_object_window_at_resume() {
-  if constexpr (requires { A::OBJECT_WINDOW_AT_RESUME; })
-    return A::OBJECT_WINDOW_AT_RESUME;
-  else
-    return false;
+template <class A>
+  requires std::same_as<decltype(A::OBJECT_WINDOW_AT_RESUME), const bool>
+constexpr bool arch_object_window_at_resume() {
+  return A::OBJECT_WINDOW_AT_RESUME;
 }
 
 template <typename C>
@@ -305,10 +305,11 @@ template <class K, class KObj, bool CheckCallCount = true, bool WithResult = fal
     }
     if (restore) {
       constexpr bool fused_grant_read =
-          requires { A::GRANT_REGION_INDEX; kobj.template return_region<true>(caller_object); };
+          A::GRANT_CLEARED_BY_RESUME_FRAME &&
+          requires { kobj.template return_region<true>(caller_object); };
       bool closed = caller_is_dispatch;
-      if constexpr (!fused_grant_read &&
-                    requires { A::GRANT_REGION_INDEX; kobj.return_region_is_closed(caller_object); }) {
+      if constexpr (!fused_grant_read && A::GRANT_CLEARED_BY_RESUME_FRAME &&
+                    requires { kobj.return_region_is_closed(caller_object); }) {
         if (!closed && !scrub && is_call && caller_privileged && A::context_privileged(context))
           closed = kobj.return_region_is_closed(caller_object);
       }
@@ -330,14 +331,14 @@ template <class K, class KObj, bool CheckCallCount = true, bool WithResult = fal
           }();
           A::set_region_window(context, window.base, window.limit);
         }
-      } else if constexpr (!requires { A::GRANT_REGION_INDEX; }) {
+      } else if constexpr (!A::GRANT_CLEARED_BY_RESUME_FRAME) {
         A::set_region_window(context, 0, 0);
       }
       if (!caller_is_dispatch && !A::context_privileged(context)) {
-        if constexpr (requires { A::set_unprivileged_resume_metadata(*frame, ret_sp, A::trusted_stack_top(), scrub); }) {
+        if constexpr (A::HAS_OBJECT_CODE_RANGE) {
           A::set_unprivileged_resume_metadata(*frame, ret_sp, A::trusted_stack_top(), scrub);
         }
-        if constexpr (!arch_object_window_at_resume<A>()) {
+        if constexpr (A::HAS_OBJECT_PROTECTION && !A::OBJECT_WINDOW_AT_RESUME) {
           if constexpr (arch_has_core_num<A>) {
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
             svc_inline_cnt::begin_mpu(core.index(), false);
@@ -347,9 +348,7 @@ template <class K, class KObj, bool CheckCallCount = true, bool WithResult = fal
             svc_inline_cnt::end_mpu(core.index());
 #endif
           } else {
-            if constexpr (requires { A::switch_caller_protection(caller_object); }) {
-              A::switch_caller_protection(caller_object);
-            }
+            A::switch_caller_protection(caller_object);
           }
         }
       }
@@ -415,7 +414,7 @@ requires (!arch_has_core_num<typename K::ARCH>)
 template <class A, class Frame>
 [[gnu::always_inline]] inline void set_callee_entry(Frame &frame, uintptr_t entry_pc,
                                                     uint32_t callee_id) {
-  if constexpr (requires { A::set_entry_for_object(frame, entry_pc, callee_id); }) {
+  if constexpr (A::HAS_OBJECT_USER_ENTRY) {
     A::set_entry_for_object(frame, entry_pc, callee_id);
   } else {
     (void)callee_id;
@@ -508,7 +507,7 @@ template <class K, class KObj>
     }
     A::set_priv(context, view.privileged);
     A::set_region_window(context, view.region_base, view.region_limit);
-    if constexpr (!arch_object_window_at_resume<A>()) {
+    if constexpr (A::HAS_OBJECT_PROTECTION && !A::OBJECT_WINDOW_AT_RESUME) {
       if constexpr (arch_has_core_num<A>) {
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
         svc_inline_cnt::begin_mpu(core.index(), false);
@@ -766,7 +765,7 @@ template <class K, class KObj, bool Forward, bool RefreshGrantOnResume = false>
     // 戻りの再開フレームは今の trap フレームと重なりうるので、戻り値は先に読んでおく。
     const uintptr_t value = A::arg(*frame, 2);
     const uintptr_t error = A::arg(*frame, 3);
-    if constexpr (!Forward && requires { A::GRANT_REGION_INDEX; }) {
+    if constexpr (!Forward && A::GRANT_CLEARED_BY_RESUME_FRAME) {
       // A validated single pop needs neither an unwind loop nor a scrub.
       if (count == 1) {
         if (!pop_in_place_impl<K, KObj, true, true, RefreshGrantOnResume>(

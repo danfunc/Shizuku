@@ -9,6 +9,7 @@
 #include "shizuku/core_num.hpp"
 #include "shizuku/kernel_abi.hpp"
 #include "shizuku/object_api.hpp"
+#include "shizuku/object_bounds.hpp"
 #include "shizuku/templates/thread.hpp"
 
 namespace shizuku::boards {
@@ -77,6 +78,15 @@ struct armv8m_window_host_base {
   static constexpr bool IS_ARMV8M = true;
   static constexpr bool CALL_IN_PLACE = true;
   static constexpr bool HAS_OBJECT_PROTECTION = true;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 32;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = true;
+  static constexpr grant_access GRANT_ACCESS = grant_access::READ_ONLY;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = true;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = true;
+  static constexpr bool HAS_STACK_WINDOW = false;
+  static constexpr uintptr_t STACK_WINDOW_ALIGN = 32;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
   static constexpr bool SCRUB_CALLEE_SAVED_ON_CALL = false;
 
   static constexpr uint32_t EXC_FRAME_MAX_BYTES = 104;
@@ -93,6 +103,7 @@ struct armv8m_window_host_base {
 
   struct context_t {
     static constexpr bool COMPACT_LEDGER = true;
+    static constexpr bool HAS_STACK_WINDOW = false;
     static constexpr bool CALL_IN_PLACE = true;
     uint32_t r4 = 0, r5 = 0, r6 = 0, r7 = 0;
     uint32_t r8 = 0, r9 = 0, r10 = 0, r11 = 0;
@@ -465,6 +476,9 @@ struct resume_window_host_kernel {
 };
 
 using KERNEL = resume_window_host_kernel;
+inline constexpr bool OBJECT_PROTECTION_REQUIRED = true;
 } // namespace shizuku
+
+template struct shizuku::protection_check<shizuku::ARCH, shizuku::OBJECT_PROTECTION_REQUIRED>;
 
 #endif // SHIZUKU_CONFIG_HPP

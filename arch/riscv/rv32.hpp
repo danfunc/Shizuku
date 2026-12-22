@@ -8,6 +8,7 @@
 #include "shizuku/concepts/arch.hpp"
 #include "shizuku/rv32_abi.hpp"
 #include "shizuku/object_api.hpp"
+#include "shizuku/object_bounds.hpp"
 #include "shizuku/stack_window.hpp"
 
 // 共通の RV32 trap 経路 (arch/riscv/rv32_trap.S) の入口・戻り口。
@@ -92,11 +93,7 @@ public:
     static constexpr bool CALL_IN_PLACE = true;
     // thread が U callee 用の stack 窓 (open/extend/zero) を持つか。C6 U-mode 構成だけ true。
     // (PMP が無い M-only 構成では窓は意味を持たない。)
-#if defined(SHIZUKU_C6_UMODE)
-    static constexpr bool HAS_STACK_WINDOW = true;
-#else
-    static constexpr bool HAS_STACK_WINDOW = false;
-#endif
+    static constexpr bool HAS_STACK_WINDOW = IntMode::HAS_STACK_WINDOW;
     exception_frame_t *sp = nullptr;
     uintptr_t s0 = 0, s1 = 0, s2 = 0, s3 = 0;
     uintptr_t s4 = 0, s5 = 0, s6 = 0, s7 = 0;
@@ -302,16 +299,15 @@ public:
   }
 
   static bool call_header_has_room(const context_t &context, uint32_t caller_object) {
-#if defined(SHIZUKU_C6_UMODE)
-    if (!context.privileged) {
-      uintptr_t user_base = 0, user_limit = 0;
-      if constexpr (requires { IntMode::user_stack_bounds(caller_object, user_base, user_limit); }) {
+    if constexpr (HAS_OBJECT_PROTECTION) {
+      if (!context.privileged) {
+        uintptr_t user_base = 0, user_limit = 0;
         if (!IntMode::user_stack_bounds(caller_object, user_base, user_limit)) return false;
         return call_header_has_room_in_user_stack(context, user_base, user_limit);
       }
-      return false;
+    } else {
+      (void)caller_object;
     }
-#endif
     const uintptr_t limit = stack_limit(context);
     if (limit == 0) return true;
     const uintptr_t sp = reinterpret_cast<uintptr_t>(context.sp) + sizeof(exception_frame_t);
@@ -357,18 +353,27 @@ public:
   }
 
   static uintptr_t trusted_stack_top() {
-#if defined(SHIZUKU_C6_UMODE)
-    if constexpr (requires { IntMode::kstack_top(); })
+    if constexpr (HAS_OBJECT_PROTECTION)
       return IntMode::kstack_top();
-#endif
     return 0;
   }
 
-#if defined(SHIZUKU_C6_UMODE)
-  static constexpr bool HAS_OBJECT_PROTECTION = true;
-#else
-  static constexpr bool HAS_OBJECT_PROTECTION = false;
-#endif
+  static constexpr bool HAS_OBJECT_PROTECTION = IntMode::HAS_OBJECT_PROTECTION;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES =
+      HAS_OBJECT_PROTECTION ? PMP_GRANULE_BYTES : 0u;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = IntMode::HAS_OBJECT_CODE_RANGE;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = IntMode::HAS_OBJECT_USER_ENTRY;
+  static constexpr grant_access GRANT_ACCESS = IntMode::GRANT_ACCESS;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = IntMode::GRANT_ROUNDS_OUTWARD;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
+  static constexpr bool HAS_STACK_WINDOW = context_t::HAS_STACK_WINDOW;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = IntMode::RESTRICT_UNPRIVILEGED_CREATE;
+  template <class Frame>
+  [[gnu::always_inline]] static inline void set_entry_for_object(Frame &frame, uintptr_t pc,
+                                                                 uint32_t) {
+    set_entry(frame, pc, return_stub());
+  }
   // 共通コードが arch を問わず呼べる窓の口。RISC-V の窓は chip 側 (PMP) が持つので、
   // thread に前計算する stack 窓は無く、非特権オブジェクトの数にも上限を課さない。
   struct stack_window {
@@ -387,12 +392,11 @@ public:
   }
 
   static void switch_caller_protection(uint32_t caller_object) {
-#if defined(SHIZUKU_C6_UMODE)
-    if constexpr (requires { IntMode::switch_object_pmp(caller_object); })
+    if constexpr (HAS_OBJECT_PROTECTION) {
       IntMode::switch_object_pmp(caller_object);
-#else
-    (void)caller_object;
-#endif
+    } else {
+      (void)caller_object;
+    }
   }
 
   // 呼出しの記録は caller の枠 [ret_sp + CALL_RECORD_OFFSET, +32) に置く。
@@ -406,17 +410,14 @@ public:
   static bool call_record_room_at(const context_t &context, uintptr_t return_sp) {
     constexpr uintptr_t kRequired = 2u * sizeof(exception_frame_t) + EXC_FRAME_MAX_BYTES +
                                     FAULT_CONTEXT_BYTES + CALL_HEADROOM;
-#if defined(SHIZUKU_C6_UMODE)
-    if (!context.privileged) {
-      uintptr_t base = 0, limit = 0;
-      if constexpr (requires { IntMode::thread_stack_bounds(base, limit); }) {
+    if constexpr (HAS_OBJECT_PROTECTION) {
+      if (!context.privileged) {
+        uintptr_t base = 0, limit = 0;
         if (!IntMode::thread_stack_bounds(base, limit)) return false;
         return (return_sp & 0xFu) == 0u && return_sp >= base && return_sp <= limit &&
                CALL_RECORD_BYTES <= limit - return_sp && return_sp - base >= kRequired;
       }
-      return false;
     }
-#endif
     const uintptr_t limit = stack_limit(context);
     if (limit == 0) return true;
     return return_sp >= limit && return_sp - limit >= kRequired;

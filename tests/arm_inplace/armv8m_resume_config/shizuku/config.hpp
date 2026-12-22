@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include "arch/armv8m/armv8m.hpp"
+#include "shizuku/object_bounds.hpp"
 #include "shizuku/templates/thread.hpp"
 
 namespace shizuku::boards {
@@ -99,6 +100,9 @@ struct resume_host_kernel {
 };
 
 using KERNEL = resume_host_kernel;
+inline constexpr bool OBJECT_PROTECTION_REQUIRED = true;
 } // namespace shizuku
+
+template struct shizuku::protection_check<shizuku::ARCH, shizuku::OBJECT_PROTECTION_REQUIRED>;
 
 #endif // SHIZUKU_CONFIG_HPP

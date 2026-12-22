@@ -1,0 +1,439 @@
+// コンパイル時検証: protection_backend / protection_config_ok の要件と 4 arch の全 11 能力値。
+#include <cstdint>
+
+#include "arch/armv6m/armv6m.hpp"
+#if defined(__ARM_ARCH_8M_MAIN__) || !defined(__APPLE__)
+#include "arch/armv8m/armv8m.hpp"
+#endif
+#define SHIZUKU_C5_SKELETON_PERMITTED 1
+#include "chips/esp32_c5/rv32_c5.hpp"
+#define SHIZUKU_C6_SKELETON_PERMITTED 1
+#include "chips/esp32_c6/rv32_c6.hpp"
+#include "shizuku/object_bounds.hpp"
+
+namespace protection_backend_test_cases {
+
+using shizuku::grant_access;
+using shizuku::protection_backend;
+using shizuku::protection_config_ok;
+
+// ---------------------------------------------------------------------------
+// 1. 4 arch の全 11 能力値を設計案 3 節の表どおり static_assert で固定する
+// ---------------------------------------------------------------------------
+#if defined(__ARM_ARCH_8M_MAIN__) || !defined(__APPLE__)
+using v8m = shizuku::archs::armv8m_rp2350;
+static_assert(protection_backend<v8m>);
+static_assert(protection_config_ok<v8m, true>);
+static_assert(!protection_config_ok<v8m, false>);
+static_assert(v8m::HAS_OBJECT_PROTECTION == true);
+static_assert(v8m::PROTECTION_GRANULE_BYTES == 32u);
+static_assert(v8m::HAS_OBJECT_CODE_RANGE == false);
+static_assert(v8m::HAS_OBJECT_USER_ENTRY == true);
+static_assert(v8m::GRANT_ACCESS == grant_access::READ_ONLY);
+static_assert(v8m::GRANT_ROUNDS_OUTWARD == true);
+static_assert(v8m::GRANT_CLEARED_BY_RESUME_FRAME == true);
+static_assert(v8m::OBJECT_WINDOW_AT_RESUME == true);
+static_assert(v8m::HAS_STACK_WINDOW == false);
+static_assert(v8m::context_t::HAS_STACK_WINDOW == false);
+static_assert(v8m::STACK_WINDOW_ALIGN == 32u);
+static_assert(v8m::RESTRICT_UNPRIVILEGED_CREATE == false);
+#endif
+
+using v6m = shizuku::archs::armv6m_rp2040;
+static_assert(protection_backend<v6m>);
+static_assert(protection_config_ok<v6m, true>);
+static_assert(!protection_config_ok<v6m, false>);
+static_assert(v6m::HAS_OBJECT_PROTECTION == true);
+static_assert(v6m::PROTECTION_GRANULE_BYTES == 256u);
+static_assert(v6m::HAS_OBJECT_CODE_RANGE == false);
+static_assert(v6m::HAS_OBJECT_USER_ENTRY == false);
+static_assert(v6m::GRANT_ACCESS == grant_access::READ_ONLY);
+static_assert(v6m::GRANT_ROUNDS_OUTWARD == false);
+static_assert(v6m::GRANT_CLEARED_BY_RESUME_FRAME == true);
+static_assert(v6m::OBJECT_WINDOW_AT_RESUME == false);
+static_assert(v6m::HAS_STACK_WINDOW == false);
+static_assert(v6m::context_t::HAS_STACK_WINDOW == false);
+static_assert(v6m::STACK_WINDOW_ALIGN == 4096u);
+static_assert(v6m::RESTRICT_UNPRIVILEGED_CREATE == false);
+
+using c6 = shizuku::archs::rv32_c6;
+static_assert(protection_backend<c6>);
+#if defined(SHIZUKU_C6_UMODE)
+static_assert(protection_config_ok<c6, true>);
+static_assert(!protection_config_ok<c6, false>);
+static_assert(c6::HAS_OBJECT_PROTECTION == true);
+static_assert(c6::PROTECTION_GRANULE_BYTES == 4u);
+static_assert(c6::HAS_OBJECT_CODE_RANGE == true);
+static_assert(c6::HAS_OBJECT_USER_ENTRY == true);
+static_assert(c6::GRANT_ACCESS == grant_access::READ_WRITE);
+static_assert(c6::GRANT_ROUNDS_OUTWARD == true);
+static_assert(c6::HAS_STACK_WINDOW == true);
+static_assert(c6::context_t::HAS_STACK_WINDOW == true);
+#else
+static_assert(protection_config_ok<c6, false>);
+static_assert(!protection_config_ok<c6, true>);
+static_assert(c6::HAS_OBJECT_PROTECTION == false);
+static_assert(c6::PROTECTION_GRANULE_BYTES == 0u);
+static_assert(c6::HAS_OBJECT_CODE_RANGE == false);
+static_assert(c6::HAS_OBJECT_USER_ENTRY == false);
+static_assert(c6::GRANT_ACCESS == grant_access::NONE);
+static_assert(c6::GRANT_ROUNDS_OUTWARD == false);
+static_assert(c6::HAS_STACK_WINDOW == false);
+static_assert(c6::context_t::HAS_STACK_WINDOW == false);
+#endif
+static_assert(c6::GRANT_CLEARED_BY_RESUME_FRAME == false);
+static_assert(c6::OBJECT_WINDOW_AT_RESUME == false);
+static_assert(c6::STACK_WINDOW_ALIGN == 8u);
+static_assert(c6::RESTRICT_UNPRIVILEGED_CREATE == true);
+
+using c5 = shizuku::archs::rv32_c5;
+static_assert(protection_backend<c5>);
+static_assert(protection_config_ok<c5, false>);
+static_assert(!protection_config_ok<c5, true>);
+static_assert(c5::HAS_OBJECT_PROTECTION == false);
+static_assert(c5::PROTECTION_GRANULE_BYTES == 0u);
+static_assert(c5::HAS_OBJECT_CODE_RANGE == false);
+static_assert(c5::HAS_OBJECT_USER_ENTRY == false);
+static_assert(c5::GRANT_ACCESS == grant_access::NONE);
+static_assert(c5::GRANT_ROUNDS_OUTWARD == false);
+static_assert(c5::GRANT_CLEARED_BY_RESUME_FRAME == false);
+static_assert(c5::OBJECT_WINDOW_AT_RESUME == false);
+static_assert(c5::HAS_STACK_WINDOW == false);
+static_assert(c5::context_t::HAS_STACK_WINDOW == false);
+static_assert(c5::STACK_WINDOW_ALIGN == 8u);
+static_assert(c5::RESTRICT_UNPRIVILEGED_CREATE == false);
+
+// ---------------------------------------------------------------------------
+// 2. 最小の正常ベース型 (保護あり / 保護なし / core_num あり)
+// ---------------------------------------------------------------------------
+struct dummy_frame {};
+struct dummy_window {
+  uint32_t rbar = 0;
+  uint32_t rlar = 0;
+};
+struct dummy_ctx_false {
+  static constexpr bool HAS_STACK_WINDOW = false;
+};
+struct dummy_ctx_true {
+  static constexpr bool HAS_STACK_WINDOW = true;
+};
+
+struct valid_protected {
+  using context_t = dummy_ctx_true;
+  using exception_frame_t = dummy_frame;
+  static constexpr bool HAS_OBJECT_PROTECTION = true;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 4u;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = true;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = true;
+  static constexpr grant_access GRANT_ACCESS = grant_access::READ_ONLY;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = false;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
+  static constexpr bool HAS_STACK_WINDOW = true;
+  static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+
+  static dummy_window encode_stack_window(uintptr_t, uintptr_t) { return {}; }
+  static void switch_callee_protection(context_t &, exception_frame_t &, uint32_t, bool) {}
+  static void switch_caller_protection(uint32_t) {}
+  static void set_entry_for_object(exception_frame_t &, uintptr_t, uint32_t) {}
+  static uintptr_t trusted_stack_top() { return 0; }
+  static void set_unprivileged_resume_metadata(exception_frame_t &, uintptr_t, uintptr_t, bool) {}
+};
+static_assert(protection_backend<valid_protected>);
+static_assert(protection_config_ok<valid_protected, true>);
+static_assert(!protection_config_ok<valid_protected, false>);
+
+struct valid_unprotected {
+  using context_t = dummy_ctx_false;
+  using exception_frame_t = dummy_frame;
+  static constexpr bool HAS_OBJECT_PROTECTION = false;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = false;
+  static constexpr grant_access GRANT_ACCESS = grant_access::NONE;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = false;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
+  static constexpr bool HAS_STACK_WINDOW = false;
+  static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+};
+static_assert(protection_backend<valid_unprotected>);
+static_assert(protection_config_ok<valid_unprotected, false>);
+static_assert(!protection_config_ok<valid_unprotected, true>);
+
+struct dummy_cpuid {
+  static uint32_t read() noexcept { return 0; }
+};
+struct valid_core_aware : valid_protected {
+  using core_num = shizuku::basic_core_num<dummy_cpuid>;
+  static void switch_callee_protection(context_t &, exception_frame_t &, uint32_t, bool, core_num) {}
+  static void switch_caller_protection(uint32_t, core_num) {}
+};
+static_assert(protection_backend<valid_core_aware>);
+static_assert(protection_config_ok<valid_core_aware, true>);
+
+// ---------------------------------------------------------------------------
+// 3. 11 項目の各宣言を 1 つ欠いた型と型誤り -> !protection_backend
+// ---------------------------------------------------------------------------
+struct miss_has_prot {
+  using context_t = dummy_ctx_false;
+  using exception_frame_t = dummy_frame;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = false;
+  static constexpr grant_access GRANT_ACCESS = grant_access::NONE;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = false;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
+  static constexpr bool HAS_STACK_WINDOW = false;
+  static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+};
+struct miss_granule {
+  using context_t = dummy_ctx_false;
+  using exception_frame_t = dummy_frame;
+  static constexpr bool HAS_OBJECT_PROTECTION = false;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = false;
+  static constexpr grant_access GRANT_ACCESS = grant_access::NONE;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = false;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
+  static constexpr bool HAS_STACK_WINDOW = false;
+  static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+};
+struct miss_code_range {
+  using context_t = dummy_ctx_false;
+  using exception_frame_t = dummy_frame;
+  static constexpr bool HAS_OBJECT_PROTECTION = false;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = false;
+  static constexpr grant_access GRANT_ACCESS = grant_access::NONE;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = false;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
+  static constexpr bool HAS_STACK_WINDOW = false;
+  static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+};
+struct miss_user_entry {
+  using context_t = dummy_ctx_false;
+  using exception_frame_t = dummy_frame;
+  static constexpr bool HAS_OBJECT_PROTECTION = false;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static constexpr grant_access GRANT_ACCESS = grant_access::NONE;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = false;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
+  static constexpr bool HAS_STACK_WINDOW = false;
+  static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+};
+struct miss_grant_access {
+  using context_t = dummy_ctx_false;
+  using exception_frame_t = dummy_frame;
+  static constexpr bool HAS_OBJECT_PROTECTION = false;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = false;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = false;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
+  static constexpr bool HAS_STACK_WINDOW = false;
+  static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+};
+struct miss_grant_rounds {
+  using context_t = dummy_ctx_false;
+  using exception_frame_t = dummy_frame;
+  static constexpr bool HAS_OBJECT_PROTECTION = false;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = false;
+  static constexpr grant_access GRANT_ACCESS = grant_access::NONE;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
+  static constexpr bool HAS_STACK_WINDOW = false;
+  static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+};
+struct miss_grant_cleared {
+  using context_t = dummy_ctx_false;
+  using exception_frame_t = dummy_frame;
+  static constexpr bool HAS_OBJECT_PROTECTION = false;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = false;
+  static constexpr grant_access GRANT_ACCESS = grant_access::NONE;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = false;
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
+  static constexpr bool HAS_STACK_WINDOW = false;
+  static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+};
+struct miss_window_at_resume {
+  using context_t = dummy_ctx_false;
+  using exception_frame_t = dummy_frame;
+  static constexpr bool HAS_OBJECT_PROTECTION = false;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = false;
+  static constexpr grant_access GRANT_ACCESS = grant_access::NONE;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = false;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
+  static constexpr bool HAS_STACK_WINDOW = false;
+  static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+};
+struct miss_stack_window {
+  using context_t = dummy_ctx_false;
+  using exception_frame_t = dummy_frame;
+  static constexpr bool HAS_OBJECT_PROTECTION = false;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = false;
+  static constexpr grant_access GRANT_ACCESS = grant_access::NONE;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = false;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
+  static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+};
+struct miss_stack_align {
+  using context_t = dummy_ctx_false;
+  using exception_frame_t = dummy_frame;
+  static constexpr bool HAS_OBJECT_PROTECTION = false;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = false;
+  static constexpr grant_access GRANT_ACCESS = grant_access::NONE;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = false;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
+  static constexpr bool HAS_STACK_WINDOW = false;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+};
+struct miss_restrict_create {
+  using context_t = dummy_ctx_false;
+  using exception_frame_t = dummy_frame;
+  static constexpr bool HAS_OBJECT_PROTECTION = false;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = false;
+  static constexpr grant_access GRANT_ACCESS = grant_access::NONE;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = false;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
+  static constexpr bool HAS_STACK_WINDOW = false;
+  static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
+};
+struct wrong_granule_type : valid_unprotected {
+  static constexpr int PROTECTION_GRANULE_BYTES = 0;
+};
+struct mismatch_ctx_stack_window : valid_unprotected {
+  using context_t = dummy_ctx_true;
+};
+
+static_assert(!protection_backend<miss_has_prot>);
+static_assert(!protection_backend<miss_granule>);
+static_assert(!protection_backend<miss_code_range>);
+static_assert(!protection_backend<miss_user_entry>);
+static_assert(!protection_backend<miss_grant_access>);
+static_assert(!protection_backend<miss_grant_rounds>);
+static_assert(!protection_backend<miss_grant_cleared>);
+static_assert(!protection_backend<miss_window_at_resume>);
+static_assert(!protection_backend<miss_stack_window>);
+static_assert(!protection_backend<miss_stack_align>);
+static_assert(!protection_backend<miss_restrict_create>);
+static_assert(!protection_backend<wrong_granule_type>);
+static_assert(!protection_backend<mismatch_ctx_stack_window>);
+
+// ---------------------------------------------------------------------------
+// 4. 必要な関数を 1 つ欠いた型 -> !protection_backend
+// ---------------------------------------------------------------------------
+struct miss_encode_stack {
+  using context_t = dummy_ctx_false;
+  using exception_frame_t = dummy_frame;
+  static constexpr bool HAS_OBJECT_PROTECTION = true;
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 4u;
+  static constexpr bool HAS_OBJECT_CODE_RANGE = false;
+  static constexpr bool HAS_OBJECT_USER_ENTRY = false;
+  static constexpr grant_access GRANT_ACCESS = grant_access::READ_ONLY;
+  static constexpr bool GRANT_ROUNDS_OUTWARD = false;
+  static constexpr bool GRANT_CLEARED_BY_RESUME_FRAME = false;
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = false;
+  static constexpr bool HAS_STACK_WINDOW = false;
+  static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
+  static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static void switch_callee_protection(context_t &, exception_frame_t &, uint32_t, bool) {}
+  static void switch_caller_protection(uint32_t) {}
+};
+struct miss_switch_callee : miss_encode_stack {
+  static dummy_window encode_stack_window(uintptr_t, uintptr_t) { return {}; }
+  static void switch_callee_protection() = delete;
+};
+struct miss_switch_caller : miss_encode_stack {
+  static dummy_window encode_stack_window(uintptr_t, uintptr_t) { return {}; }
+  static void switch_caller_protection() = delete;
+};
+struct miss_entry_fn : valid_protected {
+  static void set_entry_for_object() = delete;
+};
+struct miss_kstack_top_fn : valid_protected {
+  static uintptr_t trusted_stack_top() = delete;
+};
+struct miss_resume_meta_fn : valid_protected {
+  static void set_unprivileged_resume_metadata() = delete;
+};
+struct miss_core_switch_fn : valid_core_aware {
+  static void switch_caller_protection(uint32_t) {}
+  static void switch_caller_protection(uint32_t, core_num) = delete;
+};
+
+static_assert(!protection_backend<miss_encode_stack>);
+static_assert(!protection_backend<miss_switch_callee>);
+static_assert(!protection_backend<miss_switch_caller>);
+static_assert(!protection_backend<miss_entry_fn>);
+static_assert(!protection_backend<miss_kstack_top_fn>);
+static_assert(!protection_backend<miss_resume_meta_fn>);
+static_assert(!protection_backend<miss_core_switch_fn>);
+
+// ---------------------------------------------------------------------------
+// 5. 構成食い違い・禁止組合せ -> !protection_config_ok
+// ---------------------------------------------------------------------------
+struct bad_granule_nonzero : valid_unprotected {
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 4u;
+};
+struct bad_granule_zero : valid_protected {
+  static constexpr uint32_t PROTECTION_GRANULE_BYTES = 0u;
+};
+struct bad_code_no_prot : valid_unprotected {
+  static constexpr bool HAS_OBJECT_CODE_RANGE = true;
+  static uintptr_t trusted_stack_top() { return 0; }
+  static void set_unprivileged_resume_metadata(exception_frame_t &, uintptr_t, uintptr_t, bool) {}
+};
+struct bad_stack_no_prot : valid_unprotected {
+  using context_t = dummy_ctx_true;
+  static constexpr bool HAS_STACK_WINDOW = true;
+};
+struct bad_resume_win_no_prot : valid_unprotected {
+  static constexpr bool OBJECT_WINDOW_AT_RESUME = true;
+};
+struct bad_grant_none_with_prot : valid_protected {
+  static constexpr grant_access GRANT_ACCESS = grant_access::NONE;
+};
+
+static_assert(!protection_config_ok<bad_granule_nonzero, false>);
+static_assert(!protection_config_ok<bad_granule_zero, true>);
+static_assert(!protection_config_ok<bad_code_no_prot, false>);
+static_assert(!protection_config_ok<bad_stack_no_prot, false>);
+static_assert(!protection_config_ok<bad_resume_win_no_prot, false>);
+static_assert(!protection_config_ok<bad_grant_none_with_prot, true>);
+
+} // namespace protection_backend_test_cases
+
+int main() { return 0; }

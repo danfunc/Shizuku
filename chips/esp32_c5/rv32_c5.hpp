@@ -25,6 +25,10 @@ using rv32_c5 = shizuku::chips::esp32_c5::chip::arch_type;
 
 static_assert(shizuku::concepts::arch_requires<rv32_c5>,
               "rv32_c5 must satisfy the arch concept");
+static_assert(shizuku::protection_backend<rv32_c5>,
+              "rv32_c5 must satisfy protection_backend");
+static_assert(shizuku::protection_config_ok<rv32_c5, false>,
+              "rv32_c5 must satisfy protection_config_ok<false>");
 
 } // namespace archs
 } // namespace shizuku

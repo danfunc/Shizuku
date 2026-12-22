@@ -19,6 +19,20 @@ struct host_port {
 using default_arch = shizuku::archs::armv6m<8, 2>;
 using arch = shizuku::archs::armv6m<8, 2, host_port>;
 
+static_assert(shizuku::protection_backend<default_arch>);
+static_assert(shizuku::protection_config_ok<default_arch, true>);
+static_assert(default_arch::HAS_OBJECT_PROTECTION == true);
+static_assert(default_arch::PROTECTION_GRANULE_BYTES == 256u);
+static_assert(default_arch::HAS_OBJECT_CODE_RANGE == false);
+static_assert(default_arch::HAS_OBJECT_USER_ENTRY == false);
+static_assert(default_arch::GRANT_ACCESS == shizuku::grant_access::READ_ONLY);
+static_assert(default_arch::GRANT_ROUNDS_OUTWARD == false);
+static_assert(default_arch::GRANT_CLEARED_BY_RESUME_FRAME == true);
+static_assert(default_arch::OBJECT_WINDOW_AT_RESUME == false);
+static_assert(default_arch::HAS_STACK_WINDOW == false);
+static_assert(default_arch::STACK_WINDOW_ALIGN == 4096u);
+static_assert(default_arch::RESTRICT_UNPRIVILEGED_CREATE == false);
+
 int main() {
   // 既定の armv6m<8, 2> でも encode_* と揃え定数は一致する。
   assert(default_arch::STACK_WINDOW_ALIGN == arch::STACK_WINDOW_ALIGN);
