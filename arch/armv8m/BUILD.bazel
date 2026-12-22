@@ -48,3 +48,9 @@ cc_library(
     }),
     alwayslink = True,
 )
+
+# tests/arm_inplace が host 用の写しを作る (armv8m_resume_epoch_test)。
+exports_files(
+    ["armv8m.hpp"],
+    visibility = ["//tests/arm_inplace:__pkg__"],
+)

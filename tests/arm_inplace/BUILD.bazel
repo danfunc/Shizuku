@@ -216,3 +216,65 @@ cc_test(
         "//arch/armv8m:object_window",
     ],
 )
+
+# host の compiler が受け付けない ARM の inline asm の指定だけを直した写し (中身の C++ は同じ)。
+genrule(
+    name = "armv8m_abi_host",
+    srcs = ["//:internal_headers/shizuku/armv8m_abi.hpp"],
+    outs = ["host_abi/shizuku/armv8m_abi.hpp"],
+    cmd = "sed -e 's/\\\"vfpcc\\\", //g' -e 's/__attribute__((naked, used))/__attribute__((used))/g' $< > $@",
+)
+
+genrule(
+    name = "armv8m_hpp_host",
+    srcs = ["//arch/armv8m:armv8m.hpp"],
+    outs = ["host_abi/armv8m_host.hpp"],
+    cmd = "sed -e 's/\\\"dsb\\\"/\\\"dsb sy\\\"/g' $< > $@",
+)
+
+cc_test(
+    name = "armv8m_resume_epoch_test",
+    srcs = [
+        "armv8m_resume_config/shizuku/config.hpp",
+        "armv8m_resume_epoch_test.cpp",
+        "core_num_test_access.hpp",
+        ":armv8m_abi_host",
+        ":armv8m_hpp_host",
+    ],
+    copts = [
+        "-std=c++20",
+        "-iquote",
+        "$(GENDIR)/tests/arm_inplace/host_abi",
+        "-iquote",
+        "tests/arm_inplace/armv8m_resume_config",
+        "-include",
+        "$(GENDIR)/tests/arm_inplace/host_abi/armv8m_host.hpp",
+    ],
+    defines = ["SHIZUKU_RP2350_SVC_BREAKDOWN=0"],
+    deps = [
+        "//:internal_headers",
+        "//arch/armv8m:headers",
+    ],
+)
+
+# 現行の製品コードでは失敗する再現 (取消しと再開の競合)。直したら manual を外す。
+cc_test(
+    name = "armv8m_resume_grant_race_test",
+    srcs = [
+        "arm_inplace_fixture.hpp",
+        "armv8m_object_window_resume_config/shizuku/config.hpp",
+        "armv8m_resume_grant_race_test.cpp",
+        "core_num_test_access.hpp",
+    ],
+    copts = [
+        "-std=c++20",
+        "-iquote",
+        "tests/arm_inplace/armv8m_object_window_resume_config",
+    ],
+    defines = ["SHIZUKU_RP2350_SVC_BREAKDOWN=0"],
+    tags = ["manual"],
+    deps = [
+        "//:internal_headers",
+        "//arch/armv8m:object_window",
+    ],
+)
