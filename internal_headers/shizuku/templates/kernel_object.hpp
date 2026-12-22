@@ -424,6 +424,42 @@ public:
   template <class Row> uint32_t row_version(const Row &row) const {
     return __atomic_load_n(&row.generation, __ATOMIC_ACQUIRE);
   }
+  // 状態語の構成の呼出し経路が使う view。欄を写さず、使う所で項目から読む。VALID を確かめた後の
+  // 中身は、この例外を抜けるまで猶予期間が不変を保証する。
+  struct entry_view {
+    const method_descriptor_entry &entry;
+    uint32_t id() const { return entry.callee; }
+    object_kind kind() const { return object_kind(entry.attributes & DESCRIPTOR_KIND_MASK); }
+    uint32_t parent_handler_object() const { return entry.parent_handler_object; }
+    const uintptr_t &parent_handler_entry() const { return entry.parent_handler_entry; }
+    uint32_t instance_generation() const { return entry.instance_generation; }
+    bool privileged() const { return (entry.attributes & DESCRIPTOR_PRIVILEGED) != 0; }
+    uintptr_t region_base() const { return entry.region_base; }
+    uintptr_t region_limit() const { return entry.region_limit; }
+    bool native_route() const { return (entry.attributes & DESCRIPTOR_NATIVE_ROUTE) != 0; }
+  };
+  // entry は error が OK のときだけ読める。
+  struct descriptor_lookup {
+    object_error error;
+    entry_view view;
+  };
+  // 順序: index / 持ち主の範囲 (BAD) → 状態 (REVOKED は STALE、他は BAD) → 持ち主の世代 (STALE)。
+  [[gnu::always_inline]] inline descriptor_lookup find_descriptor(
+      uint32_t caller_id, uint32_t index, uint32_t caller_generation) const {
+    if (index >= METHOD_DESCRIPTOR_CAPACITY || caller_id >= OBJECT_COUNT_T)
+      return {object_error::BAD_DESCRIPTOR, {m_descriptors[0][0]}};
+    const auto &desc = m_descriptors[caller_id][index];
+    // acquire: 対は publish_descriptor の release store。VALID を見たら中身も揃っている。
+    // 中身の書換えは猶予期間の後だけなので、この例外を抜けるまで変わらない。
+    const uint32_t state = __atomic_load_n(&desc.state, __ATOMIC_ACQUIRE);
+    if (state != DESCRIPTOR_VALID)
+      return {state == DESCRIPTOR_REVOKED ? object_error::STALE_DESCRIPTOR
+                                          : object_error::BAD_DESCRIPTOR,
+              {desc}};
+    if (desc.owner_generation != caller_generation)
+      return {object_error::STALE_DESCRIPTOR, {desc}};
+    return {object_error::OK, {desc}};
+  }
   // 記述子の引きと検査 (index・持ち主の世代・呼び先の version)。
   // 順序: index / 持ち主の範囲 (BAD) → seq 奇数 (STALE) → 無効 (BAD) → 持ち主の世代 (STALE) → 呼び先の version (STALE)。
   // 呼び先の行を読むのは version の 1 語だけ (種別・窓などは項目の写しを使う)。
@@ -437,17 +473,10 @@ public:
     if (index >= METHOD_DESCRIPTOR_CAPACITY || caller_id >= OBJECT_COUNT_T)
       return object_error::BAD_DESCRIPTOR;
     if constexpr (DIRECT_DESCRIPTORS) {
-      const auto &desc = m_descriptors[caller_id][index];
-      // acquire: 対は publish_descriptor の release store。VALID を見たら中身も揃っている。
-      // 中身の書換えは猶予期間の後だけなので、この例外を抜けるまで変わらない。
-      const uint32_t state = __atomic_load_n(&desc.state, __ATOMIC_ACQUIRE);
-      if (state != DESCRIPTOR_VALID)
-        return state == DESCRIPTOR_REVOKED ? object_error::STALE_DESCRIPTOR
-                                           : object_error::BAD_DESCRIPTOR;
-      if (desc.owner_generation != caller_generation)
-        return object_error::STALE_DESCRIPTOR;
-      copy_descriptor(desc, out);
-      return object_error::OK;
+      const descriptor_lookup found = find_descriptor(caller_id, index, caller_generation);
+      if (found.error == object_error::OK)
+        copy_descriptor(found.view.entry, out);
+      return found.error;
     }
     if (!snapshot_descriptor(caller_id, index, out))
       return object_error::STALE_DESCRIPTOR;

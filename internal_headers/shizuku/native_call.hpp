@@ -422,9 +422,39 @@ template <class A, class Frame>
   }
 }
 
+// 入場が読む呼び先の形。行から作った callee_view はメンバを持ち、記述子の entry_view は
+// 使う所で項目を読む関数を持つ。
+template <class View> [[gnu::always_inline]] inline auto view_id(const View &view) {
+  if constexpr (requires { view.entry; }) return view.id(); else return view.id;
+}
+template <class View> [[gnu::always_inline]] inline auto view_kind(const View &view) {
+  if constexpr (requires { view.entry; }) return view.kind(); else return view.kind;
+}
+template <class View> [[gnu::always_inline]] inline auto view_parent_handler_object(const View &view) {
+  if constexpr (requires { view.entry; }) return view.parent_handler_object(); else return view.parent_handler_object;
+}
+template <class View> [[gnu::always_inline]] inline auto view_parent_handler_entry(const View &view) {
+  if constexpr (requires { view.entry; }) return view.parent_handler_entry(); else return view.parent_handler_entry;
+}
+template <class View> [[gnu::always_inline]] inline auto view_instance_generation(const View &view) {
+  if constexpr (requires { view.entry; }) return view.instance_generation(); else return view.instance_generation;
+}
+template <class View> [[gnu::always_inline]] inline auto view_privileged(const View &view) {
+  if constexpr (requires { view.entry; }) return view.privileged(); else return view.privileged;
+}
+template <class View> [[gnu::always_inline]] inline auto view_region_base(const View &view) {
+  if constexpr (requires { view.entry; }) return view.region_base(); else return view.region_base;
+}
+template <class View> [[gnu::always_inline]] inline auto view_region_limit(const View &view) {
+  if constexpr (requires { view.entry; }) return view.region_limit(); else return view.region_limit;
+}
+
 template <class K, class View>
 [[gnu::always_inline]] inline bool callee_native_route(const K &kernel, const View &view) {
-  if constexpr (requires { view.native_route; }) {
+  if constexpr (requires { view.entry; }) {
+    (void)kernel;
+    return view.native_route();
+  } else if constexpr (requires { view.native_route; }) {
     (void)kernel;
     return view.native_route;
   } else {
@@ -441,10 +471,10 @@ template <class K, class View>
 //   入れなかったとき (BAD_REQUEST / NO_STACK) は何も書かない。
 // 入場の本体。呼び先の形 (view: 種別・親ハンドラ・窓・特権・instance 世代) は CALL_METHOD が行から、
 // 方法記述子の直接 call が項目の前計算から渡す。どちらも同じ書き出し (台帳段・入口フレーム) になる。
-template <class K, class KObj>
+template <class K, class KObj, class View>
 [[gnu::always_inline]] inline kernel_error enter_in_place(
     K &kernel, typename K::THREAD &thread, typename K::CONTEXT &context,
-    const typename KObj::callee_view &view, uintptr_t entry_pc, uint8_t via,
+    const View &view, const uintptr_t &entry_pc, uint8_t via,
     core_arg_t<typename K::ARCH> core) {
   using A = typename K::ARCH;
   static_assert(templates::call_in_place_of<typename K::CONTEXT>() == arch_call_in_place<A>(),
@@ -461,7 +491,8 @@ template <class K, class KObj>
         (void)kernel;
         return view.native_call_denied;
       } else {
-        return view.kind == object_kind::KERNEL_OBJECT || view.id == kernel.svc_handler_object();
+        return view_kind(view) == object_kind::KERNEL_OBJECT ||
+               view_id(view) == kernel.svc_handler_object();
       }
     };
     if (via != K::LEDGER_DESCRIPTOR_CALL && is_native_call_denied())
@@ -478,7 +509,7 @@ template <class K, class KObj>
     // U callee の窓を開く (窓を持つのは U callee の段だけ)。全検査の後で状態を変える。
     // 特権 caller が外側の U 窓の中にいる (depth != 0 かつ u_depth != 0) なら、戻りで外側の窓を復元できないので断る。
     if constexpr (K::THREAD::HAS_STACK_WINDOW) {
-      if (!view.privileged) {
+      if (!view_privileged(view)) {
         if (A::context_privileged(context) && stack.depth != 0 && thread.stk.u_depth != 0)
           return kernel_error::NO_STACK;
         if ((thread.stk.stack_lo != 0 || thread.stk.stack_hi != 0) &&
@@ -495,29 +526,29 @@ template <class K, class KObj>
     typename K::FRAME &frame = *context.sp;
     {
       auto *record = stack_record_push<A>(thread, context, frame, return_sp, via, depth);
-      record->object = (uint16_t)view.id;
-      record->handler_object = (uint16_t)view.parent_handler_object;
-      record->handler_entry = view.parent_handler_entry;
-      record->kind = (uint8_t)view.kind;
-      record->generation = view.instance_generation;
+      record->object = (uint16_t)view_id(view);
+      record->handler_object = (uint16_t)view_parent_handler_object(view);
+      record->handler_entry = view_parent_handler_entry(view);
+      record->kind = (uint8_t)view_kind(view);
+      record->generation = view_instance_generation(view);
       stack.call_count = stack.call_count + 1;
       stack.call_top_rec = reinterpret_cast<uintptr_t>(record);
       thread.native_route = callee_native_route(kernel, view);
-      set_callee_entry<A>(frame, entry_pc, view.id);
+      set_callee_entry<A>(frame, entry_pc, view_id(view));
     }
-    A::set_priv(context, view.privileged);
-    A::set_region_window(context, view.region_base, view.region_limit);
+    A::set_priv(context, view_privileged(view));
+    A::set_region_window(context, view_region_base(view), view_region_limit(view));
     if constexpr (A::HAS_OBJECT_PROTECTION && !A::OBJECT_WINDOW_AT_RESUME) {
       if constexpr (arch_has_core_num<A>) {
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
         svc_inline_cnt::begin_mpu(core.index(), false);
 #endif
-        A::switch_callee_protection(context, frame, view.id, view.privileged, core);
+        A::switch_callee_protection(context, frame, view_id(view), view_privileged(view), core);
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
         svc_inline_cnt::end_mpu(core.index());
 #endif
       } else {
-        A::switch_callee_protection(context, frame, view.id, view.privileged);
+        A::switch_callee_protection(context, frame, view_id(view), view_privileged(view));
       }
     } else {
       (void)core;
@@ -622,6 +653,13 @@ requires (!arch_has_core_num<typename K::ARCH>)
   call_method_in_place<K, KObj>(kernel, thread, context, kobj, no_core{});
 }
 
+template <class KObj> constexpr bool direct_descriptors() {
+  if constexpr (requires { KObj::DIRECT_DESCRIPTORS; })
+    return KObj::DIRECT_DESCRIPTORS;
+  else
+    return false;
+}
+
 // CALL_METHOD_DESCRIPTOR (33): a1 = 記述子の index, a2..a7 = 呼び先の引数 6 個 (a0..a5 へ渡る)。
 //   trap 内で表の錠 (table_lock) は取らない。猶予期間のある構成は状態語を 1 回読むだけで、
 //   seqlock も再試行も無い (kernel_object.hpp の resolve_method_descriptor)。
@@ -640,18 +678,30 @@ template <class K, class KObj>
     const uint32_t caller_generation = thread.identity_generation();
     const uint32_t index = (uint32_t)A::arg(frame, 1);
 
-    // 検査は resolve_method_descriptor に 1 つ (順序: BAD_DESCRIPTOR / STALE_DESCRIPTOR)。
-    typename KObj::descriptor_snapshot desc;
-    const object_error found =
-        kobj.resolve_method_descriptor(caller_id, index, caller_generation, desc);
+    const auto enter = [&](const auto &view, const uintptr_t &entry_pc)
+        __attribute__((always_inline)) {
+      return enter_in_place<K, KObj>(kernel, thread, context, view, entry_pc,
+                                     K::LEDGER_DESCRIPTOR_CALL, core);
+    };
+    // 検査の順序は BAD_DESCRIPTOR / STALE_DESCRIPTOR (kernel_object.hpp)。
+    object_error found;
+    kernel_error entered = kernel_error::OK;
+    if constexpr (direct_descriptors<KObj>()) {
+      // 状態語の構成: 項目を写さず、入場が使う所で直に読む。
+      const auto lookup = kobj.find_descriptor(caller_id, index, caller_generation);
+      found = lookup.error;
+      if (found == object_error::OK)
+        entered = enter(lookup.view, lookup.view.entry.target_entry);
+    } else {
+      typename KObj::descriptor_snapshot desc;
+      found = kobj.resolve_method_descriptor(caller_id, index, caller_generation, desc);
+      if (found == object_error::OK)
+        entered = enter(desc.view, desc.target_entry);
+    }
     if (found != object_error::OK) {
       A::set_result(frame, (uintptr_t)found, 0);
       return false;
     }
-
-    // 読んだ値から入場する。
-    const kernel_error entered = enter_in_place<K, KObj>(
-        kernel, thread, context, desc.view, desc.target_entry, K::LEDGER_DESCRIPTOR_CALL, core);
 
     if (entered != kernel_error::OK) {
       A::set_result(frame, (uintptr_t)(entered == kernel_error::NO_STACK

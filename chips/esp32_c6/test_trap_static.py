@@ -418,14 +418,17 @@ call_desc_wrapper = nc.split('inline void call_descriptor_in_place(')[1].split('
 assert 'try_call_descriptor_in_place<K, KObj>(kernel, thread, context, kobj, core)' in call_desc_wrapper
 assert 'row' not in call_desc and 'kobj.row_id' not in call_desc and 'callee_row' not in call_desc
 assert 'enter_in_place<K, KObj>(' in call_desc
+assert 'kobj.find_descriptor(caller_id, index, caller_generation)' in call_desc
 assert 'kobj.resolve_method_descriptor(caller_id, index, caller_generation, desc)' in call_desc
 # 猶予期間のある構成の引きは状態語の acquire を 1 回だけ行い、VALID を確かめてから中身を読む。
 resolve = ko.split('inline object_error resolve_method_descriptor(')[1].split('inline bool snapshot_descriptor(')[0]
-direct = resolve.split('if constexpr (DIRECT_DESCRIPTORS) {')[1].split('if (!snapshot_descriptor')[0]
+direct = ko.split('inline descriptor_lookup find_descriptor(')[1].split('inline object_error resolve_method_descriptor(')[0]
 assert direct.count('__atomic_load_n(&desc.state, __ATOMIC_ACQUIRE)') == 1
-assert direct.index('__atomic_load_n(&desc.state') < direct.index('desc.owner_generation') < direct.index('copy_descriptor(desc, out)')
+assert direct.index('__atomic_load_n(&desc.state') < direct.index('desc.owner_generation') < direct.index('return {object_error::OK')
+assert 'find_descriptor(caller_id, index, caller_generation)' in resolve
 # 呼出し経路は呼び先の行を読まない (版照合も seqlock も無い)。
 assert 'object_version' not in direct and 'm_objects' not in direct and 'read_begin' not in direct
+assert 'while' not in direct and 'for ' not in direct and 'table_lock' not in direct
 assert 'while' not in resolve and 'for ' not in resolve and 'table_lock' not in resolve
 # trap 内の desc call 経路に表の錠 (table_lock) や LR/SC (cas32)、後方分岐の再試行ループが無いこと
 assert 'table_lock' not in call_desc and 'table_unlock' not in call_desc
