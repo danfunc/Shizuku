@@ -21,6 +21,7 @@ cc_binary(
         "//arch/x86_64:boot_info",
         "//arch/x86_64:entry",
         "//arch/x86_64:gdt",
+        "//arch/x86_64:idt",
         "//arch/x86_64:serial_com1",
     ],
 )

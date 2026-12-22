@@ -3,6 +3,7 @@
 
 #include "arch/x86_64/boot_info.h"
 #include "arch/x86_64/gdt.hpp"
+#include "arch/x86_64/idt.hpp"
 #include "arch/x86_64/serial_com1.hpp"
 #include "boards/x86_64_qemu/isa_debug_exit.hpp"
 
@@ -12,7 +13,12 @@ namespace {
 
 namespace com1 = shizuku::arch::x86_64::com1;
 namespace gdt = shizuku::arch::x86_64::gdt;
+namespace idt = shizuku::arch::x86_64::idt;
 namespace qemu = shizuku::boards::x86_64_qemu;
+
+[[noreturn]] void on_fatal_exception() {
+    qemu::exit_qemu(qemu::kQemuExitFailureCode);
+}
 
 [[noreturn]] void fail_boot(const char* msg) {
     com1::write_str("SHIZUKU_STAGE_A_FAIL: ");
@@ -130,6 +136,13 @@ extern "C" [[noreturn]] void shizuku_x86_64_kmain(
     com1::write_hex64(gdt::rsp0());
     com1::write_str(" ist1_top=");
     com1::write_hex64(ist1.top);
+    com1::write_str("\n");
+
+    idt::set_fatal_handler(on_fatal_exception);
+    idt::init();
+    asm volatile("int3");
+    com1::write_str("idt: ready bp_count=");
+    com1::write_dec64(idt::breakpoint_count());
     com1::write_str("\n");
 
     com1::write_str("SHIZUKU_STAGE_A_PASS\n");
