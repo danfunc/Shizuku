@@ -171,10 +171,9 @@ build:bench_opt_o3 --per_file_copt=^source/(kernel|kernel_object|cpu_manager|sel
 build:revoke_stress --config=rp2350_pico2_w
 build:revoke_stress --copt=-DSHIZUKU_REVOKE_STRESS=1
 build:revoke_stress --copt=-DSHIZUKU_REVOKE_STRESS_MARKS=1
-# 印なし・監査なし (製品の経路に何も足さない版)。
+# 印なし (製品の経路に観測を足さない版。記述子の監査は製品の既定のまま)。
 build:revoke_stress_nomark --config=rp2350_pico2_w
 build:revoke_stress_nomark --copt=-DSHIZUKU_REVOKE_STRESS=1
-build:revoke_stress_nomark --copt=-USHIZUKU_DESCRIPTOR_AUDIT
 
 test --platforms=@platforms//host
 

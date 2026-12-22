@@ -17,6 +17,9 @@
 #include "shizuku/selftest.hpp"
 #include "hardware/structs/watchdog.h"
 #include "hardware/watchdog.h"
+#ifndef SHIZUKU_REVOKE_STRESS_MARKS
+#define SHIZUKU_REVOKE_STRESS_MARKS 0
+#endif
 #if SHIZUKU_REVOKE_STRESS_MARKS
 #include "shizuku/revoke_stress_marks.hpp"
 #endif
