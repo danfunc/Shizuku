@@ -561,11 +561,13 @@ cc_library(
 cc_library(
     name = "shizuku_kernel_x86_64",
     srcs = KERNEL_SRCS + KERNEL_OBJECT_SRCS + [
+        "source/selftest/call_ladder.cpp",
         "//arch/x86_64:trap.cpp",
         "//arch/x86_64:trap.S",
         "//boards/x86_64_qemu:board.cpp",
         "//boards/x86_64_qemu:early_boot.cpp",
         "//boards/x86_64_qemu:freestanding_heap.cpp",
+        "//boards/x86_64_qemu:selftest_runner.cpp",
     ],
     alwayslink = True,
     target_compatible_with = ["@platforms//cpu:x86_64"],
