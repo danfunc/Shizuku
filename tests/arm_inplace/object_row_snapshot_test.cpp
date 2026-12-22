@@ -1,5 +1,6 @@
 #include <cassert>
 #include <cstdint>
+#include <type_traits>
 #include "shizuku/templates/kernel_object.hpp"
 
 struct mock_arch {
@@ -32,6 +33,17 @@ struct dispatcher_test_access {
     target.region_base = 0x1000;
     target.region_limit = 0x2000;
     target.instance_generation = 7;
+  }
+  // GRANT_REGION が行へ書く 2 欄と同じものを書く (handler.cpp は host で link できない)。
+  static void set_grant(objects &o, unsigned id, uintptr_t base, uintptr_t limit) {
+    o.m_objects[id].region_base = base;
+    o.m_objects[id].region_limit = limit;
+  }
+  static bool publish(objects &o, unsigned callee) {
+    return o.publish_descriptor(o.m_descriptors[1][0], callee, 0x1000, 0);
+  }
+  static bool snapshot(objects &o, objects::descriptor_snapshot &out) {
+    return o.snapshot_descriptor(1, 0, out);
   }
   static void set_kernel_role(objects &o, unsigned id, bool role) {
     o.m_objects[id].kernel_role = role;
@@ -69,6 +81,21 @@ int main() {
   assert(result.view.parent_handler_entry == 0x12345678);
   assert(result.view.privileged);
   assert(result.view.region_base == 0x1000 && result.view.region_limit == 0x2000);
+  // 貸与窓の番地は uintptr_t のまま運ぶ: 64bit host の 4GiB 超が行・戻りの窓・記述子で切れない。
+  static_assert(std::is_same_v<decltype(result.view.region_base), uintptr_t>);
+  static_assert(std::is_same_v<decltype(result.view.region_limit), uintptr_t>);
+  const uintptr_t high = sizeof(uintptr_t) == 8 ? static_cast<uintptr_t>(0x123456789000ull)
+                                                : static_cast<uintptr_t>(0x20010000u);
+  access::set_grant(o, 2, high, high + 0x100);
+  result = o.resolve_method_view(2, 0, 1, error, entry);
+  assert(result.found && result.view.region_base == high && result.view.region_limit == high + 0x100);
+  const auto lent = o.return_region(2);
+  assert(lent.base == high && lent.limit == high + 0x100);
+  assert(access::publish(o, 2));
+  objects::descriptor_snapshot described{};
+  assert(access::snapshot(o, described));
+  assert(described.view.region_base == high && described.view.region_limit == high + 0x100);
+  access::set_grant(o, 2, 0x1000, 0x2000);
   // Privilege is derived from flags in the same validated target-row snapshot.
   access::flags(o, 2, shizuku::OBJECT_UNPRIVILEGED);
   result = o.resolve_method_view(2, 0, 1, error, entry);

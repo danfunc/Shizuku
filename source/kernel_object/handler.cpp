@@ -53,8 +53,8 @@ uintptr_t KERNEL_OBJECT::create_object(uintptr_t, uintptr_t, uintptr_t,
                                        object_error &);
 template <> uint32_t KERNEL_OBJECT::object_protection(uintptr_t) const;
 template <> uint32_t KERNEL_OBJECT::object_affinity(uintptr_t) const;
-template <> uint32_t KERNEL_OBJECT::object_region_base(uintptr_t) const;
-template <> uint32_t KERNEL_OBJECT::object_region_limit(uintptr_t) const;
+template <> uintptr_t KERNEL_OBJECT::object_region_base(uintptr_t) const;
+template <> uintptr_t KERNEL_OBJECT::object_region_limit(uintptr_t) const;
 template <>
 uintptr_t KERNEL_OBJECT::grant_region(uintptr_t, uintptr_t, uintptr_t,
                                       object_error &);
@@ -588,10 +588,10 @@ uintptr_t KERNEL_OBJECT::set_object_affinity(uintptr_t id, uintptr_t cores,
   return 1;
 }
 
-template <> SHIZUKU_HOT SHIZUKU_SVC_RAM uint32_t KERNEL_OBJECT::object_region_base(uintptr_t id) const {
+template <> SHIZUKU_HOT SHIZUKU_SVC_RAM uintptr_t KERNEL_OBJECT::object_region_base(uintptr_t id) const {
   return row_load(m_objects[id].region_base);
 }
-template <> SHIZUKU_HOT SHIZUKU_SVC_RAM uint32_t KERNEL_OBJECT::object_region_limit(uintptr_t id) const {
+template <> SHIZUKU_HOT SHIZUKU_SVC_RAM uintptr_t KERNEL_OBJECT::object_region_limit(uintptr_t id) const {
   return row_load(m_objects[id].region_limit);
 }
 
@@ -634,8 +634,8 @@ uintptr_t KERNEL_OBJECT::grant_region(uintptr_t target, uintptr_t base,
     error = object_error::BAD_OBJECT;
     return 0;
   }
-  row_store(m_objects[target].region_base, (uint32_t)base);
-  row_store(m_objects[target].region_limit, (uint32_t)limit);
+  row_store(m_objects[target].region_base, base);
+  row_store(m_objects[target].region_limit, limit);
   __atomic_store_n(&m_objects[target].generation, generation + 1u, __ATOMIC_RELEASE);
   row_write_end(m_objects[target]);
   return 1;

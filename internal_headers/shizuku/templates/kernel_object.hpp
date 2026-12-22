@@ -206,8 +206,8 @@ private:
     method_t methods[METHOD_COUNT];
     // ★flags と違い、こちらは生成後に変わる (GRANT_REGION で書き換わる)。
     //   軸 B (Q8)。0/0 = 窓なし。
-    uint32_t region_base;
-    uint32_t region_limit;
+    uintptr_t region_base;
+    uintptr_t region_limit;
     volatile uint32_t generation;
     volatile uint32_t instance_generation;
     uint32_t seq;
@@ -283,8 +283,8 @@ public:
     uintptr_t parent_handler_entry;
     uint32_t instance_generation;
     bool privileged;
-    uint32_t region_base;
-    uint32_t region_limit;
+    uintptr_t region_base;
+    uintptr_t region_limit;
     bool native_route;
     bool native_call_denied = false;
   };
@@ -296,8 +296,8 @@ public:
     uint32_t parent_handler_object;
     uintptr_t parent_handler_entry;
     uint32_t instance_generation;
-    uint32_t region_base;
-    uint32_t region_limit;
+    uintptr_t region_base;
+    uintptr_t region_limit;
     bool native_route;
   };
   // 方法記述子 (caller が callee を呼ぶ入口)。呼出しに要る値は作成 (publish_descriptor) が
@@ -324,8 +324,8 @@ public:
     uint32_t owner_generation;
     uint32_t target_generation;
     uint32_t instance_generation;
-    uint32_t region_base;
-    uint32_t region_limit;
+    uintptr_t region_base;
+    uintptr_t region_limit;
     uint8_t callee;
     uint8_t parent_handler_object;
     uint8_t attributes;
@@ -484,7 +484,7 @@ public:
       for (unsigned attempt = 0; attempt < 3; ++attempt) {
         const uint32_t before = sequence_snapshot::read_begin(row.seq);
         if (before & 1u) continue;
-        const uint32_t limit = sequence_snapshot::load(row.region_limit);
+        const uintptr_t limit = sequence_snapshot::load(row.region_limit);
         if constexpr (ClosedFastPath) {
           if (limit == 0) {
             if (sequence_snapshot::read_end(row.seq, before)) return {0, 0};
@@ -492,7 +492,7 @@ public:
           }
         }
         const bool created = sequence_snapshot::load(row.created);
-        const uint32_t base = sequence_snapshot::load(row.region_base);
+        const uintptr_t base = sequence_snapshot::load(row.region_base);
         if (!sequence_snapshot::read_end(row.seq, before)) continue;
         return created ? region_window{base, limit} : region_window{0, 0};
       }
@@ -655,8 +655,8 @@ public:
       const object_kind tkind = load(trow.kind);
       const uint32_t thandler_obj = load(trow.parent_handler_object);
       const uintptr_t thandler_entry = load(trow.parent_handler_entry);
-      const uint32_t tregion_base = load(trow.region_base);
-      const uint32_t tregion_limit = load(trow.region_limit);
+      const uintptr_t tregion_base = load(trow.region_base);
+      const uintptr_t tregion_limit = load(trow.region_limit);
       const uint32_t tinstance_gen = load(trow.instance_generation);
       const bool tnative_route = load(trow.native_route);
       const uint8_t tnative_call_flags = load(trow.native_call_flags);
@@ -845,8 +845,8 @@ private:
   uint32_t object_affinity(uintptr_t id) const;
   // ★軸 B (Q8)。呼び出し元ではなく**対象オブジェクトの性質**として引く —
   //   object_protection/object_affinity と同じ形。
-  uint32_t object_region_base(uintptr_t id) const;
-  uint32_t object_region_limit(uintptr_t id) const;
+  uintptr_t object_region_base(uintptr_t id) const;
+  uintptr_t object_region_limit(uintptr_t id) const;
   // そのオブジェクトの**種別**。カーネルは台帳を持たないので、CALL / SPAWN の
   // たびにここから引いて申告する (どの ID が何の役かを知っているのはこちらだけ)。
   object_kind object_kind_of(uintptr_t id) const {
