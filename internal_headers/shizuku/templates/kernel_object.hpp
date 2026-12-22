@@ -985,6 +985,10 @@ private:
   friend KERNEL;
   // Caller holds the object table lock across both row updates and registration.
   void set_native_handler_denial(uint32_t id, bool registered);
+  bool native_handler_denied(uint32_t id) const {
+    return id < OBJECT_COUNT_T &&
+           (row_load(m_objects[id].native_call_flags) & ROW_FLAG_NATIVE_CALL_DENIED) != 0;
+  }
 
   // The compatibility probe inspects a suspended thread's private ledger
   // shape without exposing that inspection through the object API.

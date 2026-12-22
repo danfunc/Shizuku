@@ -327,5 +327,30 @@ int main() {
   assert(waits == 1 && kernel_instance.svc_handler_object() == B);
   assert(access::resolve(APP, 6) == STALE && access::consistent());
 
+  // 付替えの猶予期間中 (錠の外) に状態が変わる。取り直した後で確かめ直し、拒否の旗と
+  // handler の ID が食い違わないこと。
+  const auto denied = [](uint32_t id) {
+    return (access::row(id).native_call_flags & KERNEL_OBJECT::ROW_FLAG_NATIVE_CALL_DENIED) != 0;
+  };
+  // (1) 別の付替えが割り込んで先に終わる。
+  at_wait = [] { at_wait = nullptr; kernel_instance.set_object_handler(0x42050000u, OWNER); };
+  kernel_instance.set_object_handler(0x42050000u, A);
+  assert(at_wait == nullptr && kernel_instance.svc_handler_object() == A);
+  assert(denied(A) && !denied(OWNER) && !denied(B) && access::consistent());
+  // (2) 新しい handler の行が差し替えられ、その新しい行への記述子まで作られる。
+  static uint32_t raced;
+  at_wait = [] {
+    at_wait = nullptr;
+    object_error error{};
+    assert(access::replace(B) == B);
+    raced = access::create(B, error);
+    assert(error == object_error::OK);
+  };
+  waits = 0;
+  kernel_instance.set_object_handler(0x42050000u, B);
+  assert(at_wait == nullptr && kernel_instance.svc_handler_object() == B);
+  assert(denied(B) && !denied(A));
+  assert(access::resolve(APP, raced) == STALE && access::consistent());
+
   std::puts("descriptor_revoke_test: PASS");
 }

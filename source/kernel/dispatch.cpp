@@ -185,15 +185,23 @@ template <> void KERNEL::set_object_handler(uintptr_t entry_pc,
   // Publish the new denial before changing the handler, and clear the old one
   // afterwards. Lock-free CALL_METHOD can see both rows denied during the switch.
   kernel_object_instance.table_lock();
-  const uint32_t previous_object = m_object_svc_handler_object;
-  if (previous_object != object_id) {
+  uint32_t previous_object = m_object_svc_handler_object;
+  while (previous_object != object_id) {
     kernel_object_instance.set_native_handler_denial(object_id, true);
+    if constexpr (!KERNEL_OBJECT::DIRECT_DESCRIPTORS)
+      break;
     // 新しい handler を公開する前に、取り消した記述子の呼出しが抜けるのを待つ (錠の外で)。
-    if constexpr (KERNEL_OBJECT::DIRECT_DESCRIPTORS) {
-      kernel_object_instance.table_unlock();
-      KERNEL_OBJECT::grace_period<KERNEL_OBJECT::DIRECT_DESCRIPTORS>::synchronize();
-      kernel_object_instance.table_lock();
-    }
+    kernel_object_instance.table_unlock();
+    KERNEL_OBJECT::grace_period<KERNEL_OBJECT::DIRECT_DESCRIPTORS>::synchronize();
+    kernel_object_instance.table_lock();
+    // 錠を外した間に別の付替えや対象の CREATE_OBJECT(REPLACE) が入ると、旧 handler の ID も
+    // 拒否の旗も古くなる。どちらも変わっていないときだけ公開し、変わっていたらやり直す。
+    const uint32_t current = m_object_svc_handler_object;
+    const bool unchanged = current == previous_object &&
+                           kernel_object_instance.native_handler_denied(object_id);
+    previous_object = current;
+    if (unchanged)
+      break;
   }
   m_object_svc_handler = entry_pc;
   m_object_svc_handler_object = object_id;
