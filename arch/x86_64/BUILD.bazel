@@ -95,3 +95,9 @@ cc_library(
         ":trap_frame",
     ],
 )
+
+cc_library(
+    name = "cxx_headers_check",
+    srcs = ["cxx_headers_check.cpp"],
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+)

@@ -1,0 +1,32 @@
+#ifndef SHIZUKU_X86_64_FREESTANDING_CONCEPTS_
+#define SHIZUKU_X86_64_FREESTANDING_CONCEPTS_
+
+#include <type_traits>
+
+namespace std {
+
+namespace detail {
+template <class T, class U>
+concept same_as_impl = is_same_v<T, U>;
+}  // namespace detail
+
+template <class T, class U>
+concept same_as = detail::same_as_impl<T, U> && detail::same_as_impl<U, T>;
+
+template <class From, class To>
+concept convertible_to =
+    is_convertible_v<From, To> &&
+    requires { static_cast<To>(declval<From>()); };
+
+template <class T>
+concept integral = is_integral_v<T>;
+
+template <class T>
+concept signed_integral = integral<T> && is_signed_v<T>;
+
+template <class T>
+concept unsigned_integral = integral<T> && !signed_integral<T>;
+
+}  // namespace std
+
+#endif  // SHIZUKU_X86_64_FREESTANDING_CONCEPTS_
