@@ -1,6 +1,7 @@
 // Unit test for static native-vs-objectland route classification and entry
 // branching (API 2/4/33 direct route, kernel_object exclusion, objectland raw
 // SVC fallback to generic/dispatch, and cross-boundary unwind).
+#include "boards/x86_64_qemu/selftest_setup.hpp"
 #include "shizuku/kernel.hpp"
 #include "shizuku/kernel_object.hpp"
 #include "shizuku/native_call.hpp"
@@ -45,6 +46,23 @@ struct dispatcher_test_access {
   static bool native_call_denied(uint32_t id) {
     return (kernel_object_instance.m_objects[id].native_call_flags &
             KERNEL_OBJECT::ROW_FLAG_NATIVE_CALL_DENIED) != 0;
+  }
+
+  static object_error create(uint32_t id, uintptr_t entry, uintptr_t flags) {
+    object_error error{};
+    kernel_object_instance.create_object(id, entry, flags, error);
+    return error;
+  }
+
+  static object_error grant(uint32_t target, uintptr_t base, uintptr_t limit) {
+    object_error error{};
+    kernel_object_instance.grant_region(target, base, limit, error);
+    return error;
+  }
+
+  static object_error call_authority(uint32_t caller, uint32_t target) {
+    call_request request{};
+    return kernel_object_instance.method_call_request(target, 0, caller, request);
   }
 
   static object_error create_descriptor_error(uint32_t id) {
@@ -159,6 +177,49 @@ static uint32_t count_dispatch_frames(const KERNEL::THREAD &t) {
   return n;
 }
 
+// The setup of the x86_64 D4/D5 selftests, in their order, against the real
+// handler.cpp. ESP32-C6 and x86_64 share the create policy
+// (RESTRICT_UNPRIVILEGED_CREATE); windows are arch code and are not covered.
+template <class Become>
+static void check_x86_setup(const x86_64_selftest::object_set &o, Become become) {
+  namespace setup = x86_64_selftest;
+  constexpr uint32_t ROOT = KERNEL_OBJECT::ROOT_OBJECT;
+  constexpr uintptr_t ENTRY = 0x42070000u;
+  for (uint32_t i = 0; i < setup::kSetupSteps; ++i) {
+    const auto step = setup::setup_step(o, i);
+    const uint32_t creator = step.creator == setup::kBySelftest ? ROOT : step.creator;
+    if (creator != ROOT) {
+      assert(access::call_authority(ROOT, creator) == object_error::OK);
+    }
+    become(creator);
+    const auto error = access::create(step.id, ENTRY, step.flags);
+    std::printf("setup step %u: creator %u object %u flags 0x%lx -> %u\n", i, creator,
+                step.id, static_cast<unsigned long>(step.flags), static_cast<unsigned>(error));
+    assert(error == object_error::OK);
+  }
+  // The calls the two stages make.
+  assert(access::call_authority(ROOT, o.p) == object_error::OK);
+  assert(access::call_authority(ROOT, o.a) == object_error::OK);
+  assert(access::call_authority(o.p, o.c) == object_error::OK);
+  assert(access::call_authority(o.c, o.p) == object_error::OK);
+  assert(access::call_authority(o.a, o.b) == object_error::OK);
+  assert(access::call_authority(o.b, o.a) == object_error::OK);
+  // A grandchild cannot be called directly: D5 goes through P to reach C.
+  assert(access::call_authority(ROOT, o.c) == object_error::NOT_PRIVILEGED);
+  assert(access::call_authority(ROOT, o.b) == object_error::NOT_PRIVILEGED);
+  // What an unprivileged object is refused.
+  become(o.a);
+  assert(access::create(o.b, ENTRY, OBJECT_UNPRIVILEGED | OBJECT_REPLACE) ==
+         object_error::NOT_PRIVILEGED);
+  assert(access::create(o.b, ENTRY, OBJECT_UNPRIVILEGED) == object_error::ALREADY_EXISTS);
+  assert(access::create(o.b, ENTRY, OBJECT_PRIVILEGED) == object_error::NOT_PRIVILEGED);
+  assert(access::grant(o.a, 0x40801000u, 0x40801FFFu) == object_error::NOT_PRIVILEGED);
+  // D5 grants and revokes a page of A from the selftest object.
+  become(ROOT);
+  assert(access::grant(o.a, 0x40801000u, 0x40801FFFu) == object_error::OK);
+  assert(access::grant(o.a, 0, 0) == object_error::OK);
+}
+
 int main(int argc, char **argv) {
   constexpr uint32_t ROOT_KOBJ_ID = KERNEL_OBJECT::KERNEL_OBJECT_ID;
   constexpr uint32_t ROOT_APP_ID = KERNEL_OBJECT::ROOT_OBJECT;
@@ -233,6 +294,17 @@ int main(int argc, char **argv) {
     *frame = {};
     frame->mepc = CALLER_PC;
   };
+
+  if (argc == 2 && std::strcmp(argv[1], "--x86-setup") == 0) {
+    auto become = [&](uint32_t object) {
+      reset_thread0(object, object_kind::PLAIN, ROOT_KOBJ_ID, ROOT_HANDLER_ENTRY);
+    };
+    // Same order as the boot: D4 first, then D5 over the objects D4 left.
+    check_x86_setup(x86_64_selftest::kD4Objects, become);
+    check_x86_setup(x86_64_selftest::kD5Objects, become);
+    std::printf("x86_64 setup authority: PASS\n");
+    return 0;
+  }
 
   if (argc == 2 && std::strcmp(argv[1], "--handler-switch") == 0) {
     reset_thread0(ROOT_APP_ID, object_kind::PLAIN, ROOT_KOBJ_ID, ROOT_HANDLER_ENTRY);

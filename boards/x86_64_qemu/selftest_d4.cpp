@@ -2,6 +2,7 @@
  * callers below it on the same stack. */
 #include <cstdint>
 
+#include "boards/x86_64_qemu/selftest_setup.hpp"
 #include "boards/x86_64_qemu/x86_64_qemu.hpp"
 #include "shizuku/kernel.hpp"
 #include "shizuku/kernel_object.hpp"
@@ -18,10 +19,13 @@ using shizuku::object_error;
 
 /* P is privileged and calls its child C; A is unprivileged and calls its child B;
  * a child calls its parent, so A -> B -> A -> B nests. */
-constexpr uintptr_t kP = shizuku::object_id::win_a;
-constexpr uintptr_t kA = shizuku::object_id::worker;
-constexpr uintptr_t kB = shizuku::object_id::count;
-constexpr uintptr_t kC = shizuku::object_id::count + 1;
+namespace setup = shizuku::x86_64_selftest;
+constexpr setup::object_set kObjects = setup::kD4Objects;
+constexpr uintptr_t kP = kObjects.p;
+constexpr uintptr_t kA = kObjects.a;
+constexpr uintptr_t kB = kObjects.b;
+constexpr uintptr_t kC = kObjects.c;
+static_assert(kB < ARCH::kMaxObjectWindows);
 
 constexpr uint32_t kUserRead = (14u << 16) | 0x05u;
 constexpr uint32_t kUserWrite = (14u << 16) | 0x07u;
@@ -62,9 +66,9 @@ uintptr_t call_on_stack(uintptr_t stack, uintptr_t parent) {
 uintptr_t level_entry(uintptr_t arg, uintptr_t, uintptr_t, uintptr_t) {
   if (arg == kNoop) return 0;
   if ((arg & kMakeChild) != 0) {
-    return ARCH::syscall(static_cast<uintptr_t>(object_api::CREATE_OBJECT), arg & 0xFFFF,
-                         shizuku::method_entry<ARCH, &level_entry>(),
-                         shizuku::OBJECT_UNPRIVILEGED | shizuku::OBJECT_REPLACE)
+    const auto step = setup::setup_step(kObjects, arg & 0xFF);
+    return ARCH::syscall(static_cast<uintptr_t>(object_api::CREATE_OBJECT), step.id,
+                         shizuku::method_entry<ARCH, &level_entry>(), step.flags)
         .error;
   }
   const uintptr_t self =
@@ -252,26 +256,46 @@ void check_exhaustion() {
          g_box.entered, g_box.returned);
 }
 
+
+/* Every setup step is tried; each failure names the step and both errors. */
+bool set_up() {
+  bool ok = true;
+  for (uint32_t i = 0; i < setup::kSetupSteps; ++i) {
+    const auto step = setup::setup_step(kObjects, i);
+    uintptr_t call_error = 0, create_error = 0;
+    if (step.creator == setup::kBySelftest) {
+      create_error = ARCH::syscall(static_cast<uintptr_t>(object_api::CREATE_OBJECT), step.id,
+                                   shizuku::method_entry<ARCH, &level_entry>(), step.flags)
+                         .error;
+    } else {
+      const auto got = ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD),
+                                     step.creator, 0, kMakeChild | i);
+      call_error = got.error;
+      create_error = got.value;
+    }
+    if (call_error != 0 || create_error != 0) {
+      ok = false;
+      BOARD::diag_printf("[D4] FAIL setup step %lu object %lu: call=0x%lx create=0x%lx\n",
+                         static_cast<unsigned long>(i), static_cast<unsigned long>(step.id),
+                         static_cast<unsigned long>(call_error),
+                         static_cast<unsigned long>(create_error));
+    }
+  }
+  for (const uintptr_t id : {kA, kB, kC}) {
+    if (!shizuku::register_data_bounds<ARCH>(id, addr(&g_box), addr(&g_box) + sizeof(g_box))) {
+      ok = false;
+      BOARD::diag_printf("[D4] FAIL setup window of object %lu\n",
+                         static_cast<unsigned long>(id));
+    }
+  }
+  return ok;
+}
+
 }  // namespace
 
 extern "C" bool shizuku_x86_64_run_d4_selftests() {
-  const uintptr_t entry = shizuku::method_entry<ARCH, &level_entry>();
-  const auto make = [&](uintptr_t id, uintptr_t flags) {
-    return ARCH::syscall(static_cast<uintptr_t>(object_api::CREATE_OBJECT), id, entry,
-                         flags | shizuku::OBJECT_REPLACE)
-        .error;
-  };
-  const auto window = [](uintptr_t id) {
-    return shizuku::register_data_bounds<ARCH>(id, addr(&g_box), addr(&g_box) + sizeof(g_box));
-  };
-  const auto make_child = [](uintptr_t parent, uintptr_t child) {
-    const auto got = ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD), parent,
-                                   0, kMakeChild | child);
-    return got.error == 0 && got.value == 0;
-  };
-  if (make(kP, 0) != 0 || make(kA, shizuku::OBJECT_UNPRIVILEGED) != 0 || !window(kA) ||
-      !window(kB) || !window(kC) || !make_child(kP, kC) || !make_child(kA, kB)) {
-    report("create the callers and callees", false, 0, 1);
+  if (!set_up()) {
+    g_ok = false;
     return false;
   }
   check_one_call(kP, {"a U callee cannot read a privileged caller's record",

@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "arch/x86_64/paging.hpp"
+#include "boards/x86_64_qemu/selftest_setup.hpp"
 #include "boards/x86_64_qemu/x86_64_qemu.hpp"
 #include "shizuku/kernel.hpp"
 #include "shizuku/kernel_object.hpp"
@@ -22,10 +23,13 @@ namespace paging = shizuku::arch::x86_64::paging;
 
 /* P is privileged; C is its unprivileged child. A is unprivileged and calls its
  * unprivileged child B. */
-constexpr uintptr_t kP = shizuku::object_id::win_a;
-constexpr uintptr_t kA = shizuku::object_id::worker;
-constexpr uintptr_t kB = shizuku::object_id::count;
-constexpr uintptr_t kC = shizuku::object_id::count + 1;
+namespace setup = shizuku::x86_64_selftest;
+constexpr setup::object_set kObjects = setup::kD5Objects;
+constexpr uintptr_t kP = kObjects.p;
+constexpr uintptr_t kA = kObjects.a;
+constexpr uintptr_t kB = kObjects.b;
+constexpr uintptr_t kC = kObjects.c;
+static_assert(kB < ARCH::kMaxObjectWindows);
 
 /* The last page below 4 GiB is the firmware flash: a device range with stable,
  * non-zero contents (the reset vector). Only ever read. */
@@ -41,6 +45,8 @@ constexpr uintptr_t kJunk = 0x5A5A5A5Au;
 enum selector : uintptr_t {
   kCli, kIn, kHlt, kInt3, kPopf, kRead, kLeaveJunk, kLeaveStack,
   kRegistersFrom, kStackFrom, kGrantAcrossTrap, kMakeChild = 0x1000,
+  /* P passes the rest of the selector to C: only a parent may call C. */
+  kViaChild = 0x2000,
 };
 
 struct alignas(4096) Box {
@@ -90,10 +96,15 @@ uintptr_t registers_after_call(uintptr_t target, uintptr_t arg) {
 
 uintptr_t d5_entry(uintptr_t arg, uintptr_t, uintptr_t, uintptr_t) {
   if ((arg & kMakeChild) != 0) {
-    return ARCH::syscall(static_cast<uintptr_t>(object_api::CREATE_OBJECT), arg & 0xFFF,
-                         shizuku::method_entry<ARCH, &d5_entry>(),
-                         shizuku::OBJECT_UNPRIVILEGED | shizuku::OBJECT_REPLACE)
+    const auto step = setup::setup_step(kObjects, arg & 0xFF);
+    return ARCH::syscall(static_cast<uintptr_t>(object_api::CREATE_OBJECT), step.id,
+                         shizuku::method_entry<ARCH, &d5_entry>(), step.flags)
         .error;
+  }
+  if ((arg & kViaChild) != 0) {
+    const auto got = ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD), kC, 0,
+                                   arg & ~static_cast<uintptr_t>(kViaChild));
+    return got.error == 0 ? got.value : ~uintptr_t{0};
   }
   switch (arg) {
     case kCli:
@@ -255,8 +266,8 @@ void check_grant_entry() {
 
 void check_residue() {
   g_box.callee = kP;
-  expect_value("registers of a privileged callee do not reach a U caller", kC,
-               kRegistersFrom, 0);
+  expect_value("registers of a privileged callee do not reach a U caller", kP,
+               kViaChild | kRegistersFrom, 0);
   /* The next three are leaks the design keeps for now; they record it. */
   g_box.callee = kB;
   expect_value("recorded leak: registers of a U callee reach its U caller", kA,
@@ -264,27 +275,49 @@ void check_residue() {
   expect_value("recorded leak: a U callee's stack is readable by its U caller", kA,
                kStackFrom, kMarker);
   g_box.callee = kP;
-  expect_value("recorded leak: a privileged callee's stack is readable by its U caller", kC,
-               kStackFrom, kMarker);
+  expect_value("recorded leak: a privileged callee's stack is readable by its U caller", kP,
+               kViaChild | kStackFrom, kMarker);
+}
+
+/* Every setup step is tried; each failure names the step and both errors. */
+bool set_up() {
+  bool ok = true;
+  for (uint32_t i = 0; i < setup::kSetupSteps; ++i) {
+    const auto step = setup::setup_step(kObjects, i);
+    uintptr_t call_error = 0, create_error = 0;
+    if (step.creator == setup::kBySelftest) {
+      create_error = ARCH::syscall(static_cast<uintptr_t>(object_api::CREATE_OBJECT), step.id,
+                                   shizuku::method_entry<ARCH, &d5_entry>(), step.flags)
+                         .error;
+    } else {
+      const auto got = ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD),
+                                     step.creator, 0, kMakeChild | i);
+      call_error = got.error;
+      create_error = got.value;
+    }
+    if (call_error != 0 || create_error != 0) {
+      ok = false;
+      BOARD::diag_printf("[D5] FAIL setup step %lu object %lu: call=0x%lx create=0x%lx\n",
+                         static_cast<unsigned long>(i), static_cast<unsigned long>(step.id),
+                         static_cast<unsigned long>(call_error),
+                         static_cast<unsigned long>(create_error));
+    }
+  }
+  for (const uintptr_t id : {kA, kB, kC}) {
+    if (!data_window(id)) {
+      ok = false;
+      BOARD::diag_printf("[D5] FAIL setup window of object %lu\n",
+                         static_cast<unsigned long>(id));
+    }
+  }
+  return ok;
 }
 
 }  // namespace
 
 extern "C" bool shizuku_x86_64_run_d5_selftests() {
-  const auto make = [](uintptr_t id, uintptr_t flags) {
-    return ARCH::syscall(static_cast<uintptr_t>(object_api::CREATE_OBJECT), id,
-                         shizuku::method_entry<ARCH, &d5_entry>(),
-                         flags | shizuku::OBJECT_REPLACE)
-        .error;
-  };
-  const auto make_child = [](uintptr_t parent, uintptr_t child) {
-    const auto got = ARCH::syscall(static_cast<uintptr_t>(object_api::CALL_METHOD), parent, 0,
-                                   kMakeChild | child);
-    return got.error == 0 && got.value == 0;
-  };
-  if (make(kP, 0) != 0 || make(kA, shizuku::OBJECT_UNPRIVILEGED) != 0 || !data_window(kA) ||
-      !data_window(kB) || !data_window(kC) || !make_child(kP, kC) || !make_child(kA, kB)) {
-    report("create the objects", false, 0, 1);
+  if (!set_up()) {
+    g_ok = false;
     return false;
   }
   check_instructions();

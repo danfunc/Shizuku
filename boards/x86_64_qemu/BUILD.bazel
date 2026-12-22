@@ -11,6 +11,7 @@ exports_files([
     "selftest_d3.cpp",
     "selftest_d4.cpp",
     "selftest_d5.cpp",
+    "selftest_setup.hpp",
     "selftest_runner.cpp",
 ])
 
