@@ -634,8 +634,14 @@ public:
     return index - DYNAMIC_REGION_BASE < 4u;
   }
 
+  // 閉じた窓 (RLAR = 0) の RBAR。STM は region を RBAR → RLAR の順に書くので、閉じる途中は「新しい RBAR +
+  // 古い RLAR (有効)」になる。RBAR=0 だと 0 番地から旧 limit までの窓ができ、flash の region 0 と重なって
+  // fault する。BASE を最後の 32B ブロックにすれば、旧 LIMIT がそのブロックでない限り BASE > LIMIT で空になる。
+  // 属性 bit は 0 (空の region には効かない)。
+  static constexpr uint32_t CLOSED_RBAR = 0xFFFFFFE0u;
+
   struct mpu_window_entry {
-    uint32_t rbar = 0;
+    uint32_t rbar = CLOSED_RBAR;
     uint32_t rlar = 0;
   };
 
@@ -652,7 +658,7 @@ public:
   }
 
   static inline constexpr mpu_window_entry encode_data_window(uintptr_t base, uintptr_t limit) {
-    if (limit <= base || base == 0) return {0, 0};
+    if (limit <= base || base == 0) return {};
     uint32_t rbar = ((uint32_t)base & ~0x1Fu) | (ACCESS_RW_ALL << 1) | 1u; // XN=1
     // RLAR.LIMIT は含む側の最後の 32B ブロック。排他的な終端 (limit) から 1 を引いてそのブロックを指す。
     uint32_t lim32 = (uint32_t)((limit - 1u) & ~31u);
@@ -661,8 +667,8 @@ public:
   }
 
   static inline constexpr mpu_window_entry encode_mmio_window(uintptr_t base, uintptr_t limit) {
-    if (limit <= base || base == 0) return {0, 0};
-    if (is_dma_or_system_peripheral(base, limit)) return {0, 0};
+    if (limit <= base || base == 0) return {};
+    if (is_dma_or_system_peripheral(base, limit)) return {};
     uint32_t rbar = ((uint32_t)base & ~0x1Fu) | (ACCESS_RW_ALL << 1) | 1u; // XN=1
     uint32_t lim32 = (uint32_t)((limit - 1u) & ~31u);
     uint32_t rlar = lim32 | (2u << 1) | 1u; // Attr 2 (Device-nGnRE), Enable=1
@@ -670,7 +676,7 @@ public:
   }
 
   static inline constexpr mpu_window_entry encode_stack_window(uintptr_t base, uintptr_t limit) {
-    if (limit <= base || base == 0) return {0, 0};
+    if (limit <= base || base == 0) return {};
     uint32_t rbar = ((uint32_t)base & ~0x1Fu) | (ACCESS_RW_ALL << 1) | 1u; // XN=1
     // RLAR.LIMIT は含む側の最後の 32B ブロック。排他的な終端 (limit) から 1 を引いてそのブロックを指す。
     uint32_t lim32 = (uint32_t)((limit - 1u) & ~31u);
@@ -803,15 +809,17 @@ public:
     return rlar == 0 ? mpu_window_entry{0, 0} : mpu_window_entry{rbar, rlar};
   }
   static constexpr bool region_matches(const region_shadow &shadow, uint32_t rbar, uint32_t rlar) {
-    const auto want = canonical_region(rbar, rlar);
-    return shadow.rbar == want.rbar && shadow.rlar == want.rlar;
+    // 閉じた region の RBAR は比べない。影には STM が書いた {CLOSED_RBAR, 0} と、region_program が残す
+    // {0, 0} の両方がある (後者は RLAR しか書かないので実機の RBAR ではなく、像にもならない:
+    // region_program は resume_epoch を 0 に戻す)。
+    return shadow.rlar == rlar && (rlar == 0 || shadow.rbar == rbar);
   }
   // 貸与窓 (GRANT_REGION_INDEX) の値。end==0 は窓なし。RLAR.LIMIT は排他的な終端 end を含む
   // 最後の 32B ブロック (grant_window_limit)。粒度の限界として、要求範囲の前後は最大 31B だけ
   // 同じブロックの道連れで読めてしまい得る — 隣接ファイルとの間に 32B 以上の余白を置くのは
   // 呼び出し側 (flash_fs のセクタ境界配置) の仕事。
   static constexpr mpu_window_entry grant_window_entry(uintptr_t base, uintptr_t end) {
-    if (end == 0) return {0, 0};
+    if (end == 0) return {};
     return {((uint32_t)base & ~0x1Fu) | (ACCESS_RO_ALL << 1),
             (grant_window_limit(end) & ~0x1Fu) | 1u};
   }
@@ -845,11 +853,11 @@ public:
   }
 
   // 特権が走るときの stack 窓 (REGION_STACK) は「無効」(RLAR = 0) にする。特権は PRIVDEFENA で窓に制限されず、
-  // stack 窓の中身は特権の stack アクセスに効かない。無効 {0, 0} は region_program の影が正規化する値なので、
+  // stack 窓の中身は特権の stack アクセスに効かない。無効 (RLAR = 0) は region_matches が RBAR を問わず同じと見るので、
   // 特権 → 特権の再開は影と同じ値になり **書込みも DSB も起きない** (追跡用の状態も分岐も要らない)。
   // 非特権の再開は従来どおりその thread の窓 (呼び先なら shrink 済み) を張る = 非特権が絡む遷移では、
   // 影と違えば必ず書く。影の更新は region_program が書込みと一体で行うので、影は実機の値と常に一致する。
-  static constexpr uint32_t PRIVILEGED_STACK_RBAR = 0;
+  static constexpr uint32_t PRIVILEGED_STACK_RBAR = CLOSED_RBAR;
   static constexpr uint32_t PRIVILEGED_STACK_RLAR = 0;
 
   // 非特権の窓 (region 3/4) を id のものにする。すでにそうなら何も書かない。特権は PRIVDEFENA で

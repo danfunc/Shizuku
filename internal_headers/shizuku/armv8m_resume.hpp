@@ -54,7 +54,7 @@ template <bool RefreshGrant = true, bool Measure = false, bool FromRecord = fals
 #endif
   // 窓が要るのは非特権が走るときだけ。特権は PRIVDEFENA で窓に制限されない (stack 窓が覆わない
   // stack も特権には届く) ので、特権の再開では stack 窓を無効 (ARCH::PRIVILEGED_STACK_*) にする。
-  // 無効は影の正規値 {0, 0} なので、特権 → 特権は影と同じで何も書かない。非特権の再開 (今が非特権) は
+  // 無効 (RLAR = 0) は影の RBAR を問わず同じ値なので、特権 → 特権は影と同じで何も書かない。非特権の再開 (今が非特権) は
   // thread の窓 (呼び先なら shrink 済み)・data・MMIO・貸与の 4 region を影と比べずに丸ごと書く。
   // ★判定は context の特権だけで、前回の再開を覚える状態は持たない (非特権の経路に費用を足さない)。
   //   遷移ごとの stack 窓の扱いは m2m-switch-20261117/report1.md の「4 回目 (W1 の採用)」の表。
