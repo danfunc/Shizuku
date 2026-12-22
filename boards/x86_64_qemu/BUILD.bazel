@@ -6,6 +6,7 @@ exports_files([
     "board.cpp",
     "early_boot.cpp",
     "freestanding_heap.cpp",
+    "selftest_runner.cpp",
 ])
 
 cc_library(

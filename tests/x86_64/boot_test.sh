@@ -9,6 +9,8 @@ Usage: boot_test.sh [options]
   --expect <line>           Required pass line in COM1 log (default: SHIZUKU_STAGE_A_PASS)
   --cpu <model>             QEMU CPU model (default: qemu64)
   --expect-st-total <N>     Expected self-test count in [ST] summary (default: 11)
+  --expect-kst-passed <N>   Expected kernel self-test count in [KST] summary (default: 81)
+  --expect-kst-skipped <N>  Expected skipped kernel self-test count in [KST] summary (default: 11)
   --omit-kernel             Do not copy kernel.elf into the ESP (negative test)
   --log-file <path>         Write QEMU serial output to this path
 EOF
@@ -19,6 +21,8 @@ KERNEL_PATH=""
 EXPECTED_PASS_LINE="${EXPECTED_PASS_LINE:-SHIZUKU_STAGE_A_PASS}"
 EXPECTED_EXIT_CODE="${EXPECTED_EXIT_CODE:-33}"
 EXPECTED_ST_TOTAL="${EXPECTED_ST_TOTAL:-11}"
+EXPECTED_KST_PASSED="${EXPECTED_KST_PASSED:-81}"
+EXPECTED_KST_SKIPPED="${EXPECTED_KST_SKIPPED:-11}"
 QEMU_CPU="${QEMU_CPU:-qemu64}"
 OMIT_KERNEL="${OMIT_KERNEL:-0}"
 QEMU_TIMEOUT="${QEMU_TIMEOUT:-20}"
@@ -44,6 +48,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         --expect-st-total)
             EXPECTED_ST_TOTAL="$2"
+            shift 2
+            ;;
+        --expect-kst-passed)
+            EXPECTED_KST_PASSED="$2"
+            shift 2
+            ;;
+        --expect-kst-skipped)
+            EXPECTED_KST_SKIPPED="$2"
             shift 2
             ;;
         --omit-kernel)
@@ -237,6 +249,34 @@ if [[ -f "${SERIAL_LOG}" ]]; then
 fi
 if [[ "${ST_PASS_COUNT}" -ne "${EXPECTED_ST_TOTAL}" ]]; then
     echo "FAIL: [ST] PASS count mismatch (got ${ST_PASS_COUNT}, expected ${EXPECTED_ST_TOTAL})" >&2
+    FAILED=1
+fi
+
+check_regex "paging: .*nx=1 wp=1 smep=0 smap=0" "WP=1 NXE=1 SMEP=0 SMAP=0 policy"
+check_fixed "[C3] PASS get_current_object err=0 val=1"
+check_fixed "SHIZUKU_STAGE_C_PASS"
+check_fixed "[KST] passed=${EXPECTED_KST_PASSED} failed=0 skipped=${EXPECTED_KST_SKIPPED}"
+
+if [[ -f "${SERIAL_LOG}" ]] && grep -Fq -- "[SELFTEST] FAIL " "${SERIAL_LOG}"; then
+    echo "FAIL: found [SELFTEST] FAIL line in serial log" >&2
+    FAILED=1
+fi
+
+KST_PASS_COUNT=0
+if [[ -f "${SERIAL_LOG}" ]]; then
+    KST_PASS_COUNT="$(grep -Fc -- "[SELFTEST] PASS " "${SERIAL_LOG}" || true)"
+fi
+if [[ "${KST_PASS_COUNT}" -ne "${EXPECTED_KST_PASSED}" ]]; then
+    echo "FAIL: [SELFTEST] PASS count mismatch (got ${KST_PASS_COUNT}, expected ${EXPECTED_KST_PASSED})" >&2
+    FAILED=1
+fi
+
+KST_SKIP_COUNT=0
+if [[ -f "${SERIAL_LOG}" ]]; then
+    KST_SKIP_COUNT="$(grep -Fc -- "[SKIP] " "${SERIAL_LOG}" || true)"
+fi
+if [[ "${KST_SKIP_COUNT}" -ne "${EXPECTED_KST_SKIPPED}" ]]; then
+    echo "FAIL: [SKIP] count mismatch (got ${KST_SKIP_COUNT}, expected ${EXPECTED_KST_SKIPPED})" >&2
     FAILED=1
 fi
 

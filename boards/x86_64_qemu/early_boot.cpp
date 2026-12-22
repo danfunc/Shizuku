@@ -6,6 +6,8 @@
 #include "boards/x86_64_qemu/isa_debug_exit.hpp"
 #include "boards/x86_64_qemu/x86_64_qemu.hpp"
 
+extern "C" bool shizuku_x86_64_run_kernel_selftests();
+
 namespace {
 
 using ARCH = shizuku::ARCH;
@@ -70,12 +72,13 @@ uintptr_t x86_64_combined_handler(uintptr_t a0,
                      priv_ok ? 1u : 0u);
   ok = ok && priv_ok;
 
-  if (ok) {
-    BOARD::diag_printf("SHIZUKU_STAGE_C3_PASS\n");
+  const bool kst_ok = shizuku_x86_64_run_kernel_selftests();
+  if (ok && kst_ok) {
+    BOARD::diag_printf("SHIZUKU_STAGE_C_PASS\n");
     shizuku::boards::qemu_exit::exit_qemu(
         shizuku::boards::qemu_exit::kQemuExitSuccessCode);
   }
-  BOARD::diag_printf("SHIZUKU_STAGE_C3_FAIL\n");
+  BOARD::diag_printf("SHIZUKU_STAGE_C_FAIL\n");
   shizuku::boards::qemu_exit::exit_qemu(
       shizuku::boards::qemu_exit::kQemuExitFailureCode);
 }
