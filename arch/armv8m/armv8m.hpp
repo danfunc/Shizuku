@@ -48,6 +48,8 @@ void shizuku_svc_dispatch(shizuku_armv8m_context *context);
 void shizuku_pendsv_dispatch(shizuku_armv8m_context *context);
 }
 
+extern "C" char shizuku_v2_service_resume;
+
 namespace shizuku {
 namespace archs {
 
@@ -79,6 +81,12 @@ public:
   static constexpr uint32_t CALL_HEADROOM = 512;
   static constexpr bool HAS_CYCLE_COUNTER = true;
   static constexpr bool IS_ARMV8M = true;
+  // カーネルの調整 API (kernel_services) をこの arch の口で出す。
+  static constexpr bool HAS_KERNEL_SERVICE_PORT = true;
+  // 遅延した callee-saved の消去を PendSV が引き取る (scrub_on_resume が必須)。
+  static constexpr bool HAS_RESUME_SCRUB = true;
+  // fault_status() が CFSR の並び (cost_probe::classify_cfsr で分類できる)。
+  static constexpr bool HAS_CFSR_FAULT_STATUS = true;
   static constexpr bool CALL_IN_PLACE = true;
 #ifndef SHIZUKU_RP2350_SVC_BREAKDOWN
 #define SHIZUKU_RP2350_SVC_BREAKDOWN 0
@@ -552,6 +560,20 @@ public:
   static inline bool s_in_svc[2] = {};
   static inline bool s_deferred_svc[2] = {};
   static inline bool s_resume_scrub[2] = {};
+  // 積まれた消去があれば、復帰する文脈の callee-saved と FP を 0 にする (PendSV が CTX_SAVE の後に呼ぶ)。
+  [[gnu::always_inline]] static inline void scrub_on_resume(context_t &context, uint32_t core) {
+    if (!s_resume_scrub[core]) return;
+    s_resume_scrub[core] = false;
+    context.r4 = context.r5 = context.r6 = context.r7 = 0;
+    context.r8 = context.r9 = context.r10 = context.r11 = 0;
+    // ★空 asm は、GCC がこの零詰めループを libc の memset (flash) 呼出しへ書き戻すのを止める。
+    //   PendSV は SVC 経路なので SRAM で閉じる必要がある。消さないこと (freestanding_mem.hpp と同じ)。
+    for (auto &word : context.fp) { word = 0; __asm__ volatile("" ::: "memory"); }
+    if ((context.exc_return & 0x10u) == 0) {
+      auto *fp = reinterpret_cast<uint32_t *>(context.sp + 1);
+      for (unsigned i = 0; i < 18; ++i) { fp[i] = 0; __asm__ volatile("" ::: "memory"); }
+    }
+  }
   static bool defer_svc_switch(core_num core) {
     return defer_svc_switch(core.index());
   }
@@ -841,6 +863,49 @@ public:
   }
   static uint32_t load_acquire32(volatile uint32_t *address) {
     return __atomic_load_n((uint32_t *)address, __ATOMIC_ACQUIRE);
+  }
+
+  // ---- kernel_services の口 (HAS_KERNEL_SERVICE_PORT) ------------------------
+  // host で作る翻訳単位では実行できない。呼べば止まる (何もせず成功を装わない)。
+  [[gnu::always_inline]] static inline bool in_exception() {
+#if defined(__arm__)
+    uint32_t ipsr;
+    __asm__ volatile("mrs %0, ipsr" : "=r"(ipsr));
+    return ipsr != 0;
+#else
+    __builtin_trap();
+#endif
+  }
+  [[gnu::always_inline]] static inline uint32_t irq_save() {
+#if defined(__arm__)
+    uint32_t mask;
+    __asm__ volatile("mrs %0, primask\ncpsid i" : "=r"(mask) :: "memory");
+    return mask;
+#else
+    __builtin_trap();
+#endif
+  }
+  [[gnu::always_inline]] static inline void irq_restore(uint32_t mask) {
+#if defined(__arm__)
+    __asm__ volatile("msr primask, %0" :: "r"(mask) : "memory");
+#else
+    (void)mask;
+    __builtin_trap();
+#endif
+  }
+  // 再開 PC が内部の調整 SVC のラベルか。公開の raw SVC 番号は解釈しない。
+  [[gnu::always_inline]] static inline bool at_service_gate(const exception_frame_t &frame) {
+#if defined(__arm__) || defined(__thumb__)
+    return frame_pc(frame) == reinterpret_cast<uintptr_t>(&shizuku_v2_service_resume);
+#else
+    (void)frame;
+    return false;
+#endif
+  }
+  // 調整 SVC を 1 回出す (再開ラベルは converter の中)。
+  template <class Api>
+  [[gnu::always_inline]] static inline auto service_call(Api api, uintptr_t a1, uintptr_t a2) {
+    return shizuku::armv8m_abi::syscall<true>(static_cast<uintptr_t>(api), a1, a2);
   }
 
   // ---- syscall の発行口 ---------------------------------------------------

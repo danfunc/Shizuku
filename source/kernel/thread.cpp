@@ -559,7 +559,7 @@ template <> void KERNEL::fault_dispatch(KERNEL::CONTEXT *context) {
   m_faults.status = status;
   m_faults.thread = thread;
   m_faults.address = address;
-  if constexpr (ARCH::IS_ARMV8M) {
+  if constexpr (ARCH::HAS_CFSR_FAULT_STATUS) {
     const auto klass = cost_probe::classify_cfsr(status);
     if (klass.memmanage) m_faults.memmanage = cost_probe::saturating_increment(m_faults.memmanage);
     if (klass.busfault) m_faults.busfault = cost_probe::saturating_increment(m_faults.busfault);

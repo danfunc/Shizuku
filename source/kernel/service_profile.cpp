@@ -6,8 +6,8 @@ using A = KERNEL::ARCH;
 using B = KERNEL::BOARD;
 struct state { maxima values; uint32_t started = 0; bool active = false, ready = false; };
 state states[KERNEL::CORE_COUNT];
-uint32_t mask_save() { uint32_t v; asm volatile("mrs %0, primask\ncpsid i":"=r"(v)::"memory");return v; }
-void mask_restore(uint32_t v) { asm volatile("msr primask, %0"::"r"(v):"memory"); }
+uint32_t mask_save() { return A::irq_save(); }
+void mask_restore(uint32_t v) { A::irq_restore(v); }
 template<class Arch> bool init() {
   if constexpr (Arch::HAS_CYCLE_COUNTER) return Arch::cycle_counter_enable();
   return true;

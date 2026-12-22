@@ -8,33 +8,15 @@
 namespace shizuku::kernel_services {
 using ARCH = KERNEL::ARCH;
 using BOARD = KERNEL::BOARD;
-bool in_isr() {
-#if defined(__riscv)
-  return shizuku_c6_in_isr();
-#else
-  uint32_t ipsr;
-  __asm__ volatile("mrs %0, ipsr" : "=r"(ipsr));
-  return ipsr != 0;
-#endif
-}
+static_assert(ARCH::HAS_KERNEL_SERVICE_PORT, "この arch は kernel_services の口を持たない");
+bool in_isr() { return ARCH::in_exception(); }
 // One protected resume PC identifies the internal V2 scheduling gate. Public
 // raw SVC numbers, including those of a custom parent, remain uninterpreted.
 template <class A> [[gnu::always_inline]] inline result invoke_svc(object_api api,
                                                                    uintptr_t a1,
                                                                    uintptr_t a2) {
-  if constexpr (A::IS_ARMV8M) {
-    const auto r = armv8m_abi::syscall<true>(static_cast<uintptr_t>(api), a1, a2);
-    return {r.error == 0 ? status::ok : status::operation_failed, r.value, r.error};
-  } else {
-    register uintptr_t r0 asm("r0") = static_cast<uintptr_t>(api);
-    register uintptr_t r1 asm("r1") = a1;
-    register uintptr_t r2 asm("r2") = a2;
-    register uintptr_t r3 asm("r3") = 0;
-    register uintptr_t r12 asm("r12") = 0;
-    __asm__ volatile("svc 0\n.global shizuku_v2_service_resume\nshizuku_v2_service_resume:"
-                     : "+r"(r0), "+r"(r1) : "r"(r2), "r"(r3), "r"(r12) : "memory");
-    return {r0 == 0 ? status::ok : status::operation_failed, r1, r0};
-  }
+  const auto r = A::service_call(api, a1, a2);
+  return {r.error == 0 ? status::ok : status::operation_failed, r.value, r.error};
 }
 [[gnu::noinline, gnu::noclone]] static result invoke(object_api api, uintptr_t a1 = 0,
                                                     uintptr_t a2 = 0) {
@@ -53,12 +35,10 @@ bool cas(volatile uint32_t *p, uint32_t expected, uint32_t desired) {
 irq_state irq_save() {
   uint32_t started = 0;
   if constexpr (service_profile::enabled) started = shizuku_service_profile_now();
-  uint32_t mask;
-  __asm__ volatile("mrs %0, primask\ncpsid i" : "=r"(mask) :: "memory");
-  return {mask, started};
+  return {ARCH::irq_save(), started};
 }
 void irq_restore(irq_state state) {
-  __asm__ volatile("msr primask, %0" :: "r"(state.primask) : "memory");
+  ARCH::irq_restore(state.primask);
   // Clock reads bracket the full interval; an IRQ after unmask can inflate it.
   if constexpr (service_profile::enabled)
     if ((state.primask & 1u) == 0) shizuku_service_mask_span(state.started);

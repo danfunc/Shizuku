@@ -24,6 +24,11 @@ public:
     uintptr_t value;
   };
   static constexpr uint32_t CALL_HEADROOM = 0;
+  static constexpr bool HAS_KERNEL_SERVICE_PORT = false;
+  static constexpr bool HAS_RESUME_SCRUB = false;
+  static constexpr bool HAS_CYCLE_COUNTER = false;
+  static constexpr bool HAS_CFSR_FAULT_STATUS = false;
+  static constexpr bool at_service_gate(const exception_frame_t &) { return false; }
   static constexpr uint32_t EXC_FRAME_MAX_BYTES = sizeof(exception_frame_t);
   static constexpr uint32_t HANDLER_STACK_ARG_BYTES = 0;
   static constexpr uint32_t FAULT_CONTEXT_BYTES = sizeof(context_t);

@@ -10,6 +10,7 @@
 #include "shizuku/object_api.hpp"
 #include "shizuku/object_bounds.hpp"
 #include "shizuku/stack_window.hpp"
+#include "arch/riscv/zero_window.hpp"
 
 // 共通の RV32 trap 経路 (arch/riscv/rv32_trap.S) の入口・戻り口。
 // dispatch と failure は chips 側の C++ が定義する (shizuku_rv32_trap_dispatch / shizuku_rv32_return_failed)。
@@ -147,6 +148,12 @@ public:
   static constexpr uint32_t FAULT_CONTEXT_BYTES = sizeof(context_t);
   static constexpr bool HAS_CYCLE_COUNTER = IntMode::HAS_CYCLE_COUNTER;
   static constexpr bool IS_ARMV8M = false;
+  // 調整 API は port (board) が定義する。
+  static constexpr bool HAS_KERNEL_SERVICE_PORT = false;
+  static constexpr bool HAS_RESUME_SCRUB = false;
+  static constexpr bool HAS_CFSR_FAULT_STATUS = false;
+  // 内部の調整 SVC を持たない。
+  static constexpr bool at_service_gate(const exception_frame_t &) { return false; }
   static constexpr uint32_t TIMER_MAX_CYCLES = IntMode::TIMER_MAX_CYCLES;
   static constexpr uint32_t TIMER_MIN_CYCLES = IntMode::TIMER_MIN_CYCLES;
 
@@ -417,7 +424,7 @@ public:
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 8;  // 追加の揃えは要らない
 
   // 窓 [lo, hi) のゼロ化 (戻りのたびに通る hot path)。32B 単位に展開した sw zero
-  // (shizuku/stack_window.hpp の zero_window_unrolled32)。旧は volatile 1 語ずつの sw/addi/bltu
+  // (arch/riscv/zero_window.hpp の zero_window_unrolled32)。旧は volatile 1 語ずつの sw/addi/bltu
   // (取る分岐が 1 語ごと)。
   [[gnu::always_inline]] static inline void zero_stack_window(shizuku::stack_window win) noexcept {
     shizuku::zero_window_unrolled32(win);

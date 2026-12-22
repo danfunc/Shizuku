@@ -34,6 +34,8 @@ void shizuku_armv6m_return_stub();
 shizuku_armv6m_context *shizuku_current_context();
 }
 
+extern "C" char shizuku_v2_service_resume;
+
 namespace shizuku::archs {
 // RP2040 / ARMv6-M の既定ハードウェア操作。host 試験が偽の Port を差し込めるよう
 // template 引数に括り出す (全メソッドを always_inline にして生成物を変えない)。
@@ -85,6 +87,9 @@ public:
   static constexpr uint32_t CALL_HEADROOM=512;
   static constexpr bool HAS_CYCLE_COUNTER=false; // M0+ に DWT CYCCNT は無い
   static constexpr bool IS_ARMV8M=false;
+  static constexpr bool HAS_KERNEL_SERVICE_PORT=true;
+  static constexpr bool HAS_RESUME_SCRUB=false;
+  static constexpr bool HAS_CFSR_FAULT_STATUS=false;
   struct context_t {
     static constexpr bool HAS_STACK_WINDOW = false;
     uint32_t r4=0,r5=0,r6=0,r7=0,r8=0,r9=0,r10=0,r11=0;
@@ -345,6 +350,61 @@ public:
     uint32_t irq=Port::atomic_lock((uintptr_t)p,caller_pc);
     Port::dmb();*p=v;Port::dmb();
     Port::atomic_unlock(irq,(uintptr_t)p,caller_pc);atomic_profile_end(start);
+  }
+  // ---- kernel_services の口 (HAS_KERNEL_SERVICE_PORT) ------------------------
+  // host で作る翻訳単位では実行できない。呼べば止まる (何もせず成功を装わない)。
+  [[gnu::always_inline]] static inline bool in_exception() {
+#if defined(__arm__)
+    uint32_t ipsr;
+    __asm__ volatile("mrs %0, ipsr" : "=r"(ipsr));
+    return ipsr != 0;
+#else
+    __builtin_trap();
+#endif
+  }
+  [[gnu::always_inline]] static inline uint32_t irq_save() {
+#if defined(__arm__)
+    uint32_t mask;
+    __asm__ volatile("mrs %0, primask\ncpsid i" : "=r"(mask) :: "memory");
+    return mask;
+#else
+    __builtin_trap();
+#endif
+  }
+  [[gnu::always_inline]] static inline void irq_restore(uint32_t mask) {
+#if defined(__arm__)
+    __asm__ volatile("msr primask, %0" :: "r"(mask) : "memory");
+#else
+    (void)mask;
+    __builtin_trap();
+#endif
+  }
+  // 再開 PC が内部の調整 SVC のラベルか。公開の raw SVC 番号は解釈しない。
+  [[gnu::always_inline]] static inline bool at_service_gate(const exception_frame_t &frame) {
+#if defined(__arm__) || defined(__thumb__)
+    return frame_pc(frame) == reinterpret_cast<uintptr_t>(&shizuku_v2_service_resume);
+#else
+    (void)frame;
+    return false;
+#endif
+  }
+  struct service_reply { uintptr_t error, value; };
+  // 調整 SVC を 1 回出し、再開ラベルをその直後に定義する (呼び手は 1 か所に保つ)。
+  template <class Api>
+  [[gnu::always_inline]] static inline service_reply service_call(Api api, uintptr_t a1, uintptr_t a2) {
+#if defined(__arm__)
+    register uintptr_t r0 asm("r0") = static_cast<uintptr_t>(api);
+    register uintptr_t r1 asm("r1") = a1;
+    register uintptr_t r2 asm("r2") = a2;
+    register uintptr_t r3 asm("r3") = 0;
+    register uintptr_t r12 asm("r12") = 0;
+    __asm__ volatile("svc 0\n.global shizuku_v2_service_resume\nshizuku_v2_service_resume:"
+                     : "+r"(r0), "+r"(r1) : "r"(r2), "r"(r3), "r"(r12) : "memory");
+    return {r0, r1};
+#else
+    (void)api; (void)a1; (void)a2;
+    __builtin_trap();
+#endif
   }
   [[gnu::always_inline]] static inline uint32_t load_acquire32(volatile uint32_t *p){
     // All callers pass naturally aligned uint32_t words. RP2040's Cortex-M0+

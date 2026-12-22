@@ -98,6 +98,19 @@ concept arch_requires =
       { ARCH::store_release32(shared_word, value) };
       { ARCH::load_acquire32(shared_word) } -> std::same_as<uint32_t>;
       { ARCH::region_range_representable(address, address) } -> std::same_as<bool>;
+      // 直書きを持たない共通側が使う能力と口。どの arch も宣言する (宣言漏れで黙って外れないように)。
+      requires std::same_as<decltype(ARCH::HAS_KERNEL_SERVICE_PORT), const bool>;
+      requires std::same_as<decltype(ARCH::HAS_RESUME_SCRUB), const bool>;
+      requires std::same_as<decltype(ARCH::HAS_CFSR_FAULT_STATUS), const bool>;
+      { ARCH::at_service_gate(frame) } -> std::same_as<bool>;
+      requires(!ARCH::HAS_KERNEL_SERVICE_PORT) || requires {
+        { ARCH::in_exception() } -> std::same_as<bool>;
+        { ARCH::irq_save() } -> std::same_as<uint32_t>;
+        { ARCH::irq_restore(value) } -> std::same_as<void>;
+      };
+      requires(!ARCH::HAS_RESUME_SCRUB) || requires {
+        { ARCH::scrub_on_resume(context, value) } -> std::same_as<void>;
+      };
       { ARCH::syscall(address, address, address, address, address) };
       { ARCH::prepare_thread_entry(context, address, address, address, address) };
       { ARCH::timer_oneshot(value) };

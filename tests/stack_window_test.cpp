@@ -14,6 +14,7 @@
 #include "shizuku/kernel_abi.hpp"
 #include "shizuku/object_api.hpp"
 #include "shizuku/stack_window.hpp"
+#include "arch/riscv/zero_window.hpp"
 #include "shizuku/templates/thread.hpp"
 #include "shizuku/native_call.hpp"
 

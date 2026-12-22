@@ -48,6 +48,7 @@ sh_test(
         "//boards/esp32_c6:esp32_c6.hpp",
         "//arch/riscv:rv32.hpp",
         "//arch/riscv:rv32_frame.h",
+        "//arch/riscv:zero_window.hpp",
         "//chips/esp32_c6:chip.hpp",
         "//chips/esp32_c6:rv32_c6.hpp",
         "//chips/esp32_c6:test_fail_closed.cpp",

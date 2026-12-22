@@ -40,9 +40,6 @@
 #include "shizuku/native_call.hpp"
 #include "shizuku/hot.hpp"
 #include <array>
-#if defined(__arm__) || defined(__thumb__)
-extern "C" char shizuku_v2_service_resume;
-#endif
 
 #if defined(SHIZUKU_RP2040) && defined(SHIZUKU_BOOT_STAGE_TRACE) && SHIZUKU_BOOT_STAGE_TRACE > 0
 extern "C" void shizuku_boot_trace_phase(uint32_t);
@@ -931,12 +928,7 @@ template <> SHIZUKU_HOT SHIZUKU_SVC_RAM void KERNEL::svc_dispatch(KERNEL::CONTEX
   FRAME *frame = context->sp;
   // Only this privileged internal gate bypasses parent routing. The public
   // objectland raw-SVC path below, including colliding numbers, is unchanged.
-#if defined(__arm__) || defined(__thumb__)
-  const bool service_gate = ARCH::frame_pc(*frame) ==
-      reinterpret_cast<uintptr_t>(&shizuku_v2_service_resume);
-#else
-  constexpr bool service_gate = false;
-#endif
+  const bool service_gate = ARCH::at_service_gate(*frame);
   if (service_gate) {
     if (is_context_unprivileged(context)) {
       ARCH::set_result(*frame, (uintptr_t)object_error::NOT_PRIVILEGED, 0);
@@ -1022,23 +1014,9 @@ template <> SHIZUKU_SVC_RAM void KERNEL::pendsv_dispatch(KERNEL::CONTEXT *contex
   // deferred SVC here keeps the outgoing thread pinned until its registers are
   // safe, including YIELD's publication of READY on the other core.
   const auto scrub = []<class A, class B, class Context, class Core>(Context *context, Core core_val) {
-    if constexpr (requires { A::s_resume_scrub[0]; context->r4; }) {
-      const auto core_idx = dispatch_core_index<A, B>(core_val);
-      if (A::s_resume_scrub[core_idx]) {
-        A::s_resume_scrub[core_idx] = false;
-        context->r4 = context->r5 = context->r6 = context->r7 = 0;
-        context->r8 = context->r9 = context->r10 = context->r11 = 0;
-        // ★空 asm は、GCC がこの零詰めループを libc の memset (flash) 呼出しへ書き戻すのを止める。
-        //   PendSV は SVC 経路なので SRAM で閉じる必要がある。消さないこと (freestanding_mem.hpp と同じ)。
-        for (auto &word : context->fp) { word = 0; __asm__ volatile("" ::: "memory"); }
-        if ((context->exc_return & 0x10u) == 0) {
-          auto *fp = reinterpret_cast<uint32_t *>(context->sp + 1);
-          for (unsigned i = 0; i < 18; ++i) { fp[i] = 0; __asm__ volatile("" ::: "memory"); }
-        }
-        return true;
-      }
+    if constexpr (A::HAS_RESUME_SCRUB) {
+      A::scrub_on_resume(*context, dispatch_core_index<A, B>(core_val));
     }
-    return false;
   };
   (void)scrub.template operator()<ARCH, BOARD>(context, core);
   const auto replay = []<class A, class Core>(Core core_val) {

@@ -8,6 +8,7 @@ exports_files([
     "rv32.hpp",
     "rv32_frame.h",
     "rv32_trap.S",
+    "zero_window.hpp",
 ])
 
 cc_library(
@@ -16,6 +17,7 @@ cc_library(
         "rv32.hpp",
         "rv32_frame.h",
         "rv32_trap.S",
+        "zero_window.hpp",
     ],
     includes = ["."],
     deps = [

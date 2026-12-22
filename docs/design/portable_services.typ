@@ -17,7 +17,7 @@
   [`services.cpp:11-18`], [IPSR で例外中かを見る (`__riscv` の枝は `__arm__` の内側で到達しない)], [`ARCH::in_exception()`], [ARM V2 の口を持つ arch だけ関数を用意 (`HAS_KERNEL_SERVICE_PORT`)],
   [`services.cpp:21-40`], [内部の調整 SVC (v8m は converter、v6m は `svc 0` と再開ラベル)], [`ARCH::service_call(api, a1, a2)`], [同上],
   [`services.cpp:54-62`、`service_profile.cpp:9-10`], [PRIMASK の退避・禁止・復元], [`ARCH::irq_save()` / `irq_restore(mask)`], [同上],
-  [`dispatch.cpp:43-45, 934-939`], [再開 PC が内部 SVC のラベルかを見る], [`ARCH::at_service_gate(frame)`], [`HAS_SERVICE_RESUME_GATE` と関数],
+  [`dispatch.cpp:43-45, 934-939`], [再開 PC が内部 SVC のラベルかを見る], [`ARCH::at_service_gate(frame)`], [全 arch が関数を持つ (無ければ常に false)],
   [`dispatch.cpp:1024-1041`], [遅延した callee-saved の消去。`requires` で分岐しており、名前が変わると消去が黙って外れる], [`ARCH::scrub_on_resume(context, core)`], [`HAS_RESUME_SCRUB`。true なら関数が必須],
   [`thread.cpp:562`], [`IS_ARMV8M` で CFSR を種類に分ける], [(分類は `cost_probe` のまま)], [`HAS_CFSR_FAULT_STATUS`],
   [`stack_window.hpp:71-95`], [RV32 の `sw zero` 展開], [`arch/riscv/zero_window.hpp` へ移す (名前は同じ)], [(既存の `zero_stack_window`)],
