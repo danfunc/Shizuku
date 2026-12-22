@@ -360,6 +360,19 @@ public:
     }
   }
 
+  // 2 面の構成で、arch が窓を別の経路 (再開の一括書込み) で張るときの読み口。公開中の面を返し、
+  // このコアに id を張ったことにする (doorbell の refresh が書き直し、次の activate は書かない)。
+  [[gnu::always_inline]] static inline const image_type &take_image(uint32_t id, uint32_t core)
+    requires(two_faces())
+  {
+    if (__builtin_expect(id < N, 1)) {
+      programmed_id[core] = id;
+      return image_ref(id);
+    }
+    programmed_id[core] = kNone;
+    return ARCH::EMPTY_IMAGE;
+  }
+
   // code の範囲と入口を持つ構成だけ: id が U へ入れる登録 (範囲と入口の両方) を持つか。入口は範囲を
   // 公開してからしか登録できず、set / revoke が消すので、入口の 1 語で分かる。範囲そのものは
   // activate が版で確かめる。

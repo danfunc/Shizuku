@@ -65,12 +65,15 @@ template <bool RefreshGrant = true, bool Measure = false, class Objects>
     // Dispatch activations always resume privileged.
     const uint32_t object = RefreshGrant ? thread.identity_object() : thread.entered_call_object();
     if constexpr (RefreshGrant) armv8m_refresh_resume_grant(*context, object, objects);
-    ARCH::apply_grant_window(context->region_base, context->region_limit, core);
     uint32_t stack_limit = thread.stack_rlar;
     if (thread.call_stack.depth != 0)
       stack_limit = ARCH::shrink_stack_limit(thread.stack_rlar, ARCH::record_return_sp(thread.call_stack.top));
-    ARCH::apply_stack_window(thread.stack_rbar, stack_limit, core);
-    ARCH::switch_caller_protection(object, core);
+    ARCH::program_unprivileged_resume(core, thread.stack_rbar, stack_limit, object,
+                                      context->region_base, context->region_limit);
+#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
+    if constexpr (Measure) svc_inline_cnt::end_mpu(core.index());
+#endif
+    return context;
   } else if (ARCH::s_programmed_region[core.index()][ARCH::REGION_STACK].rlar == 0 &&
              ARCH::s_programmed_region[core.index()][ARCH::GRANT_REGION_INDEX].rlar == 0 &&
              context->region_limit == 0) {
