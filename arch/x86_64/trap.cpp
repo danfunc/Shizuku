@@ -5,29 +5,31 @@
 #include "arch/x86_64/idt.hpp"
 #include "arch/x86_64/lapic.hpp"
 #include "arch/x86_64/trap_frame.hpp"
+#include "arch/x86_64/trap_policy.hpp"
 
 extern "C" {
 void shizuku_x86_64_syscall_entry();
 void shizuku_x86_64_timer_entry();
+/* Selftest hook, run inside the syscall trap after svc_dispatch. */
+void (*shizuku_x86_64_dispatch_probe)() = nullptr;
 }
 
 namespace {
 
 using TrapFrame = shizuku::arch::x86_64::TrapFrame;
 
-TrapFrame* g_active_trap_frame = nullptr;
+/* Privilege of the code that entered the trap. Kept apart from context_t::frame,
+ * whose CS is rewritten to the callee's by set_priv during the dispatch. */
+shizuku::arch::x86_64::policy::TrapPrivilege g_trap_privilege;
 bool g_pend_switch = false;
+bool g_timer_deferred = false;
 
-}  // namespace
-
-extern "C" TrapFrame* shizuku_x86_64_syscall_dispatch(TrapFrame* ist_tf) {
-  auto* ctx = shizuku::kernel_instance.current_context();
-  ctx->frame = *ist_tf;
-  ctx->sp = &ctx->frame;
-  ctx->privileged = (ctx->frame.cs & 3ULL) == 0;
-  g_active_trap_frame = &ctx->frame;
-
-  shizuku::kernel_instance.svc_dispatch(ctx);
+/* Common exit of the outermost trap. */
+TrapFrame* finish_trap() {
+  if (g_timer_deferred) {
+    g_timer_deferred = false;
+    shizuku::kernel_instance.timer_expired();
+  }
   if (g_pend_switch) {
     g_pend_switch = false;
     shizuku::kernel_instance.pendsv_dispatch(
@@ -38,45 +40,57 @@ extern "C" TrapFrame* shizuku_x86_64_syscall_dispatch(TrapFrame* ist_tf) {
   if (next_ctx->sp == nullptr) {
     next_ctx->sp = &next_ctx->frame;
   }
-  g_active_trap_frame = nullptr;
+  g_trap_privilege.leave();
   shizuku::kernel_instance.consume_pending_step();
   return next_ctx->sp;
+}
+
+}  // namespace
+
+extern "C" TrapFrame* shizuku_x86_64_syscall_dispatch(TrapFrame* ist_tf) {
+  g_trap_privilege.enter(ist_tf->cs);
+  auto* ctx = shizuku::kernel_instance.current_context();
+  ctx->frame = *ist_tf;
+  ctx->sp = &ctx->frame;
+  ctx->privileged = (ctx->frame.cs & 3ULL) == 0;
+
+  shizuku::kernel_instance.svc_dispatch(ctx);
+  if (shizuku_x86_64_dispatch_probe != nullptr) {
+    shizuku_x86_64_dispatch_probe();
+  }
+  return finish_trap();
 }
 
 extern "C" TrapFrame* shizuku_x86_64_timer_dispatch(TrapFrame* ist_tf) {
   shizuku::arch::x86_64::lapic::eoi();
 
+  if (!g_trap_privilege.enter(ist_tf->cs)) {
+    /* Interrupted a trap: ctx->frame holds the outer trap's frame and must not
+     * be overwritten. Resume the kernel and expire at the outer exit. */
+    g_timer_deferred = true;
+    g_trap_privilege.leave();
+    return ist_tf;
+  }
   auto* ctx = shizuku::kernel_instance.current_context();
   ctx->frame = *ist_tf;
   ctx->sp = &ctx->frame;
   ctx->privileged = (ctx->frame.cs & 3ULL) == 0;
-  g_active_trap_frame = &ctx->frame;
 
   shizuku::kernel_instance.timer_expired();
-  if (g_pend_switch) {
-    g_pend_switch = false;
-    shizuku::kernel_instance.pendsv_dispatch(
-        shizuku::kernel_instance.current_context());
-  }
-
-  auto* next_ctx = shizuku::kernel_instance.current_context();
-  if (next_ctx->sp == nullptr) {
-    next_ctx->sp = &next_ctx->frame;
-  }
-  g_active_trap_frame = nullptr;
-  shizuku::kernel_instance.consume_pending_step();
-  return next_ctx->sp;
+  return finish_trap();
 }
 
 namespace shizuku::archs {
 
 bool x86_64::current_priv() {
-  if (g_active_trap_frame != nullptr) {
-    return (g_active_trap_frame->cs & 3ULL) == 0;
-  }
   uint16_t cs = 0;
   asm volatile("mov %%cs, %0" : "=r"(cs));
-  return (cs & 3U) == 0;
+  if ((cs & 3U) != 0) {
+    return false;  // U code must not touch kernel memory to answer this.
+  }
+  /* Keeps the compiler from hoisting the kernel load above the CPL test. */
+  asm volatile("" ::: "memory");
+  return g_trap_privilege.privileged_at_cpl0();
 }
 
 void x86_64::install_syscall_gate() {
