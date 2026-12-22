@@ -54,3 +54,26 @@ cc_library(
         ":trap_frame",
     ],
 )
+
+cc_library(
+    name = "cpu",
+    hdrs = ["cpu.hpp"],
+)
+
+cc_library(
+    name = "frame_allocator",
+    srcs = ["frame_allocator.cpp"],
+    hdrs = ["frame_allocator.hpp"],
+    deps = [":boot_info"],
+)
+
+cc_library(
+    name = "paging",
+    srcs = ["paging.cpp"],
+    hdrs = ["paging.hpp"],
+    deps = [
+        ":boot_info",
+        ":cpu",
+        ":frame_allocator",
+    ],
+)

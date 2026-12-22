@@ -19,9 +19,12 @@ cc_binary(
     deps = [
         ":isa_debug_exit",
         "//arch/x86_64:boot_info",
+        "//arch/x86_64:cpu",
         "//arch/x86_64:entry",
+        "//arch/x86_64:frame_allocator",
         "//arch/x86_64:gdt",
         "//arch/x86_64:idt",
+        "//arch/x86_64:paging",
         "//arch/x86_64:serial_com1",
     ],
 )
