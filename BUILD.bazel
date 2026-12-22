@@ -164,6 +164,12 @@ cc_test(
 )
 
 cc_test(
+    name = "x86_64_trap_policy_test",
+    srcs = ["tests/x86_64_trap_policy_test.cpp"],
+    deps = ["//arch/x86_64:trap_policy"],
+)
+
+cc_test(
     name = "stack_window_test",
     srcs = ["tests/stack_window_test.cpp"],
     deps = [
@@ -572,6 +578,7 @@ cc_library(
         "//boards/x86_64_qemu:board.cpp",
         "//boards/x86_64_qemu:early_boot.cpp",
         "//boards/x86_64_qemu:freestanding_heap.cpp",
+        "//boards/x86_64_qemu:selftest_d1.cpp",
         "//boards/x86_64_qemu:selftest_runner.cpp",
     ],
     alwayslink = True,
@@ -587,6 +594,7 @@ cc_library(
         "//arch/x86_64:lapic",
         "//arch/x86_64:serial_com1",
         "//arch/x86_64:trap_frame",
+        "//arch/x86_64:trap_policy",
         "//boards/x86_64_qemu:headers",
         "//boards/x86_64_qemu:isa_debug_exit",
     ],
