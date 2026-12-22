@@ -151,6 +151,12 @@ bool map_page(uint64_t vaddr, uint64_t paddr, PageAttrs attrs) {
     return true;
 }
 
+bool user_page_ok(uint64_t vaddr, bool write) {
+    const uint64_t* pte = walk_to_pte(vaddr, false);
+    const uint64_t need = kPtePresent | kPteUser | (write ? kPteWritable : 0);
+    return pte != nullptr && (*pte & need) == need;
+}
+
 bool set_page_attrs(uint64_t vaddr, PageAttrs attrs) {
     if (!is_aligned(vaddr)) {
         return false;
@@ -340,11 +346,17 @@ InitResult init_identity(const ShizukuX86_64BootInfo* boot_info,
         return result;
     }
 
-    /* Apply strict W^X attributes to kernel sections. */
-    if (!apply_section_attrs(sections.text_start, sections.text_end, rx_wb) ||
-        !apply_section_attrs(sections.rodata_start, sections.rodata_end, ro_nx_wb) ||
-        !apply_section_attrs(sections.data_start, sections.data_end, rw_nx_wb) ||
-        !apply_section_attrs(sections.bss_start, sections.bss_end, rw_nx_wb)) {
+    /* Stage D2 only, no isolation: D3 removes this U=1 of the whole image (heap is in bss). */
+    PageAttrs user_text = rx_wb, user_rodata = ro_nx_wb, user_data = rw_nx_wb;
+    user_text.user = user_rodata.user = user_data.user = true;
+
+    /* Apply strict W^X attributes to kernel sections. Descriptor tables and the
+     * IST/RSP0/boot stacks go back to U=0. */
+    if (!apply_section_attrs(sections.text_start, sections.text_end, user_text) ||
+        !apply_section_attrs(sections.rodata_start, sections.rodata_end, user_rodata) ||
+        !apply_section_attrs(sections.data_start, sections.data_end, user_data) ||
+        !apply_section_attrs(sections.bss_start, sections.bss_end, user_data) ||
+        !apply_section_attrs(sections.supervisor_start, sections.supervisor_end, rw_nx_wb)) {
         return result;
     }
 

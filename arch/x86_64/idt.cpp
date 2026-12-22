@@ -36,16 +36,17 @@ static_assert(sizeof(Idtr) == 10, "64-bit IDTR must be 10 bytes");
 constexpr uint8_t kInterruptGateDpl0 = 0x8E;
 constexpr uint8_t kPresentBit = 0x80;
 
-alignas(16) IdtEntry g_idt[256];
-Idtr g_idtr{};
-IrqHandler g_irq_handlers[256];
-FatalHandler g_fatal_handler = nullptr;
-ExceptionExpectation g_expectation{};
+[[gnu::section(".bss.supervisor")]] alignas(16) IdtEntry g_idt[256];
+[[gnu::section(".bss.supervisor")]] Idtr g_idtr{};
+[[gnu::section(".bss.supervisor")]] IrqHandler g_irq_handlers[256];
+[[gnu::section(".bss.supervisor")]] FatalHandler g_fatal_handler = nullptr;
+[[gnu::section(".bss.supervisor")]] ExceptionExpectation g_expectation{};
 /* Second accepted vector of the armed expectation; no vector when 0x100. It is
  * kept outside the struct whose layout the asm probes write. */
 constexpr uint64_t kNoAlternateVector = 0x100;
 uint64_t g_alternate_vector = kNoAlternateVector;
 volatile uint64_t g_bp_count = 0;
+[[gnu::section(".bss.supervisor")]] UserFaultHandler g_user_fault_handler = nullptr;
 
 uint64_t read_cr2_local() {
     uint64_t value = 0;
@@ -128,6 +129,12 @@ extern "C" void shizuku_x86_64_trap_dispatch(TrapFrame* tf) {
         return;
     }
 
+    /* NMI, #DF and #MC are not the interrupted code's fault. */
+    if ((tf->cs & 3U) == 3U && g_user_fault_handler != nullptr && tf->vector != 2 &&
+        tf->vector != 8 && tf->vector != 18) {
+        g_user_fault_handler(tf, cr2);
+    }
+
     if (tf->vector == 3) {
         g_bp_count = g_bp_count + 1;
         return;
@@ -183,6 +190,14 @@ void init() {
     g_idtr.limit = static_cast<uint16_t>(sizeof(g_idt) - 1);
     g_idtr.base = reinterpret_cast<uint64_t>(g_idt);
     asm volatile("lidt %0" : : "m"(g_idtr));
+}
+
+void set_user_fault_handler(UserFaultHandler fn) {
+    g_user_fault_handler = fn;
+}
+
+uint64_t table_address() {
+    return reinterpret_cast<uint64_t>(g_idt);
 }
 
 void set_fatal_handler(FatalHandler fn) {

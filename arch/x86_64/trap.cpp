@@ -4,12 +4,14 @@
 #include "arch/x86_64/gdt.hpp"
 #include "arch/x86_64/idt.hpp"
 #include "arch/x86_64/lapic.hpp"
+#include "arch/x86_64/paging.hpp"
 #include "arch/x86_64/trap_frame.hpp"
 #include "arch/x86_64/trap_policy.hpp"
 
 extern "C" {
 void shizuku_x86_64_syscall_entry();
 void shizuku_x86_64_timer_entry();
+[[noreturn]] void shizuku_x86_64_first_return(void* frame);
 #if SHIZUKU_X86_64_SELFTEST
 /* Selftest hook, run inside the syscall trap after svc_dispatch. */
 void (*shizuku_x86_64_dispatch_probe)() = nullptr;
@@ -25,6 +27,10 @@ using TrapFrame = shizuku::arch::x86_64::TrapFrame;
 shizuku::arch::x86_64::policy::TrapPrivilege g_trap_privilege;
 bool g_pend_switch = false;
 bool g_timer_deferred = false;
+uint32_t g_fault_status = 0;
+uintptr_t g_fault_address = 0;
+/* Pseudo vector of a frame that iretq must not be given. */
+constexpr uint32_t kBadExitVector = 0xFF;
 
 /* Common exit of the outermost trap. */
 TrapFrame* finish_trap() {
@@ -32,19 +38,48 @@ TrapFrame* finish_trap() {
     g_timer_deferred = false;
     shizuku::kernel_instance.timer_expired();
   }
-  if (g_pend_switch) {
-    g_pend_switch = false;
-    shizuku::kernel_instance.pendsv_dispatch(
-        shizuku::kernel_instance.current_context());
+  shizuku::arch::x86_64::TrapFrame* frame = nullptr;
+  for (;;) {
+    if (g_pend_switch) {
+      g_pend_switch = false;
+      shizuku::kernel_instance.pendsv_dispatch(
+          shizuku::kernel_instance.current_context());
+    }
+    auto* next_ctx = shizuku::kernel_instance.current_context();
+    if (next_ctx->sp == nullptr) {
+      next_ctx->sp = &next_ctx->frame;
+    }
+    frame = next_ctx->sp;
+    if (shizuku::arch::x86_64::policy::exit_frame_ok(frame->cs, frame->rip,
+                                                     frame->rsp)) {
+      break;
+    }
+    /* Stops the thread (or panics for a CPL0 frame) and picks another. */
+    g_fault_status = kBadExitVector << 16;
+    g_fault_address = static_cast<uintptr_t>(
+        frame->rip >= shizuku::arch::x86_64::policy::kIdentityLimit ? frame->rip
+                                                                   : frame->rsp);
+    shizuku::kernel_instance.fault_dispatch(next_ctx);
   }
-
-  auto* next_ctx = shizuku::kernel_instance.current_context();
-  if (next_ctx->sp == nullptr) {
-    next_ctx->sp = &next_ctx->frame;
-  }
+  shizuku::arch::x86_64::policy::scrub_user_entry(*frame);
   g_trap_privilege.leave();
   shizuku::kernel_instance.consume_pending_step();
-  return next_ctx->sp;
+  return frame;
+}
+
+/* An exception raised at CPL3. Runs on the RSP0 stack (or the vector's IST),
+ * which is abandoned by leaving through first_return. */
+[[noreturn]] void user_fault(TrapFrame* tf, uint64_t cr2) {
+  g_trap_privilege.enter(tf->cs);
+  auto* ctx = shizuku::kernel_instance.current_context();
+  ctx->frame = *tf;
+  ctx->sp = &ctx->frame;
+  ctx->privileged = false;
+  g_fault_status = static_cast<uint32_t>((tf->vector << 16) |
+                                         (tf->error_code & 0xFFFFU));
+  g_fault_address = tf->vector == 14 ? static_cast<uintptr_t>(cr2) : 0;
+  shizuku::kernel_instance.fault_dispatch(ctx);
+  shizuku_x86_64_first_return(finish_trap());
 }
 
 }  // namespace
@@ -100,11 +135,12 @@ bool x86_64::current_priv() {
 void x86_64::install_syscall_gate() {
   namespace gdt = shizuku::arch::x86_64::gdt;
   namespace idt = shizuku::arch::x86_64::idt;
-  /* Stage C runs Ring 0 only (DPL=0). Stage D updates entry privilege for Ring 3. */
+  idt::set_user_fault_handler(&user_fault);
+  /* The only gate CPL3 may raise; timer and exception gates stay DPL=0. */
   idt::set_raw_gate(0x80,
                     reinterpret_cast<uint64_t>(&shizuku_x86_64_syscall_entry),
                     gdt::kIstSyscall,
-                    0);
+                    3);
 }
 
 void x86_64::install_timer_gate() {
@@ -166,19 +202,36 @@ uint32_t x86_64::debug_reason_take() {
 
 void x86_64::debug_step(bool) {}
 
+bool x86_64::user_range_allowed(uintptr_t address, uintptr_t bytes, bool write) {
+  namespace paging = shizuku::arch::x86_64::paging;
+  return shizuku::arch::x86_64::policy::user_range_ok(
+      address, bytes,
+      [write](uint64_t page) { return paging::user_page_ok(page, write); });
+}
+
+bool x86_64::user_string_allowed(uintptr_t address, uintptr_t max_bytes) {
+  namespace paging = shizuku::arch::x86_64::paging;
+  return shizuku::arch::x86_64::policy::user_string_ok(
+      address, max_bytes,
+      [](uint64_t page) { return paging::user_page_ok(page, false); },
+      [](uint64_t at) { return *reinterpret_cast<const volatile char*>(at); });
+}
+
 bool x86_64::faulted_in_thread_mode(const context_t& context) {
-  /* Stage D connects #PF/#GP to fault_dispatch for Ring 3 isolation. */
   return context.sp != nullptr && (context.sp->cs & 3ULL) == 3ULL;
 }
 
 uint32_t x86_64::fault_status() {
-  return 0;
+  return g_fault_status;
 }
 
 uintptr_t x86_64::fault_address() {
-  return static_cast<uintptr_t>(shizuku::arch::x86_64::cpu::read_cr2());
+  return g_fault_address;
 }
 
-void x86_64::fault_status_clear() {}
+void x86_64::fault_status_clear() {
+  g_fault_status = 0;
+  g_fault_address = 0;
+}
 
 }  // namespace shizuku::archs

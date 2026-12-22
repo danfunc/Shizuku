@@ -11,6 +11,8 @@ inline constexpr uint32_t kMsrIa32ApicBase = 0x0000001BU;
 inline constexpr uint32_t kMsrIa32Efer = 0xC0000080U;
 
 inline constexpr uint64_t kApicBaseEnable = UINT64_C(1) << 11;
+inline constexpr uint32_t kMsrIa32SysenterCs = 0x00000174U;
+inline constexpr uint64_t kEferSce = UINT64_C(1) << 0;
 inline constexpr uint64_t kEferNxe = UINT64_C(1) << 11;
 inline constexpr uint64_t kCr0Wp = UINT64_C(1) << 16;
 inline constexpr uint64_t kCr4Smep = UINT64_C(1) << 20;
@@ -117,6 +119,10 @@ inline bool umip_supported() {
 inline void apply_user_isolation_controls() {
     write_cr0(policy::isolate_cr0(read_cr0()));
     write_cr4(policy::isolate_cr4(read_cr4(), umip_supported()));
+    /* Firmware may leave SYSCALL/SYSENTER armed; either would enter CPL0 at an
+     * address the kernel never set. */
+    wrmsr(kMsrIa32Efer, rdmsr(kMsrIa32Efer) & ~kEferSce);
+    wrmsr(kMsrIa32SysenterCs, 0);
 }
 
 }  // namespace shizuku::arch::x86_64::cpu

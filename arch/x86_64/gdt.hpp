@@ -30,6 +30,8 @@ struct StackRange {
 
 void init();
 StackRange exception_stack_range();
+/* Address of the GDT itself (never user accessible). */
+uint64_t supervisor_probe_address();
 void set_rsp0(uint64_t rsp0);
 uint64_t rsp0();
 StackRange ist_stack_range(uint8_t ist_index);

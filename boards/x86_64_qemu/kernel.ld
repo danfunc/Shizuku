@@ -32,7 +32,11 @@ SECTIONS
 
     .bss ALIGN(4096) : {
         __bss_start = .;
+        __supervisor_start = .;
         *(.bss.stack)
+        *(.bss.supervisor)
+        . = ALIGN(4096);
+        __supervisor_end = .;
         *(.bss .bss.*)
         *(COMMON)
         *(.noinit .noinit.*)

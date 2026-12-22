@@ -595,6 +595,7 @@ cc_library(
         "//arch/x86_64:gdt",
         "//arch/x86_64:idt",
         "//arch/x86_64:lapic",
+        "//arch/x86_64:paging",
         "//arch/x86_64:serial_com1",
         "//arch/x86_64:trap_frame",
         "//arch/x86_64:trap_policy",

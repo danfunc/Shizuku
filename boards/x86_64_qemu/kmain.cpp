@@ -23,6 +23,8 @@ extern uint8_t __data_start[];
 extern uint8_t __data_end[];
 extern uint8_t __bss_start[];
 extern uint8_t __bss_end[];
+extern uint8_t __supervisor_start[];
+extern uint8_t __supervisor_end[];
 [[noreturn]] void shizuku_x86_64_early_boot();
 }
 
@@ -182,6 +184,8 @@ extern "C" [[noreturn]] void shizuku_x86_64_kmain(
         .data_end = reinterpret_cast<uint64_t>(__data_end),
         .bss_start = reinterpret_cast<uint64_t>(__bss_start),
         .bss_end = reinterpret_cast<uint64_t>(__bss_end),
+        .supervisor_start = reinterpret_cast<uint64_t>(__supervisor_start),
+        .supervisor_end = reinterpret_cast<uint64_t>(__supervisor_end),
     };
     const uint64_t lapic_base = lapic::base_phys_addr();
     const paging::InitResult pg = paging::init_identity(boot_info, sections, lapic_base);

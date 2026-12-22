@@ -30,6 +30,9 @@ struct KernelSections {
     uint64_t data_end;
     uint64_t bss_start;
     uint64_t bss_end;
+    /* Inside bss: descriptor tables and IST/RSP0/boot stacks, kept U=0. */
+    uint64_t supervisor_start;
+    uint64_t supervisor_end;
 };
 
 struct InitResult {
@@ -53,6 +56,8 @@ bool map_page(uint64_t vaddr, uint64_t paddr, PageAttrs attrs);
 
 /* Stage D MPU-region backing primitive: updates attributes (R/W/X/U/Cache)
  * for an existing 4 KiB leaf mapping and executes invlpg. Rejects W+X. */
+/* Present, user accessible and (for write) writable. */
+bool user_page_ok(uint64_t vaddr, bool write);
 bool set_page_attrs(uint64_t vaddr, PageAttrs attrs);
 
 /* Unmaps a single 4 KiB page and executes invlpg. */
