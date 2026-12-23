@@ -718,9 +718,12 @@ template <> SHIZUKU_HOT SHIZUKU_SVC_RAM bool KERNEL::svc_yield(KERNEL::CONTEXT *
   // 代理実行で走っている持ち主の YIELD は「解放した」の合図 (頼んだ側へ戻る)。
   if (TASK_COUNT > 1 && m_donations[dispatch_core_index<ARCH, BOARD>(core)] != 0) {
     if (native::defer_thread_switch<ARCH>(core)) return true;
-    ARCH::set_result(*context->sp, (uintptr_t)object_error::OK, 0);
-    if (task_end_donation(dispatch_core_index<ARCH, BOARD>(core)))
+    // ★応答は「処理した」と決まってから書く。false なら番号の引数を残したまま下へ進む。
+    FRAME *frame = context->sp;
+    if (task_end_donation(dispatch_core_index<ARCH, BOARD>(core))) {
+      ARCH::set_result(*frame, (uintptr_t)object_error::OK, 0);
       return true;
+    }
   }
   if (!grant_active_for(*this, core)) {
     // 高い task の根の YIELD は「待ちに入る」(schedule() は優先度 0 の task の根からだけ)。

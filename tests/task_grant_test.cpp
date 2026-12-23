@@ -165,6 +165,7 @@ struct shizuku::selftest::task_test_access {
   }
   static constexpr uintptr_t STACK_BYTES = KERNEL_OBJECT::THREAD_STACK_BYTES;
   static void irq_reset() { shizuku_test_unmasked = nullptr; }
+  static uint32_t donations() { return kernel_instance.m_donations[0]; }
   static KERNEL::irq_source &source(uint32_t id) { return kernel_instance.m_sources[0][id]; }
   static KERNEL::task_queue &queue(uint32_t priority) { return kernel_instance.m_queue[0][priority]; }
   static bool create_receiver(uint32_t priority, object_error &error) {
@@ -1243,6 +1244,7 @@ void donation_runs_the_owner_until_it_yields() {
   assert(current() == 11);
   assert(wait_irq() == NONE);  // 持ち主 (受付) が眠る
   assert(current() == 12 && task_access::queue(5).donate == 0);
+  assert(task_access::donations() == 0);  // 解いた代理の印も残らない
   const int wake = add_source(KERNEL::IRQ_NONE, 1);
   kernel_instance.terminate(12);
   pendsv();
@@ -1251,6 +1253,26 @@ void donation_runs_the_owner_until_it_yields() {
   pendsv();
   retire(11);
   std::printf("  a donated turn runs the owner and returns on yield: PASS\n");
+}
+
+// 代理が何も終わらせない YIELD は、番号の引数を壊さずに kobj へ回る。
+void a_yield_that_ends_no_donation_keeps_its_number() {
+  reset();
+  create_task(1, 11);
+  ready_task(1);
+  create_capped_task(5, 12, 1000, 1000000);
+  (void)primitive_from_current(primitive::DONATE, 11);
+  assert(current() == 11);
+  run(1000);  // 頼んだ側が上限を使い切る (donate は残ったまま)
+  assert(current() == 11 && priority() == 1 && task_access::queue(5).donate == 2);
+  assert(wait_irq() == NONE && current() == 0);  // 持ち主も眠る
+  assert(task_access::donations() == 1);
+  yield();
+  assert(frame(0).a0 == (uintptr_t)object_api::YIELD);
+  assert(kernel_instance.thread_context(0) != nullptr && current() == 0);
+  kernel_instance.terminate(11);
+  kernel_instance.terminate(12);
+  std::printf("  a yield that ends no donation reaches the handler intact: PASS\n");
 }
 
 void receivers_are_spawned_parked() {
@@ -1363,6 +1385,7 @@ int main() {
   higher_receiver_preempts_and_the_cap_holds_it();
   donation_runs_the_owner_until_it_yields();
   receivers_are_spawned_parked();
+  a_yield_that_ends_no_donation_keeps_its_number();
 #if defined(SHIZUKU_TASK_SMP)
   notify_from_the_other_core_is_refused();
   per_core_reads_survive_migration();

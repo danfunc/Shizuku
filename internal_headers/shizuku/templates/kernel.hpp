@@ -614,6 +614,8 @@ private:
   kernel_error task_donate(uint32_t thread, uint32_t core);
   // 代理実行を終える (持ち主の YIELD)。代理で走っていたなら true。
   bool task_end_donation(uint32_t core);
+  // donate を書く唯一の口。m_donations (donate が 1 つでもある) をここで合わせる。
+  void task_set_donate(uint32_t core, uint32_t priority, uint32_t value);
   void irq_push(uint32_t core, uint32_t index);       // 割り込みを止めて呼ぶ
   uint32_t irq_pop(uint32_t core, uint32_t priority); // 表の添字 (無ければ SOURCE_NONE)
   void receiver_restart(uint32_t thread, const task_queue &queue);

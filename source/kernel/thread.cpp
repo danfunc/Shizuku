@@ -65,6 +65,7 @@ template <> void KERNEL::irq_fired(uint32_t);
 template <> void KERNEL::irq_wait(KERNEL::FRAME &, uint32_t);
 template <> kernel_error KERNEL::task_donate(uint32_t, uint32_t);
 template <> bool KERNEL::task_end_donation(uint32_t);
+template <> void KERNEL::task_set_donate(uint32_t, uint32_t, uint32_t);
 template <> void KERNEL::receiver_restart(uint32_t, const KERNEL::task_queue &);
 template <> void KERNEL::task_reschedule(uint32_t);
 template <> void KERNEL::set_thread_ledger(uint32_t, KERNEL::call_ledger_entry *, uint32_t,
@@ -594,7 +595,7 @@ template <> kernel_error KERNEL::task_create(uint32_t priority, uint32_t thread)
   task.running = (uint16_t)thread;
   // 並び (head / tail) は残す: 前の task の源が並んでいれば、そのまま取り出される。
   m_queue[core][priority].current = (uint8_t)SOURCE_NONE;
-  m_queue[core][priority].donate = 0;
+  task_set_donate(core, priority, 0);
   m_queue[core][priority].entry = 0;
   __atomic_thread_fence(__ATOMIC_RELEASE); // 中身を書いてから作成済みにする
   task.flags = TASK_CREATED;
@@ -711,7 +712,7 @@ template <> void KERNEL::task_reschedule(uint32_t core) {
         const uint32_t to = m_queue[core][next].donate - 1u;
         const uint8_t flags = m_tasks[core][to].flags;
         if ((flags & (TASK_CREATED | TASK_READY | TASK_HELD)) != (TASK_CREATED | TASK_READY)) {
-          m_queue[core][next].donate = 0;
+          task_set_donate(core, next, 0);
           break;
         }
         next = to;
@@ -961,8 +962,7 @@ template <> kernel_error KERNEL::task_donate(uint32_t thread, uint32_t core) {
   const uint32_t owner = __atomic_load_n(&m_lend[thread].owner, __ATOMIC_ACQUIRE);
   if (owner == 0 || ((owner - 1u) >> 3) != core || ((owner - 1u) & 7u) == m_priority[core])
     return kernel_error::NOT_READY; // このコアの別の task が持つスレッドだけ (他は今の貸し出しで)
-  m_queue[core][m_priority[core]].donate = (uint8_t)(((owner - 1u) & 7u) + 1u);
-  m_donations[core] = 1;
+  task_set_donate(core, m_priority[core], ((owner - 1u) & 7u) + 1u);
   task_reschedule(core);
   return kernel_error::OK;
 }
@@ -972,22 +972,25 @@ template <> bool KERNEL::task_end_donation(uint32_t core) {
     return false;
   const bool proxy = m_donor[core] != m_priority[core];
   const uint32_t mine = m_priority[core] + 1u;
-  bool left = false;
   bool cleared = false;
-  for (uint32_t priority = 0; priority < TASK_COUNT; ++priority) {
-    task_queue &queue = m_queue[core][priority];
-    if (queue.donate == mine) {
-      queue.donate = 0;
+  for (uint32_t priority = 0; priority < TASK_COUNT; ++priority)
+    if (m_queue[core][priority].donate == mine) {
+      task_set_donate(core, priority, 0);
       cleared = true;
     }
-    left = left || queue.donate != 0;
-  }
-  m_donations[core] = left ? 1 : 0;
   if (!cleared)
     return false;
   const uint32_t before = m_priority[core];
   task_reschedule(core);
   return proxy || m_priority[core] != before;
+}
+
+template <> void KERNEL::task_set_donate(uint32_t core, uint32_t priority, uint32_t value) {
+  m_queue[core][priority].donate = (uint8_t)value;
+  uint8_t any = 0;
+  for (uint32_t p = 0; p < TASK_COUNT; ++p)
+    any |= m_queue[core][p].donate;
+  m_donations[core] = any != 0 ? 1 : 0;
 }
 
 extern "C" void shizuku_kernel_task_alarm_fired() { kernel_instance.task_alarm_fired(); }
@@ -1322,7 +1325,7 @@ template <> void KERNEL::fault_dispatch(KERNEL::CONTEXT *context) {
         irq_guard<BOARD, ARCH> guard;
         m_sources[core][queue.current].flags |= SOURCE_BLOCKED;
         queue.current = (uint8_t)SOURCE_NONE;
-        queue.donate = 0;
+        task_set_donate(core, priority, 0);
       }
       task_state &task = current_task(core);
       task.flags = (uint8_t)(task.flags & ~TASK_READY);
