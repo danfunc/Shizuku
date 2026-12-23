@@ -367,6 +367,18 @@ cc_test(
     deps = NATIVE_ROUTE_TEST_DEPS,
 )
 
+# RP2040 と ESP32-C6 の task の口 (region の書換え順、アラーム、切替えの起票、塞ぎ) の host 試験。
+cc_test(
+    name = "task_port_test",
+    srcs = ["tests/task_port_test.cpp"],
+    copts = ["-std=c++20"],
+    deps = [
+        "//arch/armv6m:headers",
+        "//boards/rp2040_pico_w:task_alarm",
+        "//chips/esp32_c6:headers",
+    ],
+)
+
 # カーネル本体のソース。//:kernel と //:shizuku_kernel (ESP32-C6 の .a) で共有する。
 KERNEL_SRCS = [
     "source/cpu_manager/init.cpp",
