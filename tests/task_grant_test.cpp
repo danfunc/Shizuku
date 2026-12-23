@@ -289,10 +289,52 @@ void same_deadline(uint32_t depth) {
   for (uint32_t lender = 0; lender < depth; ++lender) assert(reply_of(lender).value == EXPIRED);
   std::printf("  same deadline depth %u unwinds at once: PASS\n", depth);
 }
+
+// 祖先へ貸す = そこまで返す。渡した量は使わず、新しい段は積まない。
+void lend_to_ancestor() {
+  reset();
+  lend_chain(3, [](uint32_t) { return 100000u; });
+  const reply done = switch_to(1);
+  assert(done.error == (uint32_t)kernel_error::OK);
+  assert(current() == 1 && state(1) == state_t::RUNNING);
+  assert(kernel_instance.grant_active() && kernel_instance.grant_lender() == 0);
+  assert(state(0) == state_t::WAIT_GRANT && state(2) == state_t::READY && state(3) == state_t::READY);
+  assert(reply_of(1).value == YIELDED && reply_of(2).value == YIELDED);
+  yield();
+  assert_all_returned(3);
+
+  // 量が下限未満でも祖先へは返る (借り直しではないので量の検査をしない)。
+  reset();
+  lend_chain(2, [](uint32_t) { return 100000u; });
+  assert(primitive_from_current(primitive::GRANT, 0, 1).error == (uint32_t)kernel_error::OK);
+  assert_all_returned(2);
+  std::printf("  lend to ancestor returns up to it: PASS\n");
+}
+
+// 祖先まで返した時点でその祖先の持ち時間が切れていれば、もう 1 段外へ戻る。
+// そこに時間が残っているなら、そこで止まる (起点まで抜けない)。
+void lend_to_expired_ancestor() {
+  reset();
+  switch_to(1);      // 0 → 1 は期限なし
+  run_for(2, 5000);  // 1 → 2 に 5000
+  switch_to(3);      // 2 → 3 は同じ期限を継ぐ
+  g_left = 0;        // 刻みは撃ち切ったが PendSV はまだ
+  switch_to(2);      // 3 → 祖先 2
+  assert(current() == 1 && state(1) == state_t::RUNNING);
+  assert(kernel_instance.grant_active() && kernel_instance.grant_lender() == 0);
+  assert(state(0) == state_t::WAIT_GRANT && state(2) == state_t::READY && state(3) == state_t::READY);
+  assert(reply_of(2).value == YIELDED);  // 祖先 2 までは「返した」
+  assert(reply_of(1).value == EXPIRED);  // その先は期限切れ
+  yield();
+  assert_all_returned(3);
+  std::printf("  lend to an expired ancestor stops at the first level with time left: PASS\n");
+}
 }  // namespace
 
 int main() {
   std::printf("[TEST] task grant host tests\n");
+  lend_to_ancestor();
+  lend_to_expired_ancestor();
   for (uint32_t depth : {1u, 8u}) {
     nested_expiry(depth);
     nested_yield(depth);

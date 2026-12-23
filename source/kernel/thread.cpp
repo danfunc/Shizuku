@@ -279,14 +279,15 @@ SHIZUKU_SVC_RAM kernel_error KERNEL::do_grant(uint32_t target, uint64_t cycles) 
   if (target == current)
     return kernel_error::OK; // 自分へ貸すのは何もしないのと同じ
   grant_stack &grants = m_grants[core];
-  // FIXME(integrate): 祖先 unwind は設計誤り (未修正で持ち込み)
-  // 祖先への貸付け (A → B → A 等) は、祖先まで返却して grant_end=YIELDED 相当として扱い、
-  // 新たな貸付けフレームを積まない。
+  // ★祖先へ貸す = そこまで返す。祖先 (この鎖の貸し手) を指した貸付け (A → B → A など) は、祖先まで
+  //   返却して終わる。新しい段は積まず、渡した量は使わない。途中の貸し手には YIELDED が返る。
+  //   返した先の祖先が自分の持ち時間も使い切っていれば、巻き取りの通常の規則で更に外へ EXPIRED が
+  //   連鎖する (grant_unwind の中)。ここで止めるのは「祖先の段を外したら」であって「走るのが祖先に
+  //   なったら」ではない — 後者だと連鎖で祖先を通り越したあと、時間の残る段まで全部戻してしまう。
   for (uint32_t index = 0; index < grants.depth; ++index) {
     if (grants.frames[index].lender == target) {
-      while (m_current[core] != target && grants.depth > 0) {
+      while (grants.depth > index)
         grant_unwind(grant_end::YIELDED);
-      }
       return kernel_error::OK;
     }
   }
