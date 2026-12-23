@@ -72,7 +72,7 @@ public:
   // 1 つなので、貸し手につき 1 つで足りる。段数の上限はスレッド数になる。
   struct lend_record {
     uint16_t outer;    // 1 つ外の貸し手 (番号 + 1。0 = 無し)。LENT のときだけ有効
-    uint8_t owner;     // このスレッドが鎖に入っている task (コア番号 + 1。0 = どこにも無い)
+    uint8_t owner;     // このスレッドが鎖に入っている task (owner_code。0 = どこにも無い)
     uint8_t flags;     // LEND_*
     uint32_t deadline; // このスレッドが貸した相手の期限 (task 時計)。LEND_HAS_DEADLINE のときだけ有効
   };
@@ -84,11 +84,35 @@ public:
   // kobj はコア番号とコアごとの状態 (m_rotor など) を持ったまま走るので、移ると他コアの状態を触る。
   static constexpr uint8_t LEND_PIN_SHIFT = 4u;
 
-  // task (優先度を持つ実行の単位)。段 1 ではコアに 1 個 (優先度 0、上限なし) だけ。
+  // task (優先度を持つ実行の単位)。コアごと・優先度ごとに 1 個 (添字が優先度)。優先度 0 は起点の
+  // スレッドの task (常に ready、上限なし)。状態を書き換えるのは持ち主のコアの例外 (SVC / PendSV /
+  // fault) だけで、外からの依頼は 1 バイトの旗 (m_task_request) と PendSV の起票で渡す。
+  static constexpr uint32_t TASK_COUNT = 8;
+  static constexpr uint8_t TASK_CREATED = 1u;
+  static constexpr uint8_t TASK_READY = 2u;        // 走りたい
+  static constexpr uint8_t TASK_HELD = 4u;         // デバッガが running を止めている
+  static constexpr uint8_t TASK_WAKE_PENDING = 8u; // 待ちに入る前に起こされた
   struct task_state {
-    uint32_t used;   // task 時計: タイマを装填して走った分の累計 [クロック]。折り返す
-    uint16_t lender; // 一番内側の貸し手 (番号 + 1。0 = 貸し出し無し)
+    uint32_t used;    // task 時計: タイマを装填して走った分の累計 [クロック]。折り返す
+    uint16_t lender;  // 一番内側の貸し手 (番号 + 1。0 = 貸し出し無し)
+    uint16_t running; // この task で今走るスレッド (乗り換えで降りている間だけ意味がある)
+    volatile uint8_t flags; // TASK_*
   };
+  // 1 バイトの依頼。ARMv6-M には LDREX が無いので、旗ごとに 1 バイトにして書くだけにする。
+  struct task_request {
+    volatile uint8_t wake;
+    volatile uint8_t wait;
+  };
+  // このコアの今の task の優先度。
+  uint32_t task_priority() const { return m_priority[BOARD::core_num()]; }
+  // このコアに優先度 priority (1..7) の task を作り、READY のスレッドを根にする。まだ走らない。
+  // カーネルの記憶を書くので特権からだけ呼べる (svc の口は無い)。
+  kernel_error task_create(uint32_t priority, uint32_t thread);
+  // このコアの task を走れる状態にする (走行中なら次の待ちを 1 回打ち消す)。割り込みからも呼べる。
+  kernel_error task_ready(uint32_t priority);
+  static constexpr uint8_t owner_code(uint32_t core, uint32_t priority) {
+    return (uint8_t)(((core << 3) | priority) + 1u);
+  }
   // スレッド 1 本ぶんに貸してもらうバイト数。記録の表は、貸してもらった領域のスレッド表の後ろに置く。
   static constexpr uintptr_t thread_record_bytes() {
     return sizeof(thread_record) + sizeof(lend_record);
@@ -442,12 +466,12 @@ public:
     return (typename THREAD::state_t)m_threads[thread].thread.state;
   }
   // 今このコアで実行権を借りて走っているか (借り手の yield は貸し手への早期復帰)。
-  bool grant_active() const { return m_task[BOARD::core_num()].lender != 0; }
-  bool grant_active_on(uint32_t core) const { return m_task[core].lender != 0; }
+  bool grant_active() const { return current_task(BOARD::core_num()).lender != 0; }
+  bool grant_active_on(uint32_t core) const { return current_task(core).lender != 0; }
   // いま借り手として走っているときの、直近の貸し手。借り手でなければどのスレッドでもない番号を返す。
   // 貸し手へ返すには SWITCH(grant_lender()) を撃つ (SWITCH は GRANT(無制限) なので、
   // 貸し手に当たれば祖先返却として 1 段巻き取られる)。
-  uint32_t grant_lender() const { return (uint32_t)m_task[BOARD::core_num()].lender - 1u; }
+  uint32_t grant_lender() const { return (uint32_t)current_task(BOARD::core_num()).lender - 1u; }
 
   // タイマ例外から呼ばれる (期限の監視。切替そのものは最低優先度の遅延例外で行う)。
   void timer_expired();
@@ -457,8 +481,12 @@ public:
   // ★乗り換えはこのコアの例外なので、順序はコンパイラの並べ替えを止めれば足りる。
   void set_table_held(bool held) {
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
-    m_table_held[BOARD::core_num()] = held;
+    const uint32_t core = BOARD::core_num();
+    m_table_held[core] = held;
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    // 持っている間に見送った乗り換えは、放した所で起票し直す (8192 クロックの見直しは保険)。
+    if (!held && m_switch_pending[core])
+      ARCH::pend_context_switch();
   }
 
 private:
@@ -494,6 +522,17 @@ private:
   // 一番内側の残りをタイマへ装填する (幅が足りなければ刻んで継ぎ足す)。
   void arm_timer();
   bool claim(uint32_t thread, kernel_error &error);
+
+  task_state &current_task(uint32_t core) { return m_tasks[core][m_priority[core]]; }
+  const task_state &current_task(uint32_t core) const { return m_tasks[core][m_priority[core]]; }
+  // 依頼の旗を task の状態へ移す (PendSV)。
+  void task_take_requests(uint32_t core);
+  // 次に走るべき task の優先度 (走れる中で一番高いもの。0 は常に走れる)。
+  uint32_t task_select(uint32_t core) const;
+  // 今の task を降ろし (鎖と時計はそのまま)、priority の task を載せる。例外の中でだけ呼ぶ。
+  void task_switch(uint32_t core, uint32_t priority);
+  // 走れる中で一番高い task へ乗り換える。今の task のままならタイマを張り直すだけ。
+  void task_reschedule(uint32_t core);
 
   // 実行権の貸し出し。貸し手の鎖は task の lender から lend_record::outer をたどる。期限は task 時計の値で、
   // 内側の期限は外側の期限を超えない (min) ので借りた以上は又貸しできない (I-7)。一番内側が必ず最初に
@@ -536,7 +575,11 @@ private:
   uint32_t m_step_target;
   // 貸し出しの記録の表 (スレッド番号で引く)。貸してもらった領域のスレッド表の後ろ。
   lend_record *m_lend;
-  task_state m_task[CORE_COUNT];
+  task_state m_tasks[CORE_COUNT][TASK_COUNT];
+  uint8_t m_priority[CORE_COUNT];
+  task_request m_task_request[CORE_COUNT][TASK_COUNT];
+  volatile uint8_t m_task_requests[CORE_COUNT]; // 依頼が 1 つでもある
+  volatile bool m_switch_pending[CORE_COUNT];   // 見送った乗り換えがある
   // 今タイマへ装填した刻みの大きさ [クロック]。残りから引くために覚えておく。
   uint32_t m_armed[CORE_COUNT];
   volatile bool m_table_held[CORE_COUNT];

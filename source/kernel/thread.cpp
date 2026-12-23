@@ -85,8 +85,17 @@ template <> void KERNEL::set_thread_storage(void *memory, uintptr_t bytes) {
   m_lend = (lend_record *)(base + (uintptr_t)m_thread_count * sizeof(thread_record));
   for (uint32_t index = 0; index < m_thread_count; ++index)
     m_lend[index] = lend_record{};
-  for (uint32_t core = 0; core < CORE_COUNT; ++core)
-    m_task[core] = task_state{};
+  for (uint32_t core = 0; core < CORE_COUNT; ++core) {
+    for (uint32_t priority = 0; priority < TASK_COUNT; ++priority) {
+      m_tasks[core][priority] = task_state{};
+      m_task_request[core][priority].wake = 0;
+      m_task_request[core][priority].wait = 0;
+    }
+    m_tasks[core][0].flags = TASK_CREATED | TASK_READY;
+    m_priority[core] = 0;
+    m_task_requests[core] = 0;
+    m_switch_pending[core] = false;
+  }
 
   // 現在のスレッドのキャッシュを新しい表に張り直す (m_current は init で 0)。
   for (uint32_t core = 0; core < CORE_COUNT; ++core)
@@ -283,7 +292,8 @@ template <> SHIZUKU_SVC_RAM bool KERNEL::claim(uint32_t thread, kernel_error &er
     }
     m_lend[thread].flags = 0; // 固定は 1 回の再開まで
   }
-  __atomic_store_n(&m_lend[thread].owner, (uint8_t)(BOARD::core_num() + 1u), __ATOMIC_RELEASE);
+  const uint32_t core = BOARD::core_num();
+  __atomic_store_n(&m_lend[thread].owner, owner_code(core, m_priority[core]), __ATOMIC_RELEASE);
   return true;
 }
 
@@ -304,14 +314,15 @@ SHIZUKU_SVC_RAM kernel_error KERNEL::do_grant(uint32_t target, uint64_t cycles) 
   const uint32_t current = m_current[core];
   if (target == current)
     return kernel_error::OK; // 自分へ貸すのは何もしないのと同じ
-  task_state &task = m_task[core];
+  task_state &task = current_task(core);
+  const uint8_t owner = owner_code(core, m_priority[core]);
   // ★祖先へ貸す = そこまで返す。祖先 (この鎖の貸し手) を指した貸付け (A → B → A など) は、祖先まで
   //   返却して終わる。新しい段は積まず、渡した量は使わない。途中の貸し手には YIELDED が返る。
   //   返した先の祖先が自分の持ち時間も使い切っていれば、巻き取りの通常の規則で更に外へ EXPIRED が
   //   連鎖する (grant_unwind の中)。ここで止めるのは「祖先の段を外したら」であって「走るのが祖先に
   //   なったら」ではない — 後者だと連鎖で祖先を通り越したあと、時間の残る段まで全部戻してしまう。
   //   祖先かどうかは owner と LENT で分かる (探索しない)。
-  if (target < m_thread_count && m_lend[target].owner == core + 1u &&
+  if (target < m_thread_count && m_lend[target].owner == owner &&
       (m_lend[target].flags & LEND_LENT) != 0) {
     do
       grant_unwind(grant_end::YIELDED);
@@ -353,7 +364,7 @@ SHIZUKU_SVC_RAM kernel_error KERNEL::do_grant(uint32_t target, uint64_t cycles) 
   mine.outer = task.lender;
   mine.deadline = task.used + left;
   mine.flags = (uint8_t)(LEND_LENT | (limited ? LEND_HAS_DEADLINE : 0u));
-  __atomic_store_n(&mine.owner, (uint8_t)(core + 1u), __ATOMIC_RELEASE);
+  __atomic_store_n(&mine.owner, owner, __ATOMIC_RELEASE);
   task.lender = (uint16_t)(current + 1u);
   // 貸し手は WAIT_GRANT。READY ではないので他コアに拾われず、復帰はこのコアの
   // 巻き取り経路 (期限 or 早期復帰) だけになる。
@@ -367,7 +378,7 @@ SHIZUKU_SVC_RAM kernel_error KERNEL::do_grant(uint32_t target, uint64_t cycles) 
 // 1 段戻し、戻った先の持ち時間も尽きていれば続けて戻す (同じ期限の段が重なれば、その段数ぶん回る)。
 template <> SHIZUKU_SVC_RAM void KERNEL::grant_unwind(grant_end reason) {
   const uint32_t core = BOARD::core_num();
-  task_state &task = m_task[core];
+  task_state &task = current_task(core);
   if (task.lender == 0)
     return;
   grant_charge(); // 巻き取る前に、今の刻みで使ったぶんを時計へ足す
@@ -392,8 +403,14 @@ template <> SHIZUKU_SVC_RAM void KERNEL::grant_unwind(grant_end reason) {
     // ★current を移してから状態を読む (別コアの resume は状態を書いてから current を読み直す)。
     set_current(core, lender);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    if (!m_threads[lender].thread.is_state(THREAD::state_t::SUSPENDED))
+    if (!m_threads[lender].thread.is_state(THREAD::state_t::SUSPENDED)) {
       m_threads[lender].thread.set_state(THREAD::state_t::RUNNING);
+    } else if (m_priority[core] != 0) {
+      // 高い task の貸し手が止められていた: task ごと止まりにして、下の task へ譲る。
+      // (優先度 0 は下が無いので、今までどおりそのまま走る。)
+      task.flags = (uint8_t)(task.flags | TASK_HELD);
+      ARCH::pend_context_switch();
+    }
     // 借り手を返す。走り終えていたらそのまま (終了させたスレッドを生き返らせない)。
     // ★順序: m_current を移す → owner を消す (release) → READY を release で公開する。
     //   別コアが READY を claim した時点で owner = 0 と新しい m_current が見えているので、claim 側が
@@ -431,11 +448,9 @@ template <> SHIZUKU_SVC_RAM void KERNEL::grant_charge() {
 }
 
 template <> SHIZUKU_SVC_RAM void KERNEL::grant_charge_on(uint32_t core) {
-  task_state &task = m_task[core];
-  if (task.lender == 0 || m_armed[core] == 0) {
-    m_armed[core] = 0;
+  task_state &task = current_task(core);
+  if (m_armed[core] == 0)
     return;
-  }
   bool wrapped = false;
   const uint32_t left = ARCH::timer_remaining(wrapped);
   // 折り返していた = 刻みは撃ち切った。多めに数える側へ倒す (少なく数えると
@@ -449,15 +464,26 @@ template <> SHIZUKU_SVC_RAM void KERNEL::grant_charge_on(uint32_t core) {
 // 割り戻していて、その clk_sys が変わらない保証は無かった。
 template <> SHIZUKU_SVC_RAM void KERNEL::arm_timer() {
   const uint32_t core = BOARD::core_num();
-  const task_state &task = m_task[core];
-  if (task.lender == 0 || (m_lend[task.lender - 1u].flags & LEND_HAS_DEADLINE) == 0) {
+  const task_state &task = current_task(core);
+  bool wanted = false;
+  uint32_t chunk = 0xffffffffu;
+  if (task.lender != 0 && (m_lend[task.lender - 1u].flags & LEND_HAS_DEADLINE) != 0) {
+    const int32_t rest = (int32_t)(m_lend[task.lender - 1u].deadline - task.used);
+    chunk = rest > 0 ? (uint32_t)rest : 0u;
+    wanted = true;
+  }
+  if (m_switch_pending[core]) {
+    // 見送った乗り換えの見直し (錠を放す所の起票が本線で、これは保険)。
+    if (!wanted || chunk == 0 || chunk > GRANT_RETRY_CYCLES)
+      chunk = GRANT_RETRY_CYCLES;
+    wanted = true;
+  }
+  if (!wanted) {
     // 貸し出し無し、または期限なし (SWITCH)。取り上げる相手が居ないのでタイマは要らない。
     ARCH::timer_cancel();
     m_armed[core] = 0;
     return;
   }
-  const int32_t rest = (int32_t)(m_lend[task.lender - 1u].deadline - task.used);
-  uint32_t chunk = rest > 0 ? (uint32_t)rest : 0u;
   // タイマは幅が有限なので、長い貸しは刻んで継ぎ足す (期限自体は変わらない)。
   if (chunk > ARCH::TIMER_MAX_CYCLES)
     chunk = ARCH::TIMER_MAX_CYCLES;
@@ -469,14 +495,122 @@ template <> SHIZUKU_SVC_RAM void KERNEL::arm_timer() {
   ARCH::timer_oneshot(chunk);
 }
 
+template <> kernel_error KERNEL::task_create(uint32_t priority, uint32_t thread) {
+  const uint32_t core = BOARD::core_num();
+  if (priority == 0 || priority >= TASK_COUNT || thread >= m_thread_count ||
+      (m_tasks[core][priority].flags & TASK_CREATED) != 0)
+    return kernel_error::BAD_REQUEST;
+  if ((m_threads[thread].thread.affinity & (1u << core)) == 0)
+    return kernel_error::BAD_AFFINITY;
+  if (!ARCH::cas32(&m_threads[thread].thread.state, (uint32_t)THREAD::state_t::READY,
+                   (uint32_t)THREAD::state_t::PREEMPTED))
+    return kernel_error::NOT_READY;
+  __atomic_store_n(&m_lend[thread].owner, owner_code(core, priority), __ATOMIC_RELEASE);
+  task_state &task = m_tasks[core][priority];
+  task = task_state{};
+  task.running = (uint16_t)thread;
+  __atomic_thread_fence(__ATOMIC_RELEASE); // 中身を書いてから作成済みにする
+  task.flags = TASK_CREATED;
+  return kernel_error::OK;
+}
+
+template <> kernel_error KERNEL::task_ready(uint32_t priority) {
+  const uint32_t core = BOARD::core_num();
+  if (priority == 0 || priority >= TASK_COUNT ||
+      (m_tasks[core][priority].flags & TASK_CREATED) == 0)
+    return kernel_error::BAD_REQUEST;
+  m_task_request[core][priority].wake = 1;
+  __atomic_thread_fence(__ATOMIC_RELEASE); // 個別の旗 → まとめの旗 (取る側は逆順に見る)
+  m_task_requests[core] = 1;
+  ARCH::pend_context_switch();
+  return kernel_error::OK;
+}
+
+template <> void KERNEL::task_take_requests(uint32_t core) {
+  if (m_task_requests[core] == 0)
+    return;
+  // ★先に消してから調べる: この後に立った依頼は、立てた側の起票でもう一度来る。
+  m_task_requests[core] = 0;
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  for (uint32_t priority = 1; priority < TASK_COUNT; ++priority) {
+    task_state &task = m_tasks[core][priority];
+    task_request &request = m_task_request[core][priority];
+    // 待ち → 起こし の順に処理する (同じ回に両方あれば走れる状態が残る)。
+    if (request.wait != 0) {
+      request.wait = 0;
+      if ((task.flags & TASK_WAKE_PENDING) != 0)
+        task.flags = (uint8_t)(task.flags & ~TASK_WAKE_PENDING);
+      else
+        task.flags = (uint8_t)(task.flags & ~TASK_READY);
+    }
+    if (request.wake != 0) {
+      request.wake = 0;
+      if ((task.flags & TASK_CREATED) == 0)
+        continue;
+      if ((task.flags & TASK_HELD) != 0)
+        task.flags = (uint8_t)(task.flags & ~TASK_HELD);
+      else if ((task.flags & TASK_READY) != 0)
+        task.flags = (uint8_t)(task.flags | TASK_WAKE_PENDING);
+      task.flags = (uint8_t)(task.flags | TASK_READY);
+    }
+  }
+}
+
+// ★ARMv6-M には CLZ が無い。高々 7 回の比較で選ぶ (段数にもスレッド数にも依らない)。
+template <> uint32_t KERNEL::task_select(uint32_t core) const {
+  for (uint32_t priority = TASK_COUNT - 1; priority != 0; --priority)
+    if ((m_tasks[core][priority].flags & (TASK_CREATED | TASK_READY | TASK_HELD)) ==
+        (TASK_CREATED | TASK_READY))
+      return priority;
+  return 0;
+}
+
+template <> void KERNEL::task_switch(uint32_t core, uint32_t priority) {
+  // 時計を締めてタイマを止める。降りる task の鎖・期限・時計はこのまま (内側の期限も進まない)。
+  grant_charge_on(core);
+  ARCH::timer_cancel();
+  m_armed[core] = 0;
+  task_state &from = current_task(core);
+  const uint32_t outgoing = m_current[core];
+  from.running = (uint16_t)outgoing;
+  THREAD &out = m_threads[outgoing].thread;
+  if (out.is_state(THREAD::state_t::RUNNING))
+    ARCH::store_release32(&out.state, (uint32_t)THREAD::state_t::PREEMPTED);
+  task_state &to = m_tasks[core][priority];
+  const uint32_t incoming = to.running;
+  m_priority[core] = (uint8_t)priority;
+  set_current(core, incoming);
+  __atomic_thread_fence(__ATOMIC_SEQ_CST); // current を移してから状態を読む (resume と対)
+  if (m_threads[incoming].thread.is_state(THREAD::state_t::PREEMPTED))
+    m_threads[incoming].thread.set_state(THREAD::state_t::RUNNING);
+}
+
+template <> void KERNEL::task_reschedule(uint32_t core) {
+  while (true) {
+    const uint32_t next = task_select(core);
+    if (next == m_priority[core])
+      break;
+    task_state &task = m_tasks[core][next];
+    // 降りている間に running が止められていた / 終わらされた task は載せない。
+    const auto &thread = m_threads[task.running].thread;
+    if (next != 0 && thread.is_state(THREAD::state_t::SUSPENDED)) {
+      task.flags = (uint8_t)(task.flags | TASK_HELD);
+      continue;
+    }
+    task_switch(core, next);
+    break;
+  }
+  arm_timer();
+}
+
 // タイマ例外 (優先度は syscall より下、切替より上)。ここでは**切替を起票するだけ**で、
 // 実際の切替は最低優先度の遅延例外で起こす — これが 1 コア内の相互排除を無償で
 // 与える規約 (DESIGN §14.5.1)。
 template <> void KERNEL::timer_expired() {
   const uint32_t core = BOARD::core_num();
   m_faults.systick = cost_probe::saturating_increment(m_faults.systick); // 診断: SysTick の回数 (全コア合算)
-  const task_state &task = m_task[core];
-  if (task.lender == 0) {
+  const task_state &task = current_task(core);
+  if (task.lender == 0 && !m_switch_pending[core]) {
     ARCH::timer_cancel(); // 早期復帰と競合した後の遅れて来た発火
     m_armed[core] = 0;
     return;
@@ -484,7 +618,8 @@ template <> void KERNEL::timer_expired() {
   // ここへ来た時点で刻みは撃ち切っている (COUNTFLAG が立つので grant_charge が
   // 丸ごと足す)。期限前なら次の刻みを装填するだけ。
   grant_charge();
-  if (deadline_passed(m_lend[task.lender - 1u], task.used)) {
+  if (m_switch_pending[core] ||
+      (task.lender != 0 && deadline_passed(m_lend[task.lender - 1u], task.used))) {
     ARCH::timer_cancel();
     ARCH::pend_context_switch();
   } else {
@@ -522,16 +657,29 @@ template <> void KERNEL::resume(uint32_t thread) {
     return;
   uint32_t *state = &m_threads[thread].thread.state;
   uint32_t from = (uint32_t)THREAD::state_t::SUSPENDED;
+  if (*state != from)
+    return;
   while (true) {
     const uint32_t owner = __atomic_load_n(&m_lend[thread].owner, __ATOMIC_ACQUIRE);
     auto next = THREAD::state_t::READY;
-    if (owner != 0)
-      next = __atomic_load_n(&m_current[owner - 1u], __ATOMIC_ACQUIRE) == thread
-                 ? THREAD::state_t::RUNNING
-                 : THREAD::state_t::WAIT_GRANT;
+    if (owner != 0) {
+      const uint32_t core = (owner - 1u) >> 3, priority = (owner - 1u) & 7u;
+      const task_state &task = m_tasks[core][priority];
+      if (__atomic_load_n(&m_current[core], __ATOMIC_ACQUIRE) == thread)
+        next = THREAD::state_t::RUNNING;
+      else if (m_priority[core] != priority && task.running == thread)
+        next = THREAD::state_t::PREEMPTED; // 降りている task の running
+      else
+        next = THREAD::state_t::WAIT_GRANT;
+    }
     if ((uint32_t)next == from || !ARCH::cas32(state, from, (uint32_t)next) ||
-        next == THREAD::state_t::READY)
+        next == THREAD::state_t::READY) {
+      // 止まりになっていた task は起こし直す。別コアの task はそのコアの次の PendSV で拾われる。
+      if (owner != 0 && (owner - 1u) >> 3 == BOARD::core_num() &&
+          (m_tasks[BOARD::core_num()][(owner - 1u) & 7u].flags & TASK_HELD) != 0)
+        task_ready((owner - 1u) & 7u);
       return;
+    }
     from = (uint32_t)next;
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
   }
@@ -569,8 +717,14 @@ template <> void KERNEL::debug_dispatch(KERNEL::CONTEXT *context) {
 
   // 借り手として走っていたなら貸し手へ返す。そうでなければ復帰先へ渡す。
   // ★フォールトと同じ判断 — 「このコアで次に誰を走らせるか」は 1 か所で決める。
-  if (m_task[core].lender != 0) {
+  if (current_task(core).lender != 0) {
     grant_unwind(grant_end::EXPIRED);
+    return;
+  }
+  // 高い task の根は、task ごと止まりにして次の task へ譲る (resume で起こし直す)。
+  if (m_priority[core] != 0) {
+    current_task(core).flags = (uint8_t)(current_task(core).flags | TASK_HELD);
+    task_reschedule(core);
     return;
   }
   kernel_error error = kernel_error::OK;
@@ -643,7 +797,7 @@ template <> void KERNEL::fault_dispatch(KERNEL::CONTEXT *context) {
   }
   ARCH::fault_status_clear();
 #if defined(SHIZUKU_RP2040) && defined(SHIZUKU_SELFTEST_PROGRESS) && SHIZUKU_SELFTEST_PROGRESS > 0
-  shizuku_selftest_fault_phase(11, m_task[core].lender);
+  shizuku_selftest_fault_phase(11, current_task(core).lender);
 #endif
 
 
@@ -678,11 +832,18 @@ template <> void KERNEL::fault_dispatch(KERNEL::CONTEXT *context) {
 
   // 借り手として走っていたなら、貸し手へ返すのが自然な復帰先 (貸した側は
   // 「期限が来た」のと同じ形で戻ってくる)。
-  if (m_task[core].lender != 0) {
+  if (current_task(core).lender != 0) {
 #if defined(SHIZUKU_RP2040) && defined(SHIZUKU_SELFTEST_PROGRESS) && SHIZUKU_SELFTEST_PROGRESS > 0
     shizuku_selftest_fault_phase(15, 0);
 #endif
     grant_unwind(grant_end::EXPIRED);
+    return;
+  }
+  // 高い task の根が落ちたら task を廃止して、次の task へ。
+  if (m_priority[core] != 0) {
+    current_task(core).flags = 0;
+    __atomic_store_n(&m_lend[thread].owner, (uint8_t)0, __ATOMIC_RELEASE);
+    task_reschedule(core);
     return;
   }
   // そうでなければ、あらかじめ教えられている復帰先へ渡す。誰に渡すかは方針なので

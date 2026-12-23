@@ -108,7 +108,10 @@ using namespace shizuku;
 
 // task 時計と貸し出しの記録を直接読み書きする口 (kernel.hpp の friend)。
 struct shizuku::selftest::task_test_access {
-  static KERNEL::task_state &task() { return kernel_instance.m_task[0]; }
+  static KERNEL::task_state &task() { return kernel_instance.current_task(0); }
+  // bootstrap を通らないので、起点のスレッドを走行中にする。
+  static void boot_thread0() { kernel_instance.m_threads[0].thread.set_state(KERNEL::THREAD::state_t::RUNNING); }
+  static KERNEL::task_state &task(uint32_t priority) { return kernel_instance.m_tasks[0][priority]; }
   static KERNEL::lend_record &record(uint32_t thread) { return kernel_instance.m_lend[thread]; }
 };
 using task_access = shizuku::selftest::task_test_access;
@@ -138,6 +141,7 @@ void reset() {
                                     HANDLER_ENTRY);
   kernel_instance.thread_context(0)->sp = &frame0;
   kernel_instance.thread_context(0)->privileged = true;
+  shizuku::selftest::task_test_access::boot_thread0();
   for (uint32_t i = 1; i < THREADS; ++i) {
     KERNEL::spawn_request request{};
     request.entry_pc = 0x42050000u;
@@ -432,6 +436,7 @@ void resume_in_chain() {
   std::printf("  resume never makes a thread in a lend chain claimable: PASS\n");
 }
 
+
 // 走っているスレッドに kind を名乗らせる。
 void set_kind(uint32_t self, object_kind kind) {
   kernel_instance.set_thread_ledger(self, ledgers[self], 8, APP, (uint32_t)kind, KOBJ, HANDLER_ENTRY);
@@ -490,10 +495,215 @@ void handler_defers_then_cascades() {
   assert(reply_of(0).value == EXPIRED && reply_of(1).value == EXPIRED);
   std::printf("  handler defers, then all expired levels unwind: PASS\n");
 }
+
+// ---- 段 2: 複数の task と横取り ----------------------------------------------
+uint32_t priority() { return kernel_instance.task_priority(); }
+
+// thread を根にする task を作る (まだ走らない)。
+void create_task(uint32_t prio, uint32_t thread) {
+  assert(kernel_instance.task_create(prio, thread) == kernel_error::OK);
+  assert(state(thread) == state_t::PREEMPTED);
+}
+// 起こして、起票された PendSV を走らせる。
+void ready_task(uint32_t prio) {
+  const uint32_t before = g_pended;
+  assert(kernel_instance.task_ready(prio) == kernel_error::OK && g_pended == before + 1);
+  pendsv();
+}
+// 高い task の根が待ちに入る。
+void wait_task() {
+  const uint32_t before = g_pended;
+  yield();
+  assert(g_pended == before + 1);
+  pendsv();
+}
+
+// 横取りは下の task の鎖をそのまま止める: 残り時間は減らず、再開後に同じだけ走れる。
+void preemption_freezes_the_lower_task() {
+  reset();
+  create_task(5, 10);
+  run_for(1, 20000);
+  run_for(2, 10000);
+  run(3000);
+  ready_task(5);
+  assert(priority() == 5 && current() == 10 && state(10) == state_t::RUNNING);
+  assert(state(2) == state_t::PREEMPTED && state(1) == state_t::WAIT_GRANT && state(0) == state_t::WAIT_GRANT);
+  assert(!kernel_instance.grant_active() && g_armed == 0);
+  // 高い task の中の貸し借りと期限切れは、下の task の時計を動かさない。
+  run_for(11, 40000);
+  run(40000);
+  assert(current() == 10 && reply_of(10).value == EXPIRED && state(11) == state_t::READY);
+  wait_task();
+  assert(priority() == 0 && current() == 2 && state(2) == state_t::RUNNING);
+  assert(state(10) == state_t::PREEMPTED);
+  assert(kernel_instance.grant_lender() == 1 && g_armed == 7000);
+  run(6999);
+  assert(current() == 2);
+  run(1);
+  assert(current() == 1 && reply_of(1).value == EXPIRED && g_armed == 10000);
+  run(10000);
+  assert_all_returned(2);
+  std::printf("  preemption freezes the lower task's chain and clock: PASS\n");
+}
+
+// 別の task のスレッド (降りている、貸して待っている) は取れない。resume も READY にしない。
+void other_task_threads_cannot_be_taken() {
+  reset();
+  create_task(5, 10);
+  run_for(1, 100000);
+  run_for(2, 100000);
+  ready_task(5);
+  for (uint32_t target : {0u, 1u, 2u}) {
+    assert(run_for(target, 5000).error != (uint32_t)object_error::OK && current() == 10);
+    assert(switch_to(target).error != (uint32_t)kernel_error::OK && current() == 10);
+  }
+  kernel_instance.suspend(2);
+  kernel_instance.resume(2);
+  assert(state(2) == state_t::PREEMPTED);
+  assert(!kernel_instance.terminate_if_idle(2));
+  kernel_instance.suspend(1);
+  kernel_instance.resume(1);
+  assert(state(1) == state_t::WAIT_GRANT);
+  wait_task();
+  // 下の task の番では、高い task の降りている根を取れない。
+  assert(run_for(10, 5000).error != (uint32_t)object_error::OK && current() == 2);
+  kernel_instance.suspend(10);
+  kernel_instance.resume(10);
+  assert(state(10) == state_t::PREEMPTED);
+  yield();
+  yield();
+  assert_all_returned(2);
+  std::printf("  threads of another task cannot be claimed or lent to: PASS\n");
+}
+
+// 選ぶのは走れる中で一番高い task。待ちの前に起こされた分は失われない。
+void highest_ready_task_runs() {
+  reset();
+  create_task(1, 10);
+  create_task(4, 11);
+  create_task(7, 12);
+  ready_task(4);
+  assert(priority() == 4 && current() == 11);
+  ready_task(1);
+  assert(priority() == 4 && current() == 11);
+  ready_task(7);
+  assert(priority() == 7 && current() == 12 && state(11) == state_t::PREEMPTED);
+  ready_task(7);  // 走っている間に起こされた
+  wait_task();    // 1 回目の待ちはそれで打ち消される
+  assert(priority() == 7 && current() == 12);
+  wait_task();
+  assert(priority() == 4 && current() == 11);
+  wait_task();
+  assert(priority() == 1 && current() == 10);
+  wait_task();
+  assert(priority() == 0 && current() == 0 && state(0) == state_t::RUNNING);
+  assert(state(10) == state_t::PREEMPTED && state(11) == state_t::PREEMPTED && state(12) == state_t::PREEMPTED);
+  std::printf("  the highest ready task runs, no wakeup is lost: PASS\n");
+}
+
+// 錠を持つ間は横取りせず、放した所で起票し直す。起票が落ちても 8192 クロックの見直しが拾う。
+void table_lock_defers_task_switch() {
+  reset();
+  create_task(3, 10);
+  kernel_object_instance.table_lock();
+  ready_task(3);
+  assert(priority() == 0 && current() == 0 && g_armed == 8192);
+  uint32_t before = g_pended;
+  run(8192);  // 保険の見直し。まだ持っているので載せない
+  assert(g_pended == before + 1 && priority() == 0 && g_armed == 8192);
+  before = g_pended;
+  kernel_object_instance.table_unlock();
+  assert(g_pended == before + 1);  // 放した所で起票する
+  pendsv();
+  assert(priority() == 3 && current() == 10 && g_armed == 0);
+  before = g_pended;
+  kernel_object_instance.table_lock();
+  kernel_object_instance.table_unlock();
+  assert(g_pended == before);  // 見送りが無ければ起票しない
+  wait_task();
+  assert(priority() == 0 && current() == 0);
+  std::printf("  held table lock defers a task switch until unlock: PASS\n");
+}
+
+// HANDLER の中も横取りしない。出た後の見直しで載る。
+void handler_defers_task_switch() {
+  reset();
+  create_task(3, 10);
+  set_kind(0, object_kind::HANDLER);
+  ready_task(3);
+  assert(priority() == 0 && g_armed == 8192);
+  set_kind(0, object_kind::PLAIN);
+  run(8192);
+  assert(priority() == 3 && current() == 10);
+  wait_task();
+  assert(priority() == 0 && current() == 0 && g_armed == 0);
+  std::printf("  handler defers a task switch: PASS\n");
+}
+
+// デバッガが高い task の走行中スレッドを止めたら task ごと止まり、resume で戻る。
+void debugger_stop_holds_the_task() {
+  reset();
+  create_task(3, 10);
+  ready_task(3);
+  kernel_instance.debug_dispatch(context(current()));
+  assert(priority() == 0 && current() == 0 && state(10) == state_t::SUSPENDED);
+  kernel_instance.task_ready(3);  // 起こしても、止まっている間は resume でない限り載せない
+  kernel_instance.resume(10);
+  assert(state(10) == state_t::PREEMPTED);
+  pendsv();
+  assert(priority() == 3 && current() == 10 && state(10) == state_t::RUNNING);
+
+  // 降りている間に止められた task は載せない。
+  wait_task();
+  kernel_instance.suspend(10);
+  ready_task(3);
+  assert(priority() == 0 && current() == 0 && state(10) == state_t::SUSPENDED);
+  kernel_instance.resume(10);
+  pendsv();
+  assert(priority() == 3 && current() == 10);
+
+  // 止められた貸し手へ返るときも task ごと止まり、下の task が走る。
+  run_for(11, 100000);
+  kernel_instance.suspend(10);
+  yield();
+  assert(current() == 10 && state(10) == state_t::SUSPENDED);
+  pendsv();
+  assert(priority() == 0 && current() == 0);
+  kernel_instance.resume(10);
+  pendsv();
+  assert(priority() == 3 && current() == 10 && state(10) == state_t::RUNNING);
+  wait_task();
+  assert(priority() == 0 && current() == 0);
+  std::printf("  a stopped thread holds its task until resume: PASS\n");
+}
+
+// 高い task の根が終わる / fault すると task は廃止され、下の task が続きから走る。
+void task_root_exit_and_fault() {
+  reset();
+  create_task(3, 10);
+  create_task(4, 11);
+  ready_task(3);
+  kernel_instance.fault_dispatch(context(current()));
+  assert(priority() == 0 && current() == 0 && state(10) == state_t::TERMINATED);
+  assert(kernel_instance.task_ready(3) == kernel_error::BAD_REQUEST);
+  ready_task(4);
+  kernel_instance.terminate(11);
+  pendsv();
+  assert(priority() == 0 && current() == 0);
+  assert(kernel_instance.task_ready(4) == kernel_error::BAD_REQUEST);
+  std::printf("  a task whose root ends is retired: PASS\n");
+}
 }  // namespace
 
 int main() {
   std::printf("[TEST] task grant host tests\n");
+  preemption_freezes_the_lower_task();
+  other_task_threads_cannot_be_taken();
+  highest_ready_task_runs();
+  table_lock_defers_task_switch();
+  handler_defers_task_switch();
+  debugger_stop_holds_the_task();
+  task_root_exit_and_fault();
   resume_in_chain();
   lend_to_ancestor();
   lend_to_expired_ancestor();

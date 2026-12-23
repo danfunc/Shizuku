@@ -974,6 +974,9 @@ template <> bool KERNEL_OBJECT::schedule(uint32_t self) {
 #endif
   using state_t = KERNEL::THREAD::state_t;
   const uint32_t core = KERNEL::BOARD::core_num();
+  // ★高い task では回さない: ここで拾った無関係なスレッドが高い優先度で走ってしまう。
+  if (kernel_instance.task_priority() != 0)
+    return false;
   const uint64_t now = KERNEL::BOARD::time_us();
   // ★接続を進めるのはここ。譲るたびに 1 歩進むので、専用スレッドが要らない
   //   (専用スレッドにすると、それ自体が予算を食う口になる)。
@@ -1146,6 +1149,11 @@ template <> void KERNEL_OBJECT::exit_thread() {
   kernel_instance.terminate(self);
   if (kernel_instance.grant_active()) {
     ARCH::syscall((uintptr_t)primitive::SWITCH, kernel_instance.grant_lender()); // 貸し手へ返す
+    return;
+  }
+  // 高い task の根: task を廃止して下の task へ (PendSV が行う。ここへは戻らない)。
+  if (kernel_instance.task_priority() != 0) {
+    ARCH::pend_context_switch();
     return;
   }
   if (!schedule(self)) {

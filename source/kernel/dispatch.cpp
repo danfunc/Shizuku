@@ -681,8 +681,17 @@ template <> SHIZUKU_HOT SHIZUKU_SVC_RAM bool KERNEL::svc_get_caller(KERNEL::CONT
 //   grant 段が無い (貸し手が居ない = 起点のスレッド) ときは、起点のスレッドがスケジューラ役
 //   なので従来どおり kobj の schedule() へ転送する (false)。
 template <> SHIZUKU_HOT SHIZUKU_SVC_RAM bool KERNEL::svc_yield(KERNEL::CONTEXT *context, core_arg_t<ARCH> core) {
-  if (!grant_active_for(*this, core))
-    return false;
+  if (!grant_active_for(*this, core)) {
+    // 高い task の根の YIELD は「待ちに入る」(schedule() は優先度 0 の task の根からだけ)。
+    const uint32_t c = dispatch_core_index<ARCH, BOARD>(core);
+    if (m_priority[c] == 0)
+      return false;
+    ARCH::set_result(*context->sp, (uintptr_t)object_error::OK, 0);
+    m_task_request[c][m_priority[c]].wait = 1;
+    m_task_requests[c] = 1;
+    ARCH::pend_context_switch();
+    return true;
+  }
   if (native::defer_thread_switch<ARCH>(core)) return true;
   ARCH::set_result(*context->sp, (uintptr_t)object_error::OK, 0);
   grant_unwind(grant_end::YIELDED);
@@ -1047,12 +1056,18 @@ template <> SHIZUKU_SVC_RAM void KERNEL::pendsv_dispatch(KERNEL::CONTEXT *contex
     svc_dispatch(context, core);
   }
   const uint32_t core_idx = dispatch_core_index<ARCH, BOARD>(core);
-  task_state &task = m_task[core_idx];
-  if (task.lender == 0)
-    return;
+  task_take_requests(core_idx);
+  task_state &task = current_task(core_idx);
   grant_charge_on(core_idx);
-  lend_record &innermost = m_lend[task.lender - 1u];
-  if (!deadline_passed(innermost, task.used)) {
+  // 高い task の根が終わった (EXIT_THREAD) ら task を廃止する。
+  if (m_priority[core_idx] != 0 && task.lender == 0 &&
+      current_thread_for(*this, core).is_state(THREAD::state_t::TERMINATED))
+    task.flags = 0;
+  const bool expired =
+      task.lender != 0 && deadline_passed(m_lend[task.lender - 1u], task.used);
+  const bool preempt = task_select(core_idx) != m_priority[core_idx];
+  if (!expired && !preempt) {
+    m_switch_pending[core_idx] = false;
     arm_timer();
     return;
   }
@@ -1063,12 +1078,19 @@ template <> SHIZUKU_SVC_RAM void KERNEL::pendsv_dispatch(KERNEL::CONTEXT *contex
       m_table_held[core_idx]) {
     // 時計を期限の少し手前へ戻し、一番内側だけに次の見回りまでの時間を与える。外側と同じ期限なら
     // この段を外すときに時計を期限へ戻すので (LEND_GRACE)、外側も続けて切れる。
-    innermost.flags |= LEND_GRACE;
-    task.used = innermost.deadline - GRANT_RETRY_CYCLES;
+    if (expired) {
+      lend_record &innermost = m_lend[task.lender - 1u];
+      innermost.flags |= LEND_GRACE;
+      task.used = innermost.deadline - GRANT_RETRY_CYCLES;
+    }
+    m_switch_pending[core_idx] = preempt;
     arm_timer();
     return;
   }
-  grant_unwind(grant_end::EXPIRED);
+  m_switch_pending[core_idx] = false;
+  if (expired)
+    grant_unwind(grant_end::EXPIRED);
+  task_reschedule(core_idx);
 }
 
 } // namespace shizuku

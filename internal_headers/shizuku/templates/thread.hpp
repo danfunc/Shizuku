@@ -98,6 +98,9 @@ template <typename CONTEXT> struct thread {
     // 復帰は貸した側のコアの巻き取り経路だけ。
     WAIT_GRANT,
     TERMINATED, // 走り終えた (メソッドが return して戻り先が無かった)
+    // 高い優先度の task に横取りされた (その task の running)。READY ではないので誰も claim できず、
+    // 戻すのは持ち主のコアの task の乗り換えだけ。
+    PREEMPTED,
   };
 
   // 呼び出しフレームのスタック。実体はスレッド自身のスタック上にあり、ここは

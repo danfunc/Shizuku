@@ -59,7 +59,7 @@ template <> void KERNEL::bootstrap(
   }
   ARCH::set_priv(*thread.context, true);
   set_current(BOARD::core_num(), 0);
-  m_lend[0].owner = (uint8_t)(BOARD::core_num() + 1u); // claim を通らずに走り出すスレッド
+  m_lend[0].owner = owner_code(BOARD::core_num(), 0); // claim を通らずに走り出すスレッド
 
   // スレッドスタックへ移って entry を呼ぶ (戻らない)。以後このスレッドは
   // 「フレームを 1 枚も積んでいない」= ハンドラの枠の外なので、撃った svc は
@@ -101,7 +101,7 @@ void KERNEL::bootstrap_secondary(uint32_t thread, void (*entry)(),
   }
   ARCH::set_priv(*adopted.context, true);
   set_current(BOARD::core_num(), thread);
-  m_lend[thread].owner = (uint8_t)(BOARD::core_num() + 1u); // claim を通らずに走り出すスレッド
+  m_lend[thread].owner = owner_code(BOARD::core_num(), 0); // claim を通らずに走り出すスレッド
 
   ARCH::enter_thread_mode(top, limit, entry);
 }
