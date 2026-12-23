@@ -1208,6 +1208,22 @@ private:
   uintptr_t sleep_us(uintptr_t microseconds, object_error &error);
   void exit_thread();
   uintptr_t kill_thread(uintptr_t thread, object_error &error);
+  // ---- 割り込みと task (段 4) ----
+  uintptr_t register_irq(uintptr_t request_ptr, object_error &error);
+  uintptr_t unregister_irq(uintptr_t source, object_error &error);
+  uintptr_t notify(uintptr_t source, object_error &error);
+  uintptr_t donate(uintptr_t thread, object_error &error);
+  uintptr_t create_task(uintptr_t request_ptr, object_error &error);
+  bool privileged_caller(object_api api) const;
+  // 受付スレッドを作って priority の task の根にする。
+  bool create_receiver(uint32_t priority, uint32_t cap_cycles, uint32_t period_us,
+                       object_error &error);
+
+public:
+  static void receiver_entry(uintptr_t); // 受付の本体 (作り直しもここから)
+  void irq_deliver(uint32_t source);     // 源に登録されたメソッドを呼ぶ
+
+private:
   // そのオブジェクトのスレッドを走らせてよいコア (0 = どこでもよい)。
   uint32_t object_affinity(uintptr_t id) const;
   // ★軸 B (Q8)。呼び出し元ではなく**対象オブジェクトの性質**として引く —
@@ -1286,6 +1302,15 @@ private:
   volatile uint32_t m_table_lock;
   arena m_bookkeeping; // カーネルの簿記へ貸す (非特権から届かない場所)
   arena m_objects_arena; // オブジェクトが読み書きする (非特権から届く場所)
+  // 源の番号 (コア × 源) → 呼び先。試験の偽カーネルには源が無い。
+  static constexpr uint32_t IRQ_TABLE = []<class K = KERNEL>() constexpr {
+    if constexpr (requires { K::SOURCE_COUNT; })
+      return (uint32_t)(K::CORE_COUNT * K::SOURCE_COUNT);
+    else
+      return 1u;
+  }();
+  uint16_t m_irq_object[IRQ_TABLE];
+  uint8_t m_irq_method[IRQ_TABLE];
 };
 
 } // namespace templates

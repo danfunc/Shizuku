@@ -66,7 +66,7 @@ ecall = asm.split('.Lrv32_full_save:')[0]
 assert 'addi t0, t0, 4\n  sw t0, RV32_F_MEPC(sp)' in ecall
 assert 'li t0, RV32_ECALL_TABLE_ENTRIES\n  bltu a0, t0, .Lrv32_ecall_in_range\n  li a0, 0\n' in ecall
 assert 'slli a0, a0, 2\n  la t1, shizuku_rv32_ecall_table\n  add t1, t1, a0\n  lw t1, 0(t1)\n  j .Lrv32_save_done' in ecall
-assert '#define RV32_ECALL_TABLE_ENTRIES 35' in layout
+assert '#define RV32_ECALL_TABLE_ENTRIES 40' in layout
 # 戻りの出口は 3 つ (カーネルはルータに徹し、レジスタは素通し。.handoff/v3-design-notes.md §5g):
 #   RV32_TAG_ECALL       ECALL の普通の戻り。mepc / mstatus / a0 / a1 だけを読み、何も消さない。
 #   RV32_TAG_ECALL_SCRUB callee が自分の意思で戻らない巻き戻し・別スレッドの再開。読むのは同じ 4 つで、

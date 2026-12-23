@@ -464,6 +464,19 @@ public:
   }
 
   // caller の ecall 時点の SP (= 再開フレームの上端。ヘッダ枠方式ではヘッダ枠のアドレスと同じ)。
+#if defined(__riscv)
+  // 割り込みの禁止 (mstatus.MIE)。task と割り込みの源の表を書く区間で使う。
+  [[gnu::always_inline]] static inline uint32_t irq_save() {
+    uint32_t previous;
+    asm volatile("csrrci %0, mstatus, 8" : "=r"(previous)::"memory");
+    return previous;
+  }
+  [[gnu::always_inline]] static inline void irq_restore(uint32_t previous) {
+    if ((previous & 8u) != 0)
+      asm volatile("csrsi mstatus, 8" ::: "memory");
+  }
+#endif
+
   static uintptr_t call_return_sp(const context_t &context) {
 #if defined(SHIZUKU_C6_UMODE)
     if (!context.privileged) return u_stack_pointer(*context.sp);

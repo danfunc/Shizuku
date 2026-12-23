@@ -57,6 +57,13 @@ public:
   static constexpr bool has_task_alarm() { return true; }
   static void task_alarm(uint64_t deadline_us);
   static void task_kick(uint32_t core);
+  // task の受付に回す IRQ (段 4)。割り込みは呼んだコアの NVIC だけで有効にする。
+  static constexpr uint32_t IRQ_COUNT = 52;
+  static bool irq_attach(uint32_t irq); // 持ち主のある IRQ は断る
+  static void irq_detach(uint32_t irq);
+  static void irq_mask(uint32_t irq);
+  static void irq_unmask(uint32_t irq);
+  static void irq_clear_pending(uint32_t irq);
   static bool try_time_us(uint64_t &out);
   // ★クロックを知っているのは board (PORT §2.3)。上位は µs でしか話さない。
   static uint32_t cycles_per_us();

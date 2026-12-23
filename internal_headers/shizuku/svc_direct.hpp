@@ -26,7 +26,7 @@ enum class svc_direct_kind : uint8_t {
   GET_TIME,
 };
 
-inline constexpr unsigned svc_direct_table_size = 35;
+inline constexpr unsigned svc_direct_table_size = 40;
 // 番号 → 種別。switch で書くのは、例外入口が番号を直接ジャンプ表 (tbb) にできるようにするため
 // (配列を引くと、フラッシュの表の読みと範囲検査が 1 段増える)。下の static_assert が全番号で
 // svc_attributes と突き合わせる。

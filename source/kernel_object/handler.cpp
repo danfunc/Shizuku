@@ -77,6 +77,7 @@ template <> void KERNEL_OBJECT::exit_thread();
 template <>
 uintptr_t KERNEL_OBJECT::kill_thread(uintptr_t thread, object_error &error);
 template <> bool KERNEL_OBJECT::schedule(uint32_t);
+template <> void KERNEL_OBJECT::irq_deliver(uint32_t);
 template <> bool KERNEL_OBJECT::reclaim(uint32_t);
 template <> void KERNEL_OBJECT::table_lock();
 template <> void KERNEL_OBJECT::table_unlock();
@@ -1889,6 +1890,192 @@ uintptr_t KERNEL_OBJECT::memory_owner(uintptr_t handle, object_error &error) {
   return owner_of(handle, error);
 }
 
+// ---- 割り込みと task (段 4) -------------------------------------------------
+template <> bool KERNEL_OBJECT::privileged_caller(object_api api) const {
+  const uint32_t thread = kernel_instance.current_thread_id();
+  return svc_permission_allows((uintptr_t)api,
+                               object_protection(current_object(thread)) == PROTECTION_PRIVILEGED);
+}
+
+// 受付: 届いた順に 1 件受け取り、登録されたメソッドを同じスレッドで呼ぶ。
+template <> void KERNEL_OBJECT::receiver_entry(uintptr_t) {
+  for (;;) {
+    const auto received = ARCH::syscall((uintptr_t)primitive::WAIT_IRQ);
+    if (received.error == (uintptr_t)kernel_error::OK && received.value != KERNEL::SOURCE_NONE)
+      kernel_object_instance.irq_deliver((uint32_t)received.value);
+  }
+}
+
+template <> void KERNEL_OBJECT::irq_deliver(uint32_t source) {
+  if (source >= KERNEL::CORE_COUNT * KERNEL::SOURCE_COUNT)
+    return;
+  const uintptr_t object = m_irq_object[source];
+  if (!row_load(m_objects[object].created))
+    return;
+  const method_t entry = row_load(m_objects[object].methods[m_irq_method[source]]);
+  if (entry == nullptr)
+    return;
+  call_request request = callee_request(object, (uintptr_t)entry);
+  request.args[0] = source;
+  (void)ARCH::syscall((uintptr_t)primitive::CALL, (uintptr_t)&request);
+}
+
+template <>
+bool KERNEL_OBJECT::create_receiver(uint32_t priority, uint32_t cap_cycles, uint32_t period_us,
+                                    object_error &error) {
+  constexpr uintptr_t kStackAlign = ARCH::STACK_WINDOW_ALIGN;
+  constexpr uintptr_t kStackSlack = kStackAlign > BLOCK_ALIGN ? kStackAlign : 0;
+  table_lock();
+  const uintptr_t stack =
+      arena_allocate(m_objects_arena, THREAD_STACK_BYTES + kStackSlack, KERNEL_OBJECT_ID);
+  const uintptr_t ledger = arena_allocate(
+      m_bookkeeping, LEDGER_CAPACITY * sizeof(KERNEL::call_ledger_entry), KERNEL_OBJECT_ID);
+  table_unlock();
+  KERNEL::spawn_result spawned{kernel_error::NO_MEMORY, 0};
+  const uintptr_t base = (stack + kStackAlign - 1) & ~(kStackAlign - 1);
+  if (stack != 0 && ledger != 0) {
+    KERNEL::spawn_request request{};
+    request.entry_pc = (uintptr_t)&KERNEL_OBJECT::receiver_entry;
+    request.protection = PROTECTION_PRIVILEGED;
+    request.affinity = 1u << KERNEL::BOARD::core_num(); // 呼び手がコアに固定している
+    request.stack_base = base;
+    request.stack_bytes = THREAD_STACK_BYTES;
+    request.object_id = (uint32_t)KERNEL_OBJECT_ID;
+    request.object_generation = object_generation(KERNEL_OBJECT_ID);
+    request.kind = (uint32_t)object_kind::KERNEL_OBJECT;
+    request.ledger = (KERNEL::call_ledger_entry *)ledger;
+    request.ledger_capacity = LEDGER_CAPACITY;
+    request.parked = true;
+    spawned = kernel_instance.spawn(request);
+  }
+  if (spawned.error != kernel_error::OK) {
+    table_lock();
+    if (stack) arena_release(m_objects_arena, stack);
+    if (ledger) arena_release(m_bookkeeping, ledger);
+    table_unlock();
+    error = stack == 0 || ledger == 0 ? object_error::NO_MEMORY : object_error::NO_THREAD;
+    return false;
+  }
+  m_thread_object[spawned.thread] = (uint16_t)KERNEL_OBJECT_ID;
+  m_wake_at[spawned.thread] = 0;
+  m_budget[spawned.thread] = DEFAULT_BUDGET_CYCLES;
+  {
+    table_guard guard;
+    m_thread_stack[spawned.thread] = stack;
+    m_thread_ledger[spawned.thread] = ledger;
+  }
+  if (kernel_instance.task_create(priority, spawned.thread) != kernel_error::OK ||
+      kernel_instance.task_receiver(priority, (uintptr_t)&KERNEL_OBJECT::receiver_entry, base,
+                                    THREAD_STACK_BYTES) != kernel_error::OK ||
+      kernel_instance.task_set_limit(priority, cap_cycles, period_us) != kernel_error::OK) {
+    error = object_error::NOT_RUNNABLE;
+    return false;
+  }
+  return true;
+}
+
+template <>
+uintptr_t KERNEL_OBJECT::register_irq(uintptr_t request_ptr, object_error &error) {
+  const uint32_t thread = kernel_instance.current_thread_id();
+  if (!privileged_caller(object_api::REGISTER_IRQ)) {
+    error = object_error::NOT_PRIVILEGED;
+    return 0;
+  }
+  if (!stream_stack_range(thread, request_ptr, sizeof(irq_request))) {
+    error = object_error::BAD_MEMORY;
+    return 0;
+  }
+  const irq_request request = *(const irq_request *)request_ptr;
+  if (request.object >= OBJECT_COUNT || !row_load(m_objects[request.object].created)) {
+    error = object_error::BAD_OBJECT;
+    return 0;
+  }
+  if (request.method >= METHOD_COUNT ||
+      row_load(m_objects[request.object].methods[request.method]) == nullptr) {
+    error = object_error::BAD_METHOD;
+    return 0;
+  }
+  const uint32_t owner = (uint32_t)current_object(thread);
+  const uint32_t irq = request.irq == IRQ_REQUEST_NOTIFY ? KERNEL::IRQ_NONE : request.irq;
+  if (request.irq != IRQ_REQUEST_NOTIFY && request.irq >= KERNEL::IRQ_COUNT) {
+    error = object_error::BAD_OBJECT;
+    return 0;
+  }
+  // 源と task はコアごと。表を作り終えるまで、このコアに居る。
+  const uint32_t affinity = kernel_instance.pin_current();
+  uintptr_t value = 0;
+  const uint32_t kind = kernel_instance.task_kind(request.priority);
+  bool ready = kind == 2;
+  if (kind == 0 && request.priority != 0 && request.priority < KERNEL::TASK_COUNT)
+    ready = create_receiver(request.priority, request.cap_cycles, request.period_us, error);
+  else if (!ready || request.cap_cycles != 0)
+    error = object_error::NOT_RUNNABLE, ready = false; // 受付でない task / 上限は作るときだけ
+  if (ready) {
+    // ★錠を持つ間は乗り換わらないので、受付が表より先に動くことは無い。
+    table_guard guard;
+    const int source = kernel_instance.irq_register(irq, owner, request.priority, request.edge != 0);
+    if (source < 0) {
+      error = object_error::NOT_RUNNABLE;
+    } else {
+      m_irq_object[source] = (uint16_t)request.object;
+      m_irq_method[source] = (uint8_t)request.method;
+      value = (uintptr_t)source;
+    }
+  }
+  if (kind == 0 && ready)
+    (void)kernel_instance.task_ready(request.priority);
+  kernel_instance.unpin_current(affinity);
+  return value;
+}
+
+template <>
+uintptr_t KERNEL_OBJECT::unregister_irq(uintptr_t source, object_error &error) {
+  if (!privileged_caller(object_api::UNREGISTER_IRQ)) {
+    error = object_error::NOT_PRIVILEGED;
+    return 0;
+  }
+  table_guard guard;
+  if (kernel_instance.irq_unregister((uint32_t)source) != kernel_error::OK)
+    error = object_error::NOT_RUNNABLE;
+  return 0;
+}
+
+template <> uintptr_t KERNEL_OBJECT::notify(uintptr_t source, object_error &error) {
+  const uint32_t caller =
+      (uint32_t)current_object(kernel_instance.current_thread_id());
+  if (kernel_instance.irq_notify((uint32_t)source, caller) != kernel_error::OK)
+    error = object_error::NOT_PRIVILEGED;
+  return 0;
+}
+
+template <> uintptr_t KERNEL_OBJECT::donate(uintptr_t thread, object_error &error) {
+  if (ARCH::syscall((uintptr_t)primitive::DONATE, thread).error != (uintptr_t)kernel_error::OK)
+    error = object_error::NOT_RUNNABLE;
+  return 0;
+}
+
+template <>
+uintptr_t KERNEL_OBJECT::create_task(uintptr_t request_ptr, object_error &error) {
+  if (!privileged_caller(object_api::TASK_CREATE)) {
+    error = object_error::NOT_PRIVILEGED;
+    return 0;
+  }
+  if (!stream_stack_range(kernel_instance.current_thread_id(), request_ptr,
+                          sizeof(task_create_request))) {
+    error = object_error::BAD_MEMORY;
+    return 0;
+  }
+  const task_create_request request = *(const task_create_request *)request_ptr;
+  const uint32_t affinity = kernel_instance.pin_current();
+  if (kernel_instance.task_create(request.priority, request.thread) != kernel_error::OK ||
+      kernel_instance.task_set_limit(request.priority, request.cap_cycles, request.period_us) !=
+          kernel_error::OK ||
+      kernel_instance.task_ready(request.priority) != kernel_error::OK)
+    error = object_error::NOT_RUNNABLE;
+  kernel_instance.unpin_current(affinity);
+  return 0;
+}
+
 template <>
 uintptr_t KERNEL_OBJECT::handle(uintptr_t number, uintptr_t a1, uintptr_t a2,
                                 uintptr_t a3, uintptr_t unwind_floor) {
@@ -1992,6 +2179,36 @@ uintptr_t KERNEL_OBJECT::handle(uintptr_t number, uintptr_t a1, uintptr_t a2,
     break;
   case object_api::KILL_THREAD:
     value = kill_thread(a1, error);
+    break;
+  case object_api::REGISTER_IRQ:
+    if constexpr (KERNEL::TASK_COUNT > 1)
+      value = register_irq(a1, error);
+    else
+      error = object_error::UNKNOWN_API; // task を持てない板
+    break;
+  case object_api::UNREGISTER_IRQ:
+    if constexpr (KERNEL::TASK_COUNT > 1)
+      value = unregister_irq(a1, error);
+    else
+      error = object_error::UNKNOWN_API; // task を持てない板
+    break;
+  case object_api::NOTIFY:
+    if constexpr (KERNEL::TASK_COUNT > 1)
+      value = notify(a1, error);
+    else
+      error = object_error::UNKNOWN_API; // task を持てない板
+    break;
+  case object_api::DONATE:
+    if constexpr (KERNEL::TASK_COUNT > 1)
+      value = donate(a1, error);
+    else
+      error = object_error::UNKNOWN_API; // task を持てない板
+    break;
+  case object_api::TASK_CREATE:
+    if constexpr (KERNEL::TASK_COUNT > 1)
+      value = create_task(a1, error);
+    else
+      error = object_error::UNKNOWN_API; // task を持てない板
     break;
   default:
     // ★未知の番号は**ここの語彙**。黙って捨てず必ずエラーで返す

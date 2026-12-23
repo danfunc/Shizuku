@@ -59,12 +59,36 @@ template <> void KERNEL::task_alarm_fired();
 template <> void KERNEL::task_program_alarm(uint32_t);
 template <> void KERNEL::task_unhold(uint32_t, uint32_t);
 template <> void KERNEL::task_kicked();
+template <> uint32_t KERNEL::irq_pop(uint32_t, uint32_t);
+template <> void KERNEL::irq_push(uint32_t, uint32_t);
+template <> void KERNEL::irq_fired(uint32_t);
+template <> void KERNEL::irq_wait(KERNEL::FRAME &, uint32_t);
+template <> kernel_error KERNEL::task_donate(uint32_t, uint32_t);
+template <> bool KERNEL::task_end_donation(uint32_t);
+template <> void KERNEL::receiver_restart(uint32_t, const KERNEL::task_queue &);
+template <> void KERNEL::task_reschedule(uint32_t);
+template <> void KERNEL::set_thread_ledger(uint32_t, KERNEL::call_ledger_entry *, uint32_t,
+                                           uint32_t, uint32_t, uint32_t, uintptr_t, uint32_t);
 // task のアラームと別コアへの知らせは、板が宣言すれば使う (weak の既定は置かない: LTO の像で
 // 既定が呼ぶ側に畳み込まれ、板の実装が消えた)。
 //   has_task_alarm()      : アラームの有無
 //   task_alarm(deadline)  : time_us の時刻に撃つ (0 は取り消し)。撃ったら task_alarm_fired() を呼ぶ
 //   task_kick(core)       : core に知らせる。受けたら task_kicked() を呼ぶ。無ければ次の PendSV まで遅れる
 namespace {
+// 割り込みを止めて固定する区間 (板が持てばそれ、無ければ arch)。
+template <class B, class A> struct irq_guard {
+  irq_guard() {
+    if constexpr (requires { B::irq_save(); }) saved = B::irq_save();
+    else if constexpr (requires { A::irq_save(); }) saved = A::irq_save();
+  }
+  ~irq_guard() {
+    if constexpr (requires { B::irq_save(); }) B::irq_restore(saved);
+    else if constexpr (requires { A::irq_save(); }) A::irq_restore(saved);
+  }
+  irq_guard(const irq_guard &) = delete;
+  irq_guard &operator=(const irq_guard &) = delete;
+  uint32_t saved = 0;
+};
 template <class B> bool board_has_task_alarm() {
   if constexpr (requires { B::has_task_alarm(); })
     return B::has_task_alarm();
@@ -78,6 +102,23 @@ template <class B> void board_task_alarm(uint64_t deadline_us) {
 template <class B> void board_task_kick(uint32_t core) {
   if constexpr (requires { B::task_kick(core); })
     B::task_kick(core);
+}
+// ★明示特殊化の中の if constexpr は捨てられないので、板の口は依存テンプレートで呼ぶ。
+template <class B> bool board_irq_attach(uint32_t irq) {
+  if constexpr (requires { B::irq_attach(irq); }) return B::irq_attach(irq);
+  else return false;
+}
+template <class B> void board_irq_detach(uint32_t irq) {
+  if constexpr (requires { B::irq_detach(irq); }) B::irq_detach(irq);
+}
+template <class B> void board_irq_mask(uint32_t irq) {
+  if constexpr (requires { B::irq_mask(irq); }) B::irq_mask(irq);
+}
+template <class B> void board_irq_unmask(uint32_t irq) {
+  if constexpr (requires { B::irq_unmask(irq); }) B::irq_unmask(irq);
+}
+template <class B> void board_irq_clear_pending(uint32_t irq) {
+  if constexpr (requires { B::irq_clear_pending(irq); }) B::irq_clear_pending(irq);
 }
 } // namespace
 
@@ -119,6 +160,15 @@ template <> void KERNEL::set_thread_storage(void *memory, uintptr_t bytes) {
       m_task_request[core][priority].unhold = 0;
     }
     m_alarm[core] = 0;
+    for (uint32_t priority = 0; priority < TASK_COUNT; ++priority)
+      m_queue[core][priority] = {(uint8_t)SOURCE_NONE, (uint8_t)SOURCE_NONE,
+                                 (uint8_t)SOURCE_NONE, 0, 0, 0, 0};
+    for (uint32_t index = 0; index < SOURCE_COUNT; ++index)
+      m_sources[core][index] = irq_source{};
+    for (uint32_t irq = 0; irq < (IRQ_COUNT ? IRQ_COUNT : 1); ++irq)
+      m_irq_map[core][irq] = 0;
+    m_donor[core] = 0;
+    m_donations[core] = 0;
     m_tasks[core][0].flags = TASK_CREATED | TASK_READY;
     m_priority[core] = 0;
     m_task_requests[core] = 0;
@@ -227,7 +277,9 @@ KERNEL::spawn_result KERNEL::spawn(const KERNEL::spawn_request &request) {
                              request.argument);
   // ★READY は最後に release で公開する。ここまでの初期化が全部見えてから他コアが
   //   claim できるようにするため (先に公開すると途中初期化のまま走り出せる)。
-  ARCH::store_release32(&thread.state, (uint32_t)THREAD::state_t::READY);
+  // parked は誰にも拾われない状態で置く (task の根にする受付)。
+  ARCH::store_release32(&thread.state, (uint32_t)(request.parked ? THREAD::state_t::PREEMPTED
+                                                                 : THREAD::state_t::READY));
   return {kernel_error::OK, index};
 }
 
@@ -474,8 +526,9 @@ template <> SHIZUKU_SVC_RAM void KERNEL::grant_charge_on(uint32_t core) {
   // 貸した実行権が予定より長く握られる)。
   const uint32_t ran = (wrapped || left == 0) ? m_armed[core] : m_armed[core] - left;
   task.used += ran;
-  if (task.cap != 0)
-    task.left -= (int32_t)ran;
+  task_state &payer = m_tasks[core][m_donor[core]];
+  if (payer.cap != 0)
+    payer.left -= (int32_t)ran;
   m_armed[core] = wrapped ? 0 : left;
 }
 
@@ -492,8 +545,9 @@ template <> SHIZUKU_SVC_RAM void KERNEL::arm_timer() {
     chunk = rest > 0 ? (uint32_t)rest : 0u;
     wanted = true;
   }
-  if (task.cap != 0) {
-    const uint32_t left = task.left > 0 ? (uint32_t)task.left : 0u;
+  const task_state &payer = m_tasks[core][m_donor[core]];
+  if (payer.cap != 0) {
+    const uint32_t left = payer.left > 0 ? (uint32_t)payer.left : 0u;
     if (left < chunk)
       chunk = left;
     wanted = true;
@@ -522,6 +576,7 @@ template <> SHIZUKU_SVC_RAM void KERNEL::arm_timer() {
 }
 
 template <> kernel_error KERNEL::task_create(uint32_t priority, uint32_t thread) {
+  irq_guard<BOARD, ARCH> guard; // コアを固定し、PendSV に途中の task を見せない
   const uint32_t core = BOARD::core_num();
   if (priority == 0 || priority >= TASK_COUNT || thread >= m_thread_count ||
       (m_tasks[core][priority].flags & TASK_CREATED) != 0)
@@ -529,18 +584,25 @@ template <> kernel_error KERNEL::task_create(uint32_t priority, uint32_t thread)
   if ((m_threads[thread].thread.affinity & (1u << core)) == 0)
     return kernel_error::BAD_AFFINITY;
   if (!ARCH::cas32(&m_threads[thread].thread.state, (uint32_t)THREAD::state_t::READY,
-                   (uint32_t)THREAD::state_t::PREEMPTED))
+                   (uint32_t)THREAD::state_t::PREEMPTED) &&
+      !(m_threads[thread].thread.is_state(THREAD::state_t::PREEMPTED) &&
+        m_lend[thread].owner == 0)) // spawn_request::parked で置いたもの
     return kernel_error::NOT_READY;
   __atomic_store_n(&m_lend[thread].owner, owner_code(core, priority), __ATOMIC_RELEASE);
   task_state &task = m_tasks[core][priority];
   task = task_state{};
   task.running = (uint16_t)thread;
+  // 並び (head / tail) は残す: 前の task の源が並んでいれば、そのまま取り出される。
+  m_queue[core][priority].current = (uint8_t)SOURCE_NONE;
+  m_queue[core][priority].donate = 0;
+  m_queue[core][priority].entry = 0;
   __atomic_thread_fence(__ATOMIC_RELEASE); // 中身を書いてから作成済みにする
   task.flags = TASK_CREATED;
   return kernel_error::OK;
 }
 
 template <> kernel_error KERNEL::task_ready(uint32_t priority) {
+  irq_guard<BOARD, ARCH> guard;
   const uint32_t core = BOARD::core_num();
   if (priority == 0 || priority >= TASK_COUNT ||
       (m_tasks[core][priority].flags & TASK_CREATED) == 0)
@@ -573,6 +635,10 @@ template <> void KERNEL::task_take_requests(uint32_t core) {
   // ★先に消してから調べる: この後に立った依頼は、立てた側の起票でもう一度来る。
   m_task_requests[core] = 0;
   __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  for (uint32_t priority = 1; priority < TASK_COUNT; ++priority)
+    if ((m_tasks[core][priority].flags & TASK_IN_WAIT) != 0 &&
+        m_queue[core][priority].head != SOURCE_NONE)
+      m_tasks[core][priority].flags = (uint8_t)(m_tasks[core][priority].flags | TASK_READY);
   for (uint32_t priority = 1; priority < TASK_COUNT; ++priority) {
     task_state &task = m_tasks[core][priority];
     task_request &request = m_task_request[core][priority];
@@ -636,21 +702,292 @@ template <> void KERNEL::task_switch(uint32_t core, uint32_t priority) {
 
 template <> void KERNEL::task_reschedule(uint32_t core) {
   while (true) {
-    const uint32_t next = task_select(core);
-    if (next == m_priority[core])
-      break;
-    task_state &task = m_tasks[core][next];
-    // 降りている間に running が止められていた / 終わらされた task は載せない。
-    const auto &thread = m_threads[task.running].thread;
-    if (next != 0 && thread.is_state(THREAD::state_t::SUSPENDED)) {
-      task.flags = (uint8_t)(task.flags | TASK_HELD);
-      continue;
+    const uint32_t chosen = task_select(core);
+    uint32_t next = chosen;
+    // 代理実行: donate をたどる (高々 TASK_COUNT 段)。相手が走れないなら代理を解き、頼んだ側が
+    // 走って取り直す。
+    if (m_donations[core] != 0) {
+      for (uint32_t depth = 0; depth < TASK_COUNT && m_queue[core][next].donate != 0; ++depth) {
+        const uint32_t to = m_queue[core][next].donate - 1u;
+        const uint8_t flags = m_tasks[core][to].flags;
+        if ((flags & (TASK_CREATED | TASK_READY | TASK_HELD)) != (TASK_CREATED | TASK_READY)) {
+          m_queue[core][next].donate = 0;
+          break;
+        }
+        next = to;
+      }
     }
-    task_switch(core, next);
+    if (next != m_priority[core]) {
+      task_state &task = m_tasks[core][next];
+      // 降りている間に running が止められていた / 終わらされた task は載せない。
+      const auto &thread = m_threads[task.running].thread;
+      if (next != 0 && thread.is_state(THREAD::state_t::SUSPENDED)) {
+        task.flags = (uint8_t)(task.flags | TASK_HELD);
+        continue;
+      }
+      task_switch(core, next);
+    } else {
+      grant_charge_on(core); // 上限を引く側が変わる前に締める
+    }
+    m_donor[core] = (uint8_t)chosen;
+    // 待っていた受付を載せた: 一番古い源を 1 件、WAIT_IRQ の戻り値に書く。
+    task_state &task = current_task(core);
+    if (next != 0 && (task.flags & TASK_IN_WAIT) != 0 && task.lender == 0) {
+      const uint32_t index = irq_pop(core, next);
+      if (index == SOURCE_NONE) {
+        task.flags = (uint8_t)(task.flags & ~TASK_READY);
+        continue;
+      }
+      task.flags = (uint8_t)(task.flags & ~TASK_IN_WAIT);
+      ARCH::set_result(*m_threads[m_current[core]].context.sp, (uintptr_t)kernel_error::OK,
+                       (uintptr_t)(core * SOURCE_COUNT + index));
+    }
     break;
   }
   arm_timer();
   task_program_alarm(core);
+}
+
+// ---- 割り込みと NOTIFY の源 (段 4) -------------------------------------------
+extern "C" void shizuku_kernel_irq_fired(uint32_t irq) { kernel_instance.irq_fired(irq); }
+
+template <> kernel_error KERNEL::task_receiver(uint32_t priority, uintptr_t entry,
+                                               uintptr_t stack_base, uintptr_t stack_bytes) {
+  irq_guard<BOARD, ARCH> guard;
+  const uint32_t core = BOARD::core_num();
+  if (priority == 0 || priority >= TASK_COUNT ||
+      (m_tasks[core][priority].flags & TASK_CREATED) == 0 || entry == 0)
+    return kernel_error::BAD_REQUEST;
+  task_queue &queue = m_queue[core][priority];
+  queue.entry = entry;
+  queue.stack_base = stack_base;
+  queue.stack_top = stack_base + stack_bytes;
+  return kernel_error::OK;
+}
+
+template <> uint32_t KERNEL::task_kind(uint32_t priority) const {
+  irq_guard<BOARD, ARCH> guard;
+  const uint32_t core = BOARD::core_num();
+  if (priority >= TASK_COUNT || (m_tasks[core][priority].flags & TASK_CREATED) == 0)
+    return 0;
+  return m_queue[core][priority].entry != 0 ? 2u : 1u;
+}
+
+template <> void KERNEL::receiver_restart(uint32_t index, const task_queue &queue) {
+  THREAD &thread = m_threads[index].thread;
+  set_thread_ledger(index, thread.ledger, thread.ledger_capacity, thread.base_object,
+                    thread.base_kind, thread.base_handler_object, thread.base_handler_entry,
+                    thread.call_stack.base_object_generation);
+  *thread.context = CONTEXT{};
+  ARCH::stack_limit_set(*thread.context, (queue.stack_base + 7) & ~(uintptr_t)7);
+  ARCH::set_priv(*thread.context, true);
+  ARCH::set_region_window(*thread.context, 0, 0);
+  ARCH::prepare_thread_entry(*thread.context, queue.stack_top, queue.entry,
+                             ARCH::return_stub(), 0);
+  thread.set_state(THREAD::state_t::PREEMPTED);
+}
+
+template <> uint32_t KERNEL::pin_current() {
+  irq_guard<BOARD, ARCH> guard;
+  const uint32_t core = BOARD::core_num();
+  THREAD &thread = m_threads[m_current[core]].thread;
+  const uint32_t previous = thread.affinity;
+  thread.affinity = 1u << core;
+  return previous;
+}
+template <> void KERNEL::unpin_current(uint32_t affinity) {
+  irq_guard<BOARD, ARCH> guard;
+  m_threads[m_current[BOARD::core_num()]].thread.affinity = affinity;
+}
+
+template <> int KERNEL::irq_register(uint32_t irq, uint32_t owner, uint32_t priority, bool edge) {
+  irq_guard<BOARD, ARCH> guard;
+  const uint32_t core = BOARD::core_num();
+  if (priority == 0 || priority >= TASK_COUNT ||
+      (m_tasks[core][priority].flags & TASK_CREATED) == 0)
+    return -1;
+  uint32_t index = 0;
+  while (index < SOURCE_COUNT && m_sources[core][index].flags != 0)
+    ++index;
+  if (index == SOURCE_COUNT)
+    return -1;
+  if (irq != IRQ_NONE &&
+      (irq >= IRQ_COUNT || m_irq_map[core][irq] != 0 || !board_irq_attach<BOARD>(irq)))
+    return -1;
+  m_sources[core][index] = {(uint16_t)owner, (uint8_t)priority, (uint8_t)irq,
+                            (uint8_t)(SOURCE_USED | (edge ? SOURCE_EDGE : 0u)),
+                            (uint8_t)SOURCE_NONE};
+  if (irq != IRQ_NONE) {
+    m_irq_map[core][irq] = (uint8_t)(index + 1u);
+    board_irq_unmask<BOARD>(irq);
+  }
+  return (int)(core * SOURCE_COUNT + index);
+}
+
+template <> kernel_error KERNEL::irq_unregister(uint32_t id) {
+  irq_guard<BOARD, ARCH> guard;
+  const uint32_t core = BOARD::core_num();
+  if (id >= CORE_COUNT * SOURCE_COUNT)
+    return kernel_error::BAD_REQUEST;
+  if (id / SOURCE_COUNT != core)
+    return kernel_error::BAD_AFFINITY;
+  const uint32_t index = id % SOURCE_COUNT;
+  irq_source &source = m_sources[core][index];
+  if ((source.flags & (SOURCE_USED | SOURCE_DELETE)) != SOURCE_USED)
+    return kernel_error::BAD_REQUEST;
+  if (source.irq != IRQ_NONE) {
+    board_irq_mask<BOARD>(source.irq);
+    board_irq_clear_pending<BOARD>(source.irq);
+    board_irq_detach<BOARD>(source.irq);
+    m_irq_map[core][source.irq] = 0;
+    source.irq = (uint8_t)IRQ_NONE;
+  }
+  if ((source.flags & SOURCE_QUEUED) != 0 || m_queue[core][source.task].current == index)
+    source.flags |= SOURCE_DELETE;
+  else
+    source.flags = 0;
+  return kernel_error::OK;
+}
+
+template <> void KERNEL::irq_push(uint32_t core, uint32_t index) {
+  irq_source &source = m_sources[core][index];
+  if ((source.flags & SOURCE_QUEUED) != 0)
+    return; // 並んでいる間の重ねがけは 1 件にまとまる
+  source.flags |= SOURCE_QUEUED;
+  source.next = (uint8_t)SOURCE_NONE;
+  task_queue &queue = m_queue[core][source.task];
+  if (queue.head == SOURCE_NONE)
+    queue.head = (uint8_t)index;
+  else
+    m_sources[core][queue.tail].next = (uint8_t)index;
+  queue.tail = (uint8_t)index;
+}
+
+template <> uint32_t KERNEL::irq_pop(uint32_t core, uint32_t priority) {
+  while (true) {
+    irq_guard<BOARD, ARCH> guard; // 削除待ちを捨てるときも、1 件ごとに割り込み禁止を解く
+    task_queue &queue = m_queue[core][priority];
+    const uint32_t index = queue.head;
+    if (index == SOURCE_NONE)
+      return SOURCE_NONE;
+    irq_source &source = m_sources[core][index];
+    queue.head = source.next;
+    source.flags = (uint8_t)(source.flags & ~SOURCE_QUEUED);
+    if ((source.flags & SOURCE_DELETE) != 0) {
+      source.flags = 0;
+      continue;
+    }
+    queue.current = (uint8_t)index;
+    return index;
+  }
+}
+
+template <> kernel_error KERNEL::irq_notify(uint32_t id, uint32_t caller) {
+  irq_guard<BOARD, ARCH> guard;
+  const uint32_t core = BOARD::core_num();
+  if (id >= CORE_COUNT * SOURCE_COUNT)
+    return kernel_error::BAD_REQUEST;
+  if (id / SOURCE_COUNT != core)
+    return kernel_error::BAD_AFFINITY;
+  const uint32_t index = id % SOURCE_COUNT;
+  const irq_source &source = m_sources[core][index];
+  if ((source.flags & (SOURCE_USED | SOURCE_DELETE)) != SOURCE_USED || source.owner != caller)
+    return kernel_error::BAD_REQUEST;
+  if (source.irq != IRQ_NONE)
+    board_irq_mask<BOARD>(source.irq); // IRQ の源も、並んでいる間は塞ぐ
+  irq_push(core, index);
+  m_task_requests[core] = 1;
+  ARCH::pend_context_switch();
+  return kernel_error::OK;
+}
+
+template <> void KERNEL::irq_fired(uint32_t irq) {
+  if (irq >= IRQ_COUNT)
+    return;
+  {
+    irq_guard<BOARD, ARCH> guard;
+    const uint32_t core = BOARD::core_num();
+    board_irq_mask<BOARD>(irq); // 先に塞ぐ (持ち主の無い IRQ で回り続けない)
+    const uint32_t mapped = m_irq_map[core][irq];
+    if (mapped == 0)
+      return;
+    irq_push(core, mapped - 1u);
+    m_task_requests[core] = 1;
+  }
+  ARCH::pend_context_switch();
+}
+
+template <> void KERNEL::irq_wait(FRAME &frame, uint32_t core) {
+  const uint32_t priority = m_priority[core];
+  task_state &task = current_task(core);
+  if (priority == 0 || task.lender != 0) {
+    ARCH::set_result(frame, (uintptr_t)kernel_error::BAD_REQUEST, SOURCE_NONE);
+    return;
+  }
+  {
+    // 直前の源の塞ぎを外す (並び直しているなら外さない。取り出して処理した後で外す)。
+    irq_guard<BOARD, ARCH> guard;
+    task_queue &queue = m_queue[core][priority];
+    const uint32_t done = queue.current;
+    queue.current = (uint8_t)SOURCE_NONE;
+    if (done != SOURCE_NONE) {
+      irq_source &source = m_sources[core][done];
+      if ((source.flags & SOURCE_QUEUED) == 0) {
+        if ((source.flags & SOURCE_DELETE) != 0) {
+          source.flags = 0;
+        } else if (source.irq != IRQ_NONE && (source.flags & SOURCE_BLOCKED) == 0) {
+          if ((source.flags & SOURCE_EDGE) == 0)
+            board_irq_clear_pending<BOARD>(source.irq); // レベル: 要因を消した後の残りを捨てる
+          board_irq_unmask<BOARD>(source.irq);
+        }
+      }
+    }
+  }
+  const uint32_t index = irq_pop(core, priority);
+  if (index != SOURCE_NONE) {
+    ARCH::set_result(frame, (uintptr_t)kernel_error::OK,
+                     (uintptr_t)(core * SOURCE_COUNT + index));
+    return;
+  }
+  // 空: 待ちに入って降りる。この後に届いた分は、割り込み側の起票で PendSV が ready にする。
+  ARCH::set_result(frame, (uintptr_t)kernel_error::OK, SOURCE_NONE);
+  task.flags = (uint8_t)((task.flags | TASK_IN_WAIT) & ~TASK_READY);
+  task_reschedule(core);
+}
+
+template <> kernel_error KERNEL::task_donate(uint32_t thread, uint32_t core) {
+  if (thread >= m_thread_count)
+    return kernel_error::BAD_REQUEST;
+  const uint32_t owner = __atomic_load_n(&m_lend[thread].owner, __ATOMIC_ACQUIRE);
+  if (owner == 0 || ((owner - 1u) >> 3) != core || ((owner - 1u) & 7u) == m_priority[core])
+    return kernel_error::NOT_READY; // このコアの別の task が持つスレッドだけ (他は今の貸し出しで)
+  m_queue[core][m_priority[core]].donate = (uint8_t)(((owner - 1u) & 7u) + 1u);
+  m_donations[core] = 1;
+  task_reschedule(core);
+  return kernel_error::OK;
+}
+
+template <> bool KERNEL::task_end_donation(uint32_t core) {
+  if (m_donations[core] == 0)
+    return false;
+  const bool proxy = m_donor[core] != m_priority[core];
+  const uint32_t mine = m_priority[core] + 1u;
+  bool left = false;
+  bool cleared = false;
+  for (uint32_t priority = 0; priority < TASK_COUNT; ++priority) {
+    task_queue &queue = m_queue[core][priority];
+    if (queue.donate == mine) {
+      queue.donate = 0;
+      cleared = true;
+    }
+    left = left || queue.donate != 0;
+  }
+  m_donations[core] = left ? 1 : 0;
+  if (!cleared)
+    return false;
+  const uint32_t before = m_priority[core];
+  task_reschedule(core);
+  return proxy || m_priority[core] != before;
 }
 
 extern "C" void shizuku_kernel_task_alarm_fired() { kernel_instance.task_alarm_fired(); }
@@ -661,6 +998,7 @@ template <> void KERNEL::task_alarm_fired() {
 }
 
 template <> kernel_error KERNEL::task_set_limit(uint32_t priority, uint32_t cap, uint32_t period_us) {
+  irq_guard<BOARD, ARCH> guard;
   const uint32_t core = BOARD::core_num();
   if (priority == 0 || priority >= TASK_COUNT || cap > MAX_LEND_CYCLES || (cap != 0 && period_us == 0))
     return kernel_error::BAD_REQUEST;
@@ -724,7 +1062,7 @@ template <> void KERNEL::task_program_alarm(uint32_t core) {
     if (task.wake_us != 0)
       earlier(task.wake_us);
     // 補充の時刻が要るのは、使い切って待っている task と、走っている task (周期の頭をまたぐ)。
-    if (task.cap != 0 && (priority == m_priority[core] ||
+    if (task.cap != 0 && (priority == m_priority[core] || priority == m_donor[core] ||
                           (task_throttled(task) && (task.flags & TASK_READY) != 0)))
       earlier(task.replenish_us);
   }
@@ -742,7 +1080,8 @@ template <> void KERNEL::timer_expired() {
   const uint32_t core = BOARD::core_num();
   m_faults.systick = cost_probe::saturating_increment(m_faults.systick); // 診断: SysTick の回数 (全コア合算)
   const task_state &task = current_task(core);
-  if (task.lender == 0 && task.cap == 0 && !m_switch_pending[core]) {
+  const task_state &payer = m_tasks[core][m_donor[core]];
+  if (task.lender == 0 && task.cap == 0 && payer.cap == 0 && !m_switch_pending[core]) {
     ARCH::timer_cancel(); // 早期復帰と競合した後の遅れて来た発火
     m_armed[core] = 0;
     return;
@@ -750,7 +1089,7 @@ template <> void KERNEL::timer_expired() {
   // ここへ来た時点で刻みは撃ち切っている (COUNTFLAG が立つので grant_charge が
   // 丸ごと足す)。期限前なら次の刻みを装填するだけ。
   grant_charge();
-  if (m_switch_pending[core] || task_throttled(task) ||
+  if (m_switch_pending[core] || task_throttled(payer) ||
       (task.lender != 0 && deadline_passed(m_lend[task.lender - 1u], task.used))) {
     ARCH::timer_cancel();
     ARCH::pend_context_switch();
@@ -973,7 +1312,30 @@ template <> void KERNEL::fault_dispatch(KERNEL::CONTEXT *context) {
   }
   // 高い task の根が落ちたら task を廃止して、次の task へ。
   if (m_priority[core] != 0) {
+    const uint32_t priority = m_priority[core];
+    task_queue &queue = m_queue[core][priority];
+    if (queue.entry != 0 && queue.current != SOURCE_NONE &&
+        current_task(core).running == thread) {
+      // ★fault した源だけ塞いだままにし、受付を同じ stack で作り直す。他の源は進む。
+      //   いったん降りて (窓などはいつもの乗り換えで載せ直す) から作り直す。
+      {
+        irq_guard<BOARD, ARCH> guard;
+        m_sources[core][queue.current].flags |= SOURCE_BLOCKED;
+        queue.current = (uint8_t)SOURCE_NONE;
+        queue.donate = 0;
+      }
+      task_state &task = current_task(core);
+      task.flags = (uint8_t)(task.flags & ~TASK_READY);
+      m_threads[thread].thread.set_state(THREAD::state_t::RUNNING);
+      task_reschedule(core); // PREEMPTED にはならない (RUNNING なら task_switch が置く)
+      receiver_restart(thread, queue);
+      m_task_request[core][priority].wake = 1;
+      m_task_requests[core] = 1;
+      ARCH::pend_context_switch();
+      return;
+    }
     current_task(core).flags = 0;
+    m_queue[core][priority].entry = 0;
     __atomic_store_n(&m_lend[thread].owner, (uint8_t)0, __ATOMIC_RELEASE);
     task_reschedule(core);
     return;

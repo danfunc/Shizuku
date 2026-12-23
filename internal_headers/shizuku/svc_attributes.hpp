@@ -30,7 +30,7 @@ struct svc_attribute {
 // Mode does NOT alter objectland raw routing: if a custom dedicated parent handler is
 // bound (to_root == false), raw SVC delivery to the registered parent is strictly preserved.
 inline constexpr auto svc_attributes = [] {
-  std::array<svc_attribute, 35> a{};
+  std::array<svc_attribute, 40> a{};
   for (auto &v : a)
     v = {svc_permission::unprivileged_allowed, false, svc_mode::thread,
          svc_save_level::continuation, svc_authority::none};
@@ -39,7 +39,7 @@ inline constexpr auto svc_attributes = [] {
     a[i].save_level = svc_save_level::minimal;
   }
   for (unsigned i : {18u, 20u, 29u, 30u, 31u}) a[i].from_isr = true;
-  for (unsigned i : {23u, 25u})
+  for (unsigned i : {23u, 25u, 35u, 36u, 39u})
     a[i].permission = svc_permission::privileged_only;
   a[1].authority = svc_authority::create_flags;
   // V2 authorizes this by protected parent/child ledger, not merely privilege.

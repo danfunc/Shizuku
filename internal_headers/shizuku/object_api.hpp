@@ -163,6 +163,33 @@ enum struct object_api : uintptr_t {
   // a1 = 絶対戻り先深さ d, a2 = 戻り値, a3 = エラーコード。
   // Root は d を検証し、現在深さとの差分だけ RETURN する。
   FORWARD_CHILD_EXIT = 27,
+  // ---- 割り込みと task (段 4) ----
+  // 特権。a1 = irq_request* (呼び手の stack 上)。戻り a1 = 源の番号。
+  REGISTER_IRQ = 35,
+  // 特権。a1 = 源の番号。源のコアから呼ぶ。
+  UNREGISTER_IRQ = 36,
+  // a1 = 源の番号。登録したオブジェクトだけ。源のコアから呼ぶ。
+  NOTIFY = 37,
+  // a1 = スレッド。錠の持ち主が別の task のとき、自分の番に持ち主を走らせる。持ち主の YIELD で戻る。
+  DONATE = 38,
+  // 特権。a1 = task_request* (呼び手の stack 上)。このコアに task を作り、上限を決めて走らせる。
+  TASK_CREATE = 39,
+};
+
+// REGISTER_IRQ の引数。irq = IRQ_REQUEST_NOTIFY は NOTIFY 専用の源。上限と周期は、その優先度の
+// task をこの登録で作るときだけ使う (既にある task には 0 を渡す)。
+constexpr uint32_t IRQ_REQUEST_NOTIFY = 0xffffffffu;
+struct irq_request {
+  uint32_t irq;
+  uint32_t object, method; // 受付が呼ぶ先
+  uint32_t priority;       // 送り先の task (1..7)
+  uint32_t cap_cycles, period_us;
+  uint32_t edge; // 0 = レベル (塞ぎを外す前に保留を消す)
+};
+// TASK_CREATE の引数。thread は READY のスレッド (SPAWN した直後など)。
+struct task_create_request {
+  uint32_t priority, thread;
+  uint32_t cap_cycles, period_us; // cap_cycles = 0 は上限なし
 };
 
 // 生成時に宣言する、そのオブジェクトが必要とする走らせ方。

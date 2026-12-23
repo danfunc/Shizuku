@@ -645,8 +645,34 @@ template <> SHIZUKU_HOT SHIZUKU_SVC_RAM void KERNEL::svc_primitive(KERNEL::CONTE
       ARCH::set_result(*frame, (uintptr_t)error, 0);
     break;
   }
+  case primitive::WAIT_IRQ: {
+    if constexpr (TASK_COUNT == 1) { // 受付を持てない板 (コードも残さない)
+      ARCH::set_result(*frame, (uintptr_t)kernel_error::BAD_REQUEST, SOURCE_NONE);
+    } else {
+      if (native::defer_thread_switch<ARCH>(core)) return;
+      irq_wait(*frame, dispatch_core_index<ARCH, BOARD>(core));
+    }
+    break;
+  }
+  case primitive::DONATE: {
+    if constexpr (TASK_COUNT == 1) {
+      ARCH::set_result(*frame, (uintptr_t)kernel_error::BAD_REQUEST, 0);
+    } else {
+      if (native::defer_thread_switch<ARCH>(core)) return;
+      const uint32_t target = (uint32_t)ARCH::arg(*frame, 1);
+      ARCH::set_result(*frame, (uintptr_t)kernel_error::OK, 0);
+      const kernel_error error = task_donate(target, dispatch_core_index<ARCH, BOARD>(core));
+      if (error != kernel_error::OK)
+        ARCH::set_result(*frame, (uintptr_t)error, 0);
+    }
+    break;
+  }
   case primitive::YIELD: {
     if (native::defer_thread_switch<ARCH>(core)) return;
+    if (TASK_COUNT > 1 && task_end_donation(dispatch_core_index<ARCH, BOARD>(core))) {
+      ARCH::set_result(*frame, (uintptr_t)kernel_error::OK, 1);
+      break;
+    }
     const bool lent = grant_active_for(*this, core);
     ARCH::set_result(*frame, (uintptr_t)kernel_error::OK, (uintptr_t)lent);
     if (lent)
@@ -689,6 +715,13 @@ template <> SHIZUKU_HOT SHIZUKU_SVC_RAM bool KERNEL::svc_get_caller(KERNEL::CONT
 //   grant 段が無い (貸し手が居ない = 起点のスレッド) ときは、起点のスレッドがスケジューラ役
 //   なので従来どおり kobj の schedule() へ転送する (false)。
 template <> SHIZUKU_HOT SHIZUKU_SVC_RAM bool KERNEL::svc_yield(KERNEL::CONTEXT *context, core_arg_t<ARCH> core) {
+  // 代理実行で走っている持ち主の YIELD は「解放した」の合図 (頼んだ側へ戻る)。
+  if (TASK_COUNT > 1 && m_donations[dispatch_core_index<ARCH, BOARD>(core)] != 0) {
+    if (native::defer_thread_switch<ARCH>(core)) return true;
+    ARCH::set_result(*context->sp, (uintptr_t)object_error::OK, 0);
+    if (task_end_donation(dispatch_core_index<ARCH, BOARD>(core)))
+      return true;
+  }
   if (!grant_active_for(*this, core)) {
     // 高い task の根の YIELD は「待ちに入る」(schedule() は優先度 0 の task の根からだけ)。
     const uint32_t c = dispatch_core_index<ARCH, BOARD>(core);

@@ -31,11 +31,20 @@ bool g_has_alarm = true;
 uint32_t g_alarm_writes = 0;  // アラームへ時刻を書いた回数
 uint32_t g_kicked = 0;        // 別コアへ知らせた先の bit
 }  // namespace
-#if defined(SHIZUKU_TASK_SMP)
 uint32_t shizuku_test_core = 0;
 void (*shizuku_test_migrate)() = nullptr;
 bool shizuku_test_masked = false;
-#endif
+void (*shizuku_test_unmasked)() = nullptr;
+namespace {
+uint32_t g_irq_enabled = 0;  // 偽の NVIC
+uint32_t g_irq_pending = 0;
+}  // namespace
+bool task_test_irq_attach(uint32_t irq) { return irq != 7; }  // 7 は持ち主がある
+void task_test_irq(uint32_t irq, int op) {
+  if (op <= 1) g_irq_enabled &= ~(1u << irq);
+  if (op == 2) g_irq_enabled |= 1u << irq;
+  if (op == 3) g_irq_pending &= ~(1u << irq);
+}
 
 extern "C" void shizuku_rv32_return_stub() {}
 bool task_test_has_alarm() { return g_has_alarm; }
@@ -155,6 +164,12 @@ struct shizuku::selftest::task_test_access {
     return kernel_object_instance.spawn_method(KERNEL_OBJECT::ROOT_OBJECT, 0, 0, error);
   }
   static constexpr uintptr_t STACK_BYTES = KERNEL_OBJECT::THREAD_STACK_BYTES;
+  static void irq_reset() { shizuku_test_unmasked = nullptr; }
+  static KERNEL::irq_source &source(uint32_t id) { return kernel_instance.m_sources[0][id]; }
+  static KERNEL::task_queue &queue(uint32_t priority) { return kernel_instance.m_queue[0][priority]; }
+  static bool create_receiver(uint32_t priority, object_error &error) {
+    return kernel_object_instance.create_receiver(priority, 0, 0, error);
+  }
 };
 using task_access = shizuku::selftest::task_test_access;
 
@@ -205,6 +220,8 @@ void reset() {
   g_has_alarm = true;
   g_alarm_writes = 0;
   g_kicked = 0;
+  g_irq_enabled = g_irq_pending = 0;
+  shizuku_test_unmasked = nullptr;
 }
 
 uint32_t current() { return kernel_instance.current_thread_id(); }
@@ -1013,6 +1030,241 @@ void yield_primitive_returns_to_the_current_lender() {
   std::printf("  yield returns to whoever lends now: PASS\n");
 }
 
+// ---- 段 4: 割り込みと NOTIFY の源 ----
+constexpr uint32_t NONE = KERNEL::SOURCE_NONE;
+
+// デバイスが IRQ を上げる: 許可されていれば NVIC が保留を下ろして入口を呼ぶ。
+void assert_irq(uint32_t irq) {
+  g_irq_pending |= 1u << irq;
+  if ((g_irq_enabled & (1u << irq)) == 0) return;
+  g_irq_pending &= ~(1u << irq);
+  kernel_instance.irq_fired(irq);
+}
+void raise(uint32_t irq) {
+  assert_irq(irq);
+  pendsv();
+}
+// 受付 (今走っているスレッド) の WAIT_IRQ。戻り値は、その場で返った源か NONE (降りた)。
+uint32_t wait_irq() {
+  const uint32_t self = current();
+  (void)primitive_from_current(primitive::WAIT_IRQ, 0);
+  return reply_of(self).value;
+}
+int add_source(uint32_t irq, uint32_t priority, bool edge = false) {
+  return kernel_instance.irq_register(irq, APP, priority, edge);
+}
+// 優先度 2 の受付 (スレッド 10) を作り、待ちに入れる。
+void sleeping_receiver(uint32_t prio = 2, uint32_t thread = 10) {
+  create_task(prio, thread);
+  ready_task(prio);
+  assert(current() == thread);
+  assert(wait_irq() == NONE);
+}
+// 試験の後始末: 受付を廃止して、起点のスレッドに戻る。
+void retire(uint32_t thread = 10) {
+  assert(current() == thread);
+  kernel_instance.terminate(thread);
+  pendsv();
+  assert(priority() == 0 && current() == 0);
+}
+
+void sources_arrive_in_order_and_coalesce() {
+  reset();
+  sleeping_receiver();
+  assert(current() == 0);
+  const int a = add_source(1, 2), b = add_source(2, 2), c = add_source(KERNEL::IRQ_NONE, 2);
+  assert(a == 0 && b == 1 && c == 2);
+  assert(add_source(1, 2) < 0 && add_source(7, 2) < 0);  // 使用中の IRQ、持ち主のある IRQ
+  assert(add_source(3, 4) < 0);                           // task の無い優先度
+  raise(2);
+  assert(current() == 10 && reply_of(10).value == (uint32_t)b);
+  assert((g_irq_enabled & 4u) == 0);  // 処理中は塞いだまま
+  raise(1);
+  assert(kernel_instance.irq_notify(c, APP) == kernel_error::OK);
+  assert(kernel_instance.irq_notify(c, APP) == kernel_error::OK);  // 並んでいる間は 1 件
+  assert(kernel_instance.irq_notify(c, APP + 3) != kernel_error::OK);  // 登録者でない
+  pendsv();
+  assert(wait_irq() == (uint32_t)a);
+  assert((g_irq_enabled & 4u) != 0 && (g_irq_enabled & 2u) == 0);
+  assert(wait_irq() == (uint32_t)c);
+  assert(kernel_instance.irq_notify(c, APP) == kernel_error::OK);  // 処理中の分は並び直す
+  assert(wait_irq() == (uint32_t)c);
+  assert(wait_irq() == NONE && current() == 0);
+  assert(kernel_instance.irq_notify(c, APP) == kernel_error::OK);
+  pendsv();
+  assert(current() == 10 && reply_of(10).value == (uint32_t)c);
+  retire();
+  std::printf("  sources are delivered in arrival order and coalesced: PASS\n");
+}
+
+// WAIT の中のどこで割り込みを許した直後に IRQ が来ても、取りこぼさない。
+uint32_t g_fire_after = 0;
+void fire_late() {
+  // WAIT_IRQ が前の源を外し終えてからの区間だけを数える。
+  if (task_access::queue(2).current == NONE && (g_irq_enabled & 2u) != 0 && g_fire_after != 0 &&
+      --g_fire_after == 0)
+    assert_irq(1);
+}
+void no_wakeup_is_lost() {
+  for (uint32_t step = 1; step <= 2; ++step) {
+    reset();
+    sleeping_receiver();
+    const int a = add_source(1, 2);
+    raise(1);
+    assert(current() == 10);
+    g_irq_pending = 0;
+    shizuku_test_unmasked = fire_late;
+    g_fire_after = step;  // 前の源を外した後 / 並びが空だと見た後
+    const uint32_t got = wait_irq();
+    pendsv();
+    shizuku_test_unmasked = nullptr;
+    assert(g_fire_after == 0);
+    assert(current() == 10 && (got == (uint32_t)a || reply_of(10).value == (uint32_t)a));
+    retire();
+  }
+  std::printf("  an irq between any step of WAIT_IRQ still wakes the receiver: PASS\n");
+}
+
+void level_drops_the_leftover_and_edge_keeps_it() {
+  for (bool edge : {false, true}) {
+    reset();
+    sleeping_receiver();
+    add_source(1, 2, edge);
+    raise(1);
+    assert_irq(1);  // 塞いでいる間の 1 回
+    const uint32_t got = wait_irq();
+    assert(got == NONE && current() == 0);
+    assert((g_irq_enabled & 2u) != 0);
+    assert(((g_irq_pending & 2u) != 0) == edge);
+    if (edge) {
+      assert_irq(1);  // 許した瞬間に NVIC が入れる
+      pendsv();
+      assert(current() == 10 && reply_of(10).value == 0);
+    } else {
+      raise(1);
+    }
+    retire();
+  }
+  std::printf("  level clears pending before unmask, edge keeps it: PASS\n");
+}
+
+void unregistered_sources_are_not_delivered() {
+  reset();
+  sleeping_receiver();
+  const int a = add_source(1, 2), b = add_source(2, 2), c = add_source(3, 2);
+  raise(1);  // a は処理中、b は並んでいる、c は何もしていない
+  raise(2);
+  assert(kernel_instance.irq_unregister(c) == kernel_error::OK && task_access::source(c).flags == 0);
+  assert(kernel_instance.irq_unregister(b) == kernel_error::OK && task_access::source(b).flags != 0);
+  assert(kernel_instance.irq_unregister(a) == kernel_error::OK && task_access::source(a).flags != 0);
+  assert(kernel_instance.irq_unregister(a) != kernel_error::OK);
+  assert(add_source(4, 2) == c);  // 並んでいる番号はまだ使わない
+  assert(wait_irq() == NONE && current() == 0);
+  assert((g_irq_enabled & 0xEu) == 0);  // 取り消した IRQ は塞いだまま
+  assert(task_access::source(a).flags == 0 && task_access::source(b).flags == 0);
+  raise(4);
+  assert(current() == 10 && reply_of(10).value == (uint32_t)c);
+  retire();
+  std::printf("  unregistered sources are skipped and their slots freed: PASS\n");
+}
+
+void faulted_source_alone_stays_masked() {
+  reset();
+  create_task(2, 10);
+  assert(kernel_instance.task_receiver(2, 0x42070000u, (uintptr_t)stacks[10], sizeof(stacks[10])) ==
+         kernel_error::OK);
+  ready_task(2);
+  assert(wait_irq() == NONE);
+  const int a = add_source(1, 2), b = add_source(2, 2);
+  raise(1);
+  raise(2);
+  assert(current() == 10 && reply_of(10).value == (uint32_t)a);
+  kernel_instance.fault_dispatch(context(10));
+  assert(current() == 0 && state(10) == state_t::PREEMPTED);
+  assert(context(10)->sp->mepc == 0x42070000u);  // 同じスレッドを入口から作り直す
+  pendsv();
+  assert(current() == 10 && priority() == 2 && state(10) == state_t::RUNNING);
+  assert(wait_irq() == (uint32_t)b);  // 他の源は進む
+  assert(wait_irq() == NONE);
+  assert((g_irq_enabled & 2u) == 0 && (g_irq_enabled & 4u) != 0);
+  raise(2);
+  retire();
+  std::printf("  a faulting method masks only its source and the receiver restarts: PASS\n");
+}
+
+void higher_receiver_preempts_and_the_cap_holds_it() {
+  reset();
+  sleeping_receiver(2, 10);
+  create_capped_task(5, 11, 1000, 10000);
+  assert(current() == 11 && wait_irq() == NONE);
+  const int low = add_source(1, 2), high = add_source(2, 5);
+  raise(1);
+  assert(current() == 10 && reply_of(10).value == (uint32_t)low);
+  raise(2);
+  assert(current() == 11 && reply_of(11).value == (uint32_t)high);
+  run(1000);
+  assert(current() == 10);  // 使い切った受付は止まり、下が進む
+  assert_irq(2);            // 塞いだままなので入らない
+  pendsv();
+  assert(current() == 10);
+  alarm_at(g_alarm);
+  assert(current() == 11 && priority() == 5);
+  kernel_instance.terminate(11);
+  pendsv();
+  retire();
+  std::printf("  a higher receiver preempts and its cap bounds it: PASS\n");
+}
+
+void donation_runs_the_owner_until_it_yields() {
+  reset();
+  create_task(1, 11);
+  ready_task(1);
+  create_capped_task(5, 12, 100000, 1000000);
+  assert(current() == 12);
+  assert(primitive_from_current(primitive::DONATE, 3).error != 0);  // task に属さないスレッド
+  assert(current() == 12);
+  const int32_t low_left = task_access::task(1).left;
+  (void)primitive_from_current(primitive::DONATE, 11);
+  assert(current() == 11 && priority() == 1);
+  run_for(13, 700);  // 持ち主が自分で貸した分も頼んだ側の上限から引く
+  run(700);
+  assert(task_access::task(5).left == 100000 - 700 && task_access::task(1).left == low_left);
+  assert(current() == 11);
+  yield();  // 解放の合図
+  assert(current() == 12 && priority() == 5);
+  // 持ち主が眠ったら頼んだ側へ戻る。
+  (void)primitive_from_current(primitive::DONATE, 11);
+  assert(current() == 11);
+  assert(wait_irq() == NONE);  // 持ち主 (受付) が眠る
+  assert(current() == 12 && task_access::queue(5).donate == 0);
+  const int wake = add_source(KERNEL::IRQ_NONE, 1);
+  kernel_instance.terminate(12);
+  pendsv();
+  assert(current() == 0);
+  assert(kernel_instance.irq_notify(wake, APP) == kernel_error::OK);
+  pendsv();
+  retire(11);
+  std::printf("  a donated turn runs the owner and returns on yield: PASS\n");
+}
+
+void receivers_are_spawned_parked() {
+  reset();
+  alignas(16) static uint8_t stack_arena[task_access::STACK_BYTES * 4];
+  alignas(16) static uint8_t book_arena[16384];
+  task_access::kobj_arenas(stack_arena, sizeof(stack_arena), book_arena, sizeof(book_arena));
+  object_error error = object_error::OK;
+  assert(kernel_instance.terminate_if_idle(31));  // 枠を 1 つ空ける
+  kernel_instance.release(31);
+  assert(task_access::create_receiver(3, error) && error == object_error::OK);
+  assert(kernel_instance.task_kind(3) == 2 && kernel_instance.task_kind(4) == 0);
+  const uint32_t thread = task_access::task(3).running;
+  assert(state(thread) == state_t::PREEMPTED && task_access::record(thread).owner == 4);
+  ready_task(3);
+  assert(current() == thread);
+  retire(thread);
+  std::printf("  the receiver is created parked and runs as the task root: PASS\n");
+}
+
 #if defined(SHIZUKU_TASK_SMP)
 void migrate_to_core1() {
   const uint32_t self = task_access::current_of(0);
@@ -1066,6 +1318,14 @@ int main() {
   retired_task_root_has_no_owner();
   yield_primitive_returns_to_the_current_lender();
   spawn_reclaims_dead_threads();
+  sources_arrive_in_order_and_coalesce();
+  no_wakeup_is_lost();
+  level_drops_the_leftover_and_edge_keeps_it();
+  unregistered_sources_are_not_delivered();
+  faulted_source_alone_stays_masked();
+  higher_receiver_preempts_and_the_cap_holds_it();
+  donation_runs_the_owner_until_it_yields();
+  receivers_are_spawned_parked();
 #if defined(SHIZUKU_TASK_SMP)
   per_core_reads_survive_migration();
 #endif

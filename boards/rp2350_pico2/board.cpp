@@ -4,6 +4,7 @@
 #include "hardware/regs/addressmap.h"
 #include "hardware/exception.h"
 #include "hardware/irq.h"
+#include "hardware/structs/nvic.h"
 #include "hardware/structs/scb.h"
 #include "hardware/structs/sio.h"
 #include "hardware/dma.h"
@@ -145,6 +146,33 @@ bool rp2350_pico2::quiesce_priority_ok() {
 // task の眠りと補充のアラーム。TIMER1 をコアごとに 1 本使う (TIMER0 は pico-sdk の既定の alarm pool と
 // cyw43 が使う)。割り込みは張ったコアの NVIC だけで有効にする。
 extern "C" void shizuku_kernel_task_alarm_fired();
+extern "C" void shizuku_kernel_irq_fired(uint32_t irq);
+
+namespace {
+void task_irq_entry() { shizuku_kernel_irq_fired(__get_current_exception() - 16u); }
+} // namespace
+
+bool rp2350_pico2::irq_attach(uint32_t irq) {
+  if (irq_get_exclusive_handler(irq) != nullptr || irq_has_shared_handler(irq))
+    return false;
+  irq_mask(irq);
+  irq_clear_pending(irq);
+  irq_set_exclusive_handler(irq, task_irq_entry);
+  return true;
+}
+void rp2350_pico2::irq_detach(uint32_t irq) { irq_remove_handler(irq, task_irq_entry); }
+// ★irq_set_enabled は有効化のときに保留を消すので使わない (エッジの 1 回が失われる)。
+[[gnu::noinline]] void rp2350_pico2::irq_mask(uint32_t irq) {
+  nvic_hw->icer[irq / 32u] = 1u << (irq % 32u);
+  __dsb();
+  __isb();
+}
+[[gnu::noinline]] void rp2350_pico2::irq_unmask(uint32_t irq) {
+  nvic_hw->iser[irq / 32u] = 1u << (irq % 32u);
+}
+void rp2350_pico2::irq_clear_pending(uint32_t irq) {
+  nvic_hw->icpr[irq / 32u] = 1u << (irq % 32u);
+}
 // quiescence と同じ doorbell (相手コアだけに鳴らす)。
 // ★noinline: 像に板の実装が残っていることをビルド時に検査する (tools/check_elf_symbols.py)。
 [[gnu::noinline]] void rp2350_pico2::task_kick(uint32_t) {

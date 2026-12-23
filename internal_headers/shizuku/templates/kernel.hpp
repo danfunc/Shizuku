@@ -112,6 +112,44 @@ public:
   static constexpr uint8_t TASK_READY = 2u;        // 走りたい
   static constexpr uint8_t TASK_HELD = 4u;         // デバッガが running を止めている
   static constexpr uint8_t TASK_WAKE_PENDING = 8u; // 待ちに入る前に起こされた
+  static constexpr uint8_t TASK_IN_WAIT = 16u;     // 根 (受付) が WAIT_IRQ で次の源を待っている
+  // ---- 割り込みと NOTIFY の源 (段 4) ----
+  // 源はコアごとの固定長の表で、届いた順の並びは表の next でつなぐ (1 つの源は並びに 1 回しか
+  // 入らないので、あふれない)。並びと表を書く所は、どこからでも割り込みを止めて書く。
+  // task の状態 (ready など) を書くのは今までどおり例外 (SVC / PendSV / fault) だけ。
+  static constexpr uint32_t SOURCE_COUNT = [] {
+    if constexpr (TASK_COUNT == 1)
+      return 1u; // 受付を持てない板は表を置かない (RAM を使わない)
+    else if constexpr (requires { BOARD::SOURCE_COUNT; })
+      return (uint32_t)BOARD::SOURCE_COUNT;
+    else
+      return 32u;
+  }();
+  // 板が IRQ_COUNT と irq_attach などを宣言すれば IRQ を源にできる (宣言なしは NOTIFY だけ)。
+  static constexpr uint32_t IRQ_COUNT = [] {
+    if constexpr (requires { BOARD::IRQ_COUNT; })
+      return (uint32_t)BOARD::IRQ_COUNT;
+    else
+      return 0u;
+  }();
+  static constexpr uint32_t SOURCE_NONE = 0xffu; // 源の番号「なし」
+  static constexpr uint32_t IRQ_NONE = 0xffu;    // IRQ を持たない源 (NOTIFY 専用)
+  static_assert(SOURCE_COUNT * CORE_COUNT < SOURCE_NONE);
+  static constexpr uint8_t SOURCE_USED = 1u;
+  static constexpr uint8_t SOURCE_QUEUED = 2u;
+  static constexpr uint8_t SOURCE_DELETE = 4u;  // 取り出すとき (処理中なら次の WAIT) に空ける
+  static constexpr uint8_t SOURCE_EDGE = 8u;    // 塞ぎを外すとき保留を消さない
+  static constexpr uint8_t SOURCE_BLOCKED = 16u; // 受付が fault した。塞いだままにする
+  struct irq_source {
+    uint16_t owner; // 登録したオブジェクト (NOTIFY を出せるのはこれだけ)
+    uint8_t task, irq, flags, next;
+  };
+  struct task_queue {
+    uint8_t head, tail; // 届いた順の並び (表の添字)
+    uint8_t current;    // 受付が処理している源 (表の添字)
+    uint8_t donate;     // 代理実行の相手の優先度 + 1 (0 = なし)
+    uintptr_t entry, stack_base, stack_top; // 受付の作り直し (entry = 0 は受付でない)
+  };
   struct task_state {
     uint32_t used;    // task 時計: タイマを装填して走った分の累計 [クロック]。折り返す
     uint16_t lender;  // 一番内側の貸し手 (番号 + 1。0 = 貸し出し無し)
@@ -133,6 +171,22 @@ public:
     volatile uint8_t unhold; // HELD を解く (ready は変えない)
     uint64_t until_us; // wait と一緒に渡す締切 (0 = 起こされるまで)。wait より先に書く
   };
+  // ---- 段 4 の口 (特権のコードからだけ呼ぶ。コアは割り込みを止めて固定する) ----
+  // priority の task の根を受付にする (fault したら同じ stack で entry から作り直す)。
+  kernel_error task_receiver(uint32_t priority, uintptr_t entry, uintptr_t stack_base,
+                             uintptr_t stack_bytes);
+  // このコアの priority の task が無ければ 0、受付なら 2、受付でない task なら 1。
+  uint32_t task_kind(uint32_t priority) const;
+  // 源を作る (irq = IRQ_NONE は NOTIFY 専用)。戻り値は源の番号、作れなければ -1。
+  int irq_register(uint32_t irq, uint32_t owner, uint32_t priority, bool edge);
+  // 今のスレッドをいまのコアに固定する (特権の口がコアごとの表を作る間)。戻り値は元の affinity。
+  uint32_t pin_current();
+  void unpin_current(uint32_t affinity);
+  kernel_error irq_unregister(uint32_t source);
+  // owner の一致を確かめて、源を届いた順の並びに入れる。別コアの源は断る。
+  kernel_error irq_notify(uint32_t source, uint32_t caller);
+  // 板の IRQ の入口から呼ぶ: 塞いで並びに入れ、PendSV を起票する。
+  void irq_fired(uint32_t irq);
   // このコアの今の task の優先度。
   uint32_t task_priority() const {
     return on_this_core([&](uint32_t core) { return (uint32_t)m_priority[core]; });
@@ -280,6 +334,7 @@ public:
     uintptr_t parent_handler_entry = 0;
     call_ledger_entry *ledger = nullptr;
     uint32_t ledger_capacity = 0;
+    bool parked = false; // READY にしないで置く (task_create で根にする)
   };
   spawn_result spawn(const spawn_request &request);
   // 走らせずに枠だけ取る。2 本目以降のコアが「今の実行」を採用するために使う
@@ -554,6 +609,14 @@ public:
 
 private:
   friend struct ::shizuku::selftest::task_test_access;
+  // primitive::WAIT_IRQ (受付だけ) と primitive::DONATE の中身。例外の中でだけ呼ぶ。
+  void irq_wait(FRAME &frame, uint32_t core);
+  kernel_error task_donate(uint32_t thread, uint32_t core);
+  // 代理実行を終える (持ち主の YIELD)。代理で走っていたなら true。
+  bool task_end_donation(uint32_t core);
+  void irq_push(uint32_t core, uint32_t index);       // 割り込みを止めて呼ぶ
+  uint32_t irq_pop(uint32_t core, uint32_t priority); // 表の添字 (無ければ SOURCE_NONE)
+  void receiver_restart(uint32_t thread, const task_queue &queue);
   // このコアの番号で引く操作。2 コアでは、番号を読んでから使うまでに取り上げられて別コアで再開すると
   // 他コアの状態を指すので、その間だけ割り込みを止める。1 コアの板では何もしない。
   template <class F> auto on_this_core(F &&f) const {
@@ -720,6 +783,12 @@ public:
 private:
   fault_record m_faults;
   debug_record m_debug;
+  // ---- 段 4 の表 (末尾に置く: 前のメンバの番地を動かさない) ----
+  irq_source m_sources[CORE_COUNT][SOURCE_COUNT];
+  task_queue m_queue[CORE_COUNT][TASK_COUNT];
+  uint8_t m_irq_map[CORE_COUNT][IRQ_COUNT ? IRQ_COUNT : 1]; // IRQ → 添字 + 1
+  uint8_t m_donor[CORE_COUNT];     // 上限を引く側の優先度 (代理実行でなければ m_priority と同じ)
+  uint8_t m_donations[CORE_COUNT]; // donate が 1 つでもある
 };
 
 } // namespace templates

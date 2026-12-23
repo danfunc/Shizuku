@@ -44,6 +44,10 @@ enum struct primitive : uintptr_t {
   // 取り上げられて別の貸し手から再開されると、古い貸し手へ貸してしまう)。
   // 戻り: a0 = OK, a1 = 返せば 1、貸し手が居なければ 0。
   YIELD = 5,
+  // 受付 (task の根) が次の源を受け取る。前の源の塞ぎを外す。戻り a1 = 源の番号 (0xff = まだ無い)。
+  WAIT_IRQ = 6,
+  // a1 = 対象スレッド。別の task が持つスレッドを、自分の番に走らせる (代理実行)。
+  DONATE = 7,
 };
 
 // RETURN stubs mark their trap so KOBJ can translate the single-pop
