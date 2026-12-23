@@ -302,6 +302,16 @@ void clock_wraps() {
   reset();
   access::task().used = 0xFFFFF000u;  // あと 4096 で折り返す
   run_for(1, 20000);
+  yield();                             // 時計は折り返し前、期限は折り返した先
+  assert_all_returned(1);
+  assert(reply_of(0).value == YIELDED);
+  run_for(1, 19000);
+  run_for(2, 100);
+  yield();
+  assert(current() == 1);              // 外側は切れていない
+  yield();
+  access::task().used = 0xFFFFF000u;
+  run_for(1, 20000);
   run(1000);
   run_for(2, 10000);
   assert(access::record(1).deadline < 0x80000000u);  // 期限は折り返した先
