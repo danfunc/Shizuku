@@ -18,6 +18,7 @@
 
 #if defined(SHIZUKU_TASK_SELFTEST) && SHIZUKU_TASK_SELFTEST && defined(__ARM_ARCH_8M_MAIN__)
 #include "shizuku/method_entry.hpp"
+#include "shizuku/object_bounds.hpp"
 #include "shizuku/object_api.hpp"
 #include "shizuku/object_ids.hpp"
 
@@ -41,6 +42,8 @@ constexpr uint32_t SLEEP_US = 200;
 constexpr uint32_t CAP_US = 1000;
 constexpr uint32_t PERIOD_US = 10000;
 constexpr uint32_t CAP_RUN_US = 1000000;
+constexpr uint32_t CORE1_SLEEPS = 100;
+constexpr uint32_t CORE1_CAP_RUN_US = 200000;
 constexpr uint32_t INTEGRITY_ROUNDS = 100000;
 constexpr uint32_t IRQ_ROUNDS = 1000;
 constexpr uint32_t IRQ_PRIORITY = 6;
@@ -70,6 +73,7 @@ volatile bool g_done = false;
 volatile bool g_stop = false;
 volatile uint32_t g_wakes = 0;
 volatile uint32_t g_low_ticks = 0; // 下の task の周回
+volatile uint32_t g_other_errors = 0; // 横取りした側の呼出しの失敗
 uint32_t g_low_ran = 0;            // 眠っている間に下の task が進んだ回数
 range g_late, g_slice;
 uint32_t g_spawned = 0; // start() が作った task の根のスレッド
@@ -153,6 +157,8 @@ uintptr_t high_integrity(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
   while (!g_stop) {
     api(object_api::SLEEP_US, 20 + (i % 31)); // 位相をずらす
     clobber_fpu(0xdead0000u + i);
+    if (api(object_api::CALL_METHOD, kHog, 0, i).error != (uintptr_t)object_error::OK)
+      g_other_errors = g_other_errors + 1u;
     ++i;
     g_wakes = i;
   }
@@ -176,15 +182,47 @@ uintptr_t high_integrity(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
   return (a != seed) + (b != seed) + (c != seed) + (d != seed) + (e != seed) + (f != seed);
 }
 
-// 非特権の呼び先。触るのはレジスタと自分の stack だけ。戻り = 壊れていた数。
+// 非特権の呼び先の data 窓と貸与窓 (横取りする側の呼び先は別の窓を持つ)。
+alignas(32) volatile uint32_t g_hold_data[16];
+alignas(32) volatile uint32_t g_hold_lent[16];
+alignas(32) volatile uint32_t g_other_data[16];
+alignas(32) volatile uint32_t g_other_lent[16];
+
+// 非特権の呼び先。触るのはレジスタ、自分の stack、data 窓、貸与窓。戻り = 壊れていた数。
 uintptr_t unpriv_hold(uintptr_t seed, uintptr_t, uintptr_t, uintptr_t) {
   volatile uint32_t words[16];
-  for (uint32_t i = 0; i < 16; ++i)
+  for (uint32_t i = 0; i < 16; ++i) {
     words[i] = (uint32_t)seed + i;
+    g_hold_data[i] = (uint32_t)seed ^ (i + 0x100u);
+    g_hold_lent[i] = (uint32_t)seed ^ (i + 0x200u);
+  }
   uint32_t errors = fpu_hold((uint32_t)seed);
-  for (uint32_t i = 0; i < 16; ++i)
+  // 横取りから戻った後も窓が開いていなければ、ここで fault する。
+  for (uint32_t i = 0; i < 16; ++i) {
     errors += words[i] != (uint32_t)seed + i;
+    errors += g_hold_data[i] != ((uint32_t)seed ^ (i + 0x100u));
+    errors += g_hold_lent[i] != ((uint32_t)seed ^ (i + 0x200u));
+  }
   return errors;
+}
+
+// 横取りした側が呼ぶ非特権の呼び先 (別の data 窓と貸与窓を張らせる)。
+uintptr_t unpriv_other(uintptr_t x, uintptr_t, uintptr_t, uintptr_t) {
+  g_other_data[x % 16u] = (uint32_t)x;
+  g_other_lent[x % 16u] = (uint32_t)x;
+  return 0;
+}
+
+// kObject を非特権にして data 窓と貸与窓を持たせる。
+bool windowed_object(uintptr_t object, uintptr_t entry, volatile uint32_t *data,
+                     volatile uint32_t *lent) {
+  const uintptr_t lent_base = reinterpret_cast<uintptr_t>(lent);
+  return register_data_bounds<ARCH>((uint32_t)object, reinterpret_cast<uintptr_t>(data),
+                                    reinterpret_cast<uintptr_t>(data + 16)) &&
+         api(object_api::CREATE_OBJECT, object, entry, OBJECT_REPLACE | OBJECT_UNPRIVILEGED).error ==
+             (uintptr_t)object_error::OK &&
+         api(object_api::GRANT_REGION, object, lent_base, lent_base + 64u).error ==
+             (uintptr_t)object_error::OK;
 }
 
 // priority の task を method を根にして作る。
@@ -381,30 +419,74 @@ void donate_selftest() {
 volatile uint32_t g_core1_ran = 0;
 volatile bool g_core1_done = false;
 
+volatile uint32_t g_core1_low = 0; // core1 の下の task の周回
+uint32_t g_core1_low_ran = 0, g_core1_sleeps = 0;
+range g_core1_late;
+
 uintptr_t core1_root(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
   g_core1_ran = BOARD::core_num() + 1u;
+  for (uint32_t i = 0; i < CORE1_SLEEPS; ++i) {
+    const uint64_t target = BOARD::time_us() + SLEEP_US;
+    const uint32_t ticks = g_core1_low;
+    api(object_api::SLEEP_US, SLEEP_US);
+    if (g_core1_low != ticks) ++g_core1_low_ran;
+    const uint64_t now = BOARD::time_us();
+    g_core1_late.add(now > target ? (uint32_t)(now - target) : 0u);
+    ++g_core1_sleeps;
+  }
   return 0;
 }
 
+// core1 の優先度 0。眠る task と、上限つきで回り続ける task を順に作り、下で回る。
 uintptr_t core1_main(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
-  const auto spawned = api(object_api::SPAWN, kCore1Root, 0, 0);
+  auto spawned = api(object_api::SPAWN, kCore1Root, 0, 0);
   if (spawned.error == (uintptr_t)object_error::OK &&
-      kernel_instance.task_create(2, spawned.value) == kernel_error::OK)
+      kernel_instance.task_create(2, spawned.value) == kernel_error::OK) {
     (void)kernel_instance.task_ready(2);
+    for (const uint64_t until = BOARD::time_us() + TIMEOUT_US / 4u;
+         g_core1_sleeps < CORE1_SLEEPS && BOARD::time_us() < until;)
+      g_core1_low = g_core1_low + 1u;
+  }
+  spawned = api(object_api::SPAWN, kHolder, 0, 0);
+  if (spawned.error == (uintptr_t)object_error::OK &&
+      kernel_instance.task_create(3, spawned.value) == kernel_error::OK &&
+      kernel_instance.task_set_limit(3, CAP_US * BOARD::cycles_per_us(), PERIOD_US) ==
+          kernel_error::OK) {
+    (void)kernel_instance.task_ready(3);
+    for (const uint64_t until = BOARD::time_us() + CORE1_CAP_RUN_US; BOARD::time_us() < until;) {
+    }
+    g_stop = true;
+    wait_done();
+  }
   g_core1_done = true;
   return 0;
 }
 
 void core1_selftest() {
+  g_done = false;
+  g_stop = false;
+  g_slice = range{};
   api(object_api::CREATE_OBJECT, kCore1Root, method_entry<ARCH, &core1_root>(),
+      OBJECT_REPLACE);
+  api(object_api::CREATE_OBJECT, kHolder, method_entry<ARCH, &high_spinner>(),
       OBJECT_REPLACE);
   api(object_api::CREATE_OBJECT, kCore1, method_entry<ARCH, &core1_main>(),
       OBJECT_REPLACE);
   api(object_api::SET_OBJECT_AFFINITY, kCore1Root, 2u);
+  api(object_api::SET_OBJECT_AFFINITY, kHolder, 2u);
   api(object_api::SET_OBJECT_AFFINITY, kCore1, 2u);
   const auto spawned = api(object_api::SPAWN, kCore1, 0, 0);
   check("task on core 1", spawned.error == (uintptr_t)object_error::OK &&
                               wait_until([] { return g_core1_done; }) && g_core1_ran == 2u);
+  report("core1-wake-late", g_core1_late, "us");
+  report("core1-capped-slice", g_slice, "us (cap 1000)");
+  check("core1 sleep lets the lower task run",
+        g_core1_sleeps == CORE1_SLEEPS && g_core1_low_ran == CORE1_SLEEPS);
+  check("core1 alarm wakes in time", g_core1_late.max < 1000u);
+  check("core1 capped task was refilled",
+        g_done && g_slice.count >= CORE1_CAP_RUN_US / PERIOD_US - 3u);
+  check("core1 capped slice within 10%",
+        g_slice.min >= CAP_US * 9u / 10u && g_slice.max <= CAP_US * 11u / 10u);
 }
 
 } // namespace
@@ -471,9 +553,10 @@ void task_selftest() {
 
   // 4. 横取りを高頻度で起こしながら IPC と FPU の値を確かめる
   g_wakes = 0;
-  api(object_api::CREATE_OBJECT, kUnpriv, method_entry<ARCH, &unpriv_hold>(),
-      OBJECT_REPLACE | OBJECT_UNPRIVILEGED);
-  uint32_t unpriv_errors = 0;
+  check("unprivileged callees with data and lent windows",
+        windowed_object(kUnpriv, method_entry<ARCH, &unpriv_hold>(), g_hold_data, g_hold_lent) &&
+            windowed_object(kHog, method_entry<ARCH, &unpriv_other>(), g_other_data, g_other_lent));
+  uint32_t unpriv_errors = 0, unpriv_preempted = 0;
   if (!start(4, method_entry<ARCH, &high_integrity>())) {
     check("create integrity task", false);
     return;
@@ -484,8 +567,14 @@ void task_selftest() {
   for (uint32_t i = 0; i < INTEGRITY_ROUNDS; ++i) {
     fpu_errors += fpu_hold(0x3f800000u ^ i);
     if (!call_ok(i)) ++ipc_errors;
-    const auto held = api(object_api::CALL_METHOD, kUnpriv, 0, 0x3f000000u ^ i);
+    const uint32_t seed = 0x3f000000u ^ i;
+    const uint32_t wakes = g_wakes;
+    const auto held = api(object_api::CALL_METHOD, kUnpriv, 0, seed);
+    if (g_wakes != wakes) ++unpriv_preempted;
     if (held.error != (uintptr_t)object_error::OK || held.value != 0) ++unpriv_errors;
+    for (uint32_t k = 0; k < 16; ++k)
+      if (g_hold_data[k] != (seed ^ (k + 0x100u)) || g_hold_lent[k] != (seed ^ (k + 0x200u)))
+        ++unpriv_errors;
     accumulator = accumulator + 1.0f;
   }
   g_stop = true;
@@ -495,7 +584,13 @@ void task_selftest() {
   check("preempted often", g_wakes > 100u);
   check("fpu preserved", fpu_errors == 0 && accumulator == (float)INTEGRITY_ROUNDS);
   check("ipc preserved", ipc_errors == 0);
+  BOARD::diag_printf("[TASK] unprivileged preempted_calls=%lu errors=%lu\n",
+                     (unsigned long)unpriv_preempted, (unsigned long)unpriv_errors);
   check("unprivileged callee preserved under preemption", unpriv_errors == 0);
+  check("unprivileged callee was preempted", unpriv_preempted > 100u);
+  check("the preempting task used its own windows", g_other_errors == 0);
+  api(object_api::GRANT_REGION, kUnpriv, 0, 0);
+  api(object_api::GRANT_REGION, kHog, 0, 0);
 
   irq_selftest();
   donate_selftest();
