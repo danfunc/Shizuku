@@ -21,6 +21,7 @@
 #include "shizuku/object_bounds.hpp"
 #include "shizuku/object_api.hpp"
 #include "shizuku/object_ids.hpp"
+#include "shizuku/task_callees.hpp"
 
 namespace shizuku {
 namespace selftest {
@@ -152,12 +153,20 @@ void clobber_fpu(uint32_t value) {
       : "s0", "s1", "s2", "s3", "s16", "s17", "s18", "s19", "s20", "s21", "s22", "s23");
 }
 
+// 非特権の呼び先の data 窓と貸与窓 (横取りする側の呼び先は別の窓を持つ)。
+alignas(32) volatile uint32_t g_hold_data[task_callees::WINDOW_WORDS];
+alignas(32) volatile uint32_t g_hold_lent[task_callees::WINDOW_WORDS];
+alignas(32) volatile uint32_t g_other_data[task_callees::WINDOW_WORDS];
+alignas(32) volatile uint32_t g_other_lent[task_callees::WINDOW_WORDS];
+
 uintptr_t high_integrity(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
   uint32_t i = 0;
   while (!g_stop) {
     api(object_api::SLEEP_US, 20 + (i % 31)); // 位相をずらす
     clobber_fpu(0xdead0000u + i);
-    if (api(object_api::CALL_METHOD, kHog, 0, i).error != (uintptr_t)object_error::OK)
+    g_other_lent[i % task_callees::WINDOW_WORDS] = i;
+    const auto other = api(object_api::CALL_METHOD, kHog, 0, i);
+    if (other.error != (uintptr_t)object_error::OK || other.value != 0)
       g_other_errors = g_other_errors + 1u;
     ++i;
     g_wakes = i;
@@ -182,35 +191,14 @@ uintptr_t high_integrity(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
   return (a != seed) + (b != seed) + (c != seed) + (d != seed) + (e != seed) + (f != seed);
 }
 
-// 非特権の呼び先の data 窓と貸与窓 (横取りする側の呼び先は別の窓を持つ)。
-alignas(32) volatile uint32_t g_hold_data[16];
-alignas(32) volatile uint32_t g_hold_lent[16];
-alignas(32) volatile uint32_t g_other_data[16];
-alignas(32) volatile uint32_t g_other_lent[16];
-
-// 非特権の呼び先。触るのはレジスタ、自分の stack、data 窓、貸与窓。戻り = 壊れていた数。
+// 非特権の呼び先。触るのはレジスタ、自分の stack、data 窓、貸与窓 (読むだけ)。戻り = 壊れていた数。
 uintptr_t unpriv_hold(uintptr_t seed, uintptr_t, uintptr_t, uintptr_t) {
-  volatile uint32_t words[16];
-  for (uint32_t i = 0; i < 16; ++i) {
-    words[i] = (uint32_t)seed + i;
-    g_hold_data[i] = (uint32_t)seed ^ (i + 0x100u);
-    g_hold_lent[i] = (uint32_t)seed ^ (i + 0x200u);
-  }
-  uint32_t errors = fpu_hold((uint32_t)seed);
-  // 横取りから戻った後も窓が開いていなければ、ここで fault する。
-  for (uint32_t i = 0; i < 16; ++i) {
-    errors += words[i] != (uint32_t)seed + i;
-    errors += g_hold_data[i] != ((uint32_t)seed ^ (i + 0x100u));
-    errors += g_hold_lent[i] != ((uint32_t)seed ^ (i + 0x200u));
-  }
-  return errors;
+  return task_callees::hold((uint32_t)seed, g_hold_data, g_hold_lent, fpu_hold);
 }
 
 // 横取りした側が呼ぶ非特権の呼び先 (別の data 窓と貸与窓を張らせる)。
 uintptr_t unpriv_other(uintptr_t x, uintptr_t, uintptr_t, uintptr_t) {
-  g_other_data[x % 16u] = (uint32_t)x;
-  g_other_lent[x % 16u] = (uint32_t)x;
-  return 0;
+  return task_callees::other((uint32_t)x, g_other_data, g_other_lent);
 }
 
 // kObject を非特権にして data 窓と貸与窓を持たせる。
@@ -568,12 +556,14 @@ void task_selftest() {
     fpu_errors += fpu_hold(0x3f800000u ^ i);
     if (!call_ok(i)) ++ipc_errors;
     const uint32_t seed = 0x3f000000u ^ i;
+    task_callees::fill_lent(seed, g_hold_lent);
     const uint32_t wakes = g_wakes;
     const auto held = api(object_api::CALL_METHOD, kUnpriv, 0, seed);
     if (g_wakes != wakes) ++unpriv_preempted;
     if (held.error != (uintptr_t)object_error::OK || held.value != 0) ++unpriv_errors;
-    for (uint32_t k = 0; k < 16; ++k)
-      if (g_hold_data[k] != (seed ^ (k + 0x100u)) || g_hold_lent[k] != (seed ^ (k + 0x200u)))
+    for (uint32_t k = 0; k < task_callees::WINDOW_WORDS; ++k)
+      if (g_hold_data[k] != task_callees::data_word(seed, k) ||
+          g_hold_lent[k] != task_callees::lent_word(seed, k))
         ++unpriv_errors;
     accumulator = accumulator + 1.0f;
   }

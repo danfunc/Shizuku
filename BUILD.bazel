@@ -375,6 +375,14 @@ cc_test(
     deps = ["//:internal_headers"],
 )
 
+# task の実機試験の非特権の呼び先が、読むだけの貸与窓へ書かないことの host 試験。
+cc_test(
+    name = "task_callees_test",
+    srcs = ["tests/task_callees_test.cpp"],
+    copts = ["-std=c++20"],
+    deps = ["//:internal_headers"],
+)
+
 # RP2040 と ESP32-C6 の task の口 (region の書換え順、アラーム、切替えの起票、塞ぎ) の host 試験。
 cc_test(
     name = "task_port_test",
