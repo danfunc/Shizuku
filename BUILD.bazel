@@ -345,9 +345,9 @@ cc_test(
     name = "task_grant_test",
     srcs = [
         "tests/task_grant_test.cpp",
-        "tests/native_route_config/shizuku/config.hpp",
+        "tests/task_smp_config/shizuku/config.hpp",
     ] + NATIVE_ROUTE_TEST_SRCS[2:],
-    copts = NATIVE_ROUTE_TEST_COPTS,
+    copts = ["-std=c++20", "-iquote", "tests/task_smp_config"],
     local_defines = ["SHIZUKU_C6_SKELETON_PERMITTED=1"],
     deps = NATIVE_ROUTE_TEST_DEPS,
 )

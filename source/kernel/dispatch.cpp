@@ -645,6 +645,14 @@ template <> SHIZUKU_HOT SHIZUKU_SVC_RAM void KERNEL::svc_primitive(KERNEL::CONTE
       ARCH::set_result(*frame, (uintptr_t)error, 0);
     break;
   }
+  case primitive::YIELD: {
+    if (native::defer_thread_switch<ARCH>(core)) return;
+    const bool lent = grant_active_for(*this, core);
+    ARCH::set_result(*frame, (uintptr_t)kernel_error::OK, (uintptr_t)lent);
+    if (lent)
+      grant_unwind(grant_end::YIELDED);
+    break;
+  }
   default:
     BOARD::panic("unknown kernel primitive");
     break;
@@ -1062,8 +1070,11 @@ template <> SHIZUKU_SVC_RAM void KERNEL::pendsv_dispatch(KERNEL::CONTEXT *contex
   grant_charge_on(core_idx);
   // 高い task の根が終わった (EXIT_THREAD) ら task を廃止する。
   if (m_priority[core_idx] != 0 && task.lender == 0 &&
-      current_thread_for(*this, core).is_state(THREAD::state_t::TERMINATED))
+      current_thread_for(*this, core).is_state(THREAD::state_t::TERMINATED)) {
     task.flags = 0;
+    // 文脈はこの PendSV の入口で退避済み。持ち主を残すと記憶が回収できない。
+    __atomic_store_n(&m_lend[current_thread_id_for(*this, core)].owner, (uint8_t)0, __ATOMIC_RELEASE);
+  }
   // 走っている間に (別コアから) 止められた高い task の根。締切を過ぎた眠りを回し続けさせない。
   if (m_priority[core_idx] != 0 && task.lender == 0 &&
       current_thread_for(*this, core).is_state(THREAD::state_t::SUSPENDED))

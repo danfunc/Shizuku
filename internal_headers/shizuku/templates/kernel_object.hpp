@@ -12,6 +12,7 @@ namespace shizuku {
 namespace selftest {
 struct compat_probe_access;
 struct dispatcher_test_access;
+struct task_test_access;
 }
 // 記述子の監査 (selftest の構成) が使った cycles の累計。
 inline volatile uint32_t g_descriptor_audit_cycles;
@@ -102,6 +103,7 @@ public:
   // スケジューリングの方針 (どのスレッドを次に走らせるか) はここが持つ。
   // カーネルは「渡す機構」しか持たない (D1)。
   bool schedule(uint32_t self);
+  bool reclaim(uint32_t thread);
 
   // 最初の 1 本 (スレッド 0) のスタックを貸す。組み立ての一部で、bootstrap の
   // 直前に 1 回だけ呼ぶ。**他のスレッドと同じ扱いにする**ためにここに置く。
@@ -1110,6 +1112,7 @@ private:
   friend struct ::shizuku::selftest::compat_probe_access;
   // dispatcher の host 試験が、オブジェクト表とメソッド表を直接組み立てる。
   friend struct ::shizuku::selftest::dispatcher_test_access;
+  friend struct ::shizuku::selftest::task_test_access;
 
   // 名前の置き場。**コピーではなくポインタ**を持つ (kobj は文字列を触らない)。
   const char *m_object_name[OBJECT_COUNT_T];

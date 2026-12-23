@@ -14,6 +14,23 @@ struct task_test_access;
 namespace shizuku {
 namespace templates {
 
+// f(このコアの番号) を、途中で別コアへ移らないようにして呼ぶ。板が irq_save を持てばそれを使う (試験用)。
+template <class B, class A, bool MULTI, class F> auto pinned_read(F &&f) {
+  if constexpr (MULTI && requires { B::irq_save(); }) {
+    const auto saved = B::irq_save();
+    auto result = f(B::core_num());
+    B::irq_restore(saved);
+    return result;
+  } else if constexpr (MULTI && requires { A::irq_save(); }) {
+    const auto saved = A::irq_save();
+    auto result = f(B::core_num());
+    A::irq_restore(saved);
+    return result;
+  } else {
+    return f(B::core_num());
+  }
+}
+
 // ===========================================================================
 //  カーネル — 機構だけを持つ層 (docs/record/kernel_v2_record.typ D1 / DESIGN §7)
 // ===========================================================================
@@ -80,9 +97,6 @@ public:
   static constexpr uint8_t LEND_LENT = 1u;          // 貸して待っている (= この鎖の祖先)
   static constexpr uint8_t LEND_HAS_DEADLINE = 2u;  // 落ちていれば無制限
   static constexpr uint8_t LEND_GRACE = 4u;         // 期限切れの取り上げを見送り中
-  // kernel object の実行中に取り上げたスレッドは、そのコアでしか claim できない (コア番号 + 1)。
-  // kobj はコア番号とコアごとの状態 (m_rotor など) を持ったまま走るので、移ると他コアの状態を触る。
-  static constexpr uint8_t LEND_PIN_SHIFT = 4u;
 
   // task (優先度を持つ実行の単位)。コアごと・優先度ごとに 1 個 (添字が優先度)。優先度 0 は起点の
   // スレッドの task (常に ready、上限なし)。状態を書き換えるのは持ち主のコアの例外 (SVC / PendSV /
@@ -120,7 +134,9 @@ public:
     uint64_t until_us; // wait と一緒に渡す締切 (0 = 起こされるまで)。wait より先に書く
   };
   // このコアの今の task の優先度。
-  uint32_t task_priority() const { return m_priority[BOARD::core_num()]; }
+  uint32_t task_priority() const {
+    return on_this_core([&](uint32_t core) { return (uint32_t)m_priority[core]; });
+  }
   // このコアに優先度 priority (1..7) の task を作り、READY のスレッドを根にする。まだ走らない。
   // カーネルの記憶を書くので特権からだけ呼べる (svc の口は無い)。
   kernel_error task_create(uint32_t priority, uint32_t thread);
@@ -442,13 +458,17 @@ public:
       m_threads[thread].thread.is_debug_protected = is_protected;
   }
 
-  uint32_t current_thread_id() const { return m_current[BOARD::core_num()]; }
+  uint32_t current_thread_id() const {
+    return on_this_core([&](uint32_t core) { return (uint32_t)m_current[core]; });
+  }
   uint32_t current_thread_id_on(uint32_t core) const { return m_current[core]; }
   // 現在のスレッドは 1 語のキャッシュ (m_current_thread) から引く: id × スレッド記録の大きさの
   // 乗算と表の先頭の読みを ecall のたびに払わない。m_current を書く所は set_current だけ。
-  THREAD &current_thread() { return *m_current_thread[BOARD::core_num()]; }
+  THREAD &current_thread() {
+    return *on_this_core([&](uint32_t core) { return m_current_thread[core]; });
+  }
   const THREAD &current_thread() const {
-    return *m_current_thread[BOARD::core_num()];
+    return *on_this_core([&](uint32_t core) { return m_current_thread[core]; });
   }
   // 呼び出し側が自コアの番号 (BOARD::core_num() と同じ値) をすでに持っているとき用。番号を引き直さない。
   //   core が実行中の core と違う値だと他 core のスレッドを返す。例外ハンドラが入口で 1 度読んだ値を渡すこと。
@@ -492,12 +512,26 @@ public:
     return (typename THREAD::state_t)m_threads[thread].thread.state;
   }
   // 今このコアで実行権を借りて走っているか (借り手の yield は貸し手への早期復帰)。
-  bool grant_active() const { return current_task(BOARD::core_num()).lender != 0; }
+  bool grant_active() const {
+    return on_this_core([&](uint32_t core) { return current_task(core).lender != 0; });
+  }
   bool grant_active_on(uint32_t core) const { return current_task(core).lender != 0; }
   // いま借り手として走っているときの、直近の貸し手。借り手でなければどのスレッドでもない番号を返す。
   // 貸し手へ返すには SWITCH(grant_lender()) を撃つ (SWITCH は GRANT(無制限) なので、
   // 貸し手に当たれば祖先返却として 1 段巻き取られる)。
-  uint32_t grant_lender() const { return (uint32_t)current_task(BOARD::core_num()).lender - 1u; }
+  uint32_t grant_lender() const {
+    return on_this_core([&](uint32_t core) { return (uint32_t)current_task(core).lender - 1u; });
+  }
+  // そのスレッドの文脈と記憶を、どのコアも使っていないか (鎖にも task にも入っておらず、走っていない)。
+  // 終わったスレッドの記憶を返してよいかの判定。owner は文脈の退避が済んだ切替えの中で消える。
+  bool thread_off_cpu(uint32_t thread) const {
+    if (__atomic_load_n(&m_lend[thread].owner, __ATOMIC_ACQUIRE) != 0)
+      return false;
+    for (uint32_t core = 0; core < CORE_COUNT; ++core)
+      if (__atomic_load_n(&m_current[core], __ATOMIC_ACQUIRE) == thread)
+        return false;
+    return true;
+  }
 
   // タイマ例外から呼ばれる (期限の監視。切替そのものは最低優先度の遅延例外で行う)。
   void timer_expired();
@@ -507,8 +541,11 @@ public:
   // ★乗り換えはこのコアの例外なので、順序はコンパイラの並べ替えを止めれば足りる。
   void set_table_held(bool held) {
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
-    const uint32_t core = BOARD::core_num();
-    m_table_held[core] = held;
+    // コア番号を読んでから書くまでに移ると他コアの印を立てる。立った後は乗り換えないので移らない。
+    const uint32_t core = on_this_core([&](uint32_t c) {
+      m_table_held[c] = held;
+      return c;
+    });
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
     // 持っている間に見送った乗り換えは、放した所で起票し直す (8192 クロックの見直しは保険)。
     if (!held && m_switch_pending[core])
@@ -517,6 +554,11 @@ public:
 
 private:
   friend struct ::shizuku::selftest::task_test_access;
+  // このコアの番号で引く操作。2 コアでは、番号を読んでから使うまでに取り上げられて別コアで再開すると
+  // 他コアの状態を指すので、その間だけ割り込みを止める。1 コアの板では何もしない。
+  template <class F> auto on_this_core(F &&f) const {
+    return pinned_read<BOARD, ARCH, (CORE_COUNT > 1)>(static_cast<F &&>(f));
+  }
   bool call_frame_push(THREAD &thread, CONTEXT *context, FRAME **frame);
   // restore == false は「caller の再開フレームを作る」を省く (複数段を落とすとき、途中の段は
   // 再開しないので最後の 1 段だけ true にする。ARM のコピー式は常に文脈を戻す)。

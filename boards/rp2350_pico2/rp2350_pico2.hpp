@@ -53,6 +53,10 @@ public:
   static void dma_release(int channel);
   static uint32_t core_num() { return shizuku::chips::rp2350::chip::core_id(); }
   static uint64_t time_us();
+  // task の眠りと補充のアラーム (TIMER1、コアごとに 1 本) と、別コアへの知らせ (doorbell)。
+  static constexpr bool has_task_alarm() { return true; }
+  static void task_alarm(uint64_t deadline_us);
+  static void task_kick(uint32_t core);
   static bool try_time_us(uint64_t &out);
   // ★クロックを知っているのは board (PORT §2.3)。上位は µs でしか話さない。
   static uint32_t cycles_per_us();

@@ -27,6 +27,9 @@ class arm_legacy_host_board {
   static bool quiesce_wait(uint32_t) { std::abort(); }
   static void init(uint32_t) {}
   static uint32_t core_num() { return 0; }
+  // host には PRIMASK が無い (コア番号を引く所の割り込み停止)。
+  static uint32_t irq_save() { return 0; }
+  static void irq_restore(uint32_t) {}
   static void launch_core(void (*)()) {}
   static void park_other_cores() {}
   static void resume_other_cores() {}

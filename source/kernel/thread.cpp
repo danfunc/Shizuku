@@ -59,9 +59,27 @@ template <> void KERNEL::task_alarm_fired();
 template <> void KERNEL::task_program_alarm(uint32_t);
 template <> void KERNEL::task_unhold(uint32_t, uint32_t);
 template <> void KERNEL::task_kicked();
-extern "C" bool shizuku_board_task_alarm(uint64_t deadline_us);
-extern "C" bool shizuku_board_has_task_alarm();
-extern "C" void shizuku_board_task_kick(uint32_t core);
+// task のアラームと別コアへの知らせは、板が宣言すれば使う (weak の既定は置かない: LTO の像で
+// 既定が呼ぶ側に畳み込まれ、板の実装が消えた)。
+//   has_task_alarm()      : アラームの有無
+//   task_alarm(deadline)  : time_us の時刻に撃つ (0 は取り消し)。撃ったら task_alarm_fired() を呼ぶ
+//   task_kick(core)       : core に知らせる。受けたら task_kicked() を呼ぶ。無ければ次の PendSV まで遅れる
+namespace {
+template <class B> bool board_has_task_alarm() {
+  if constexpr (requires { B::has_task_alarm(); })
+    return B::has_task_alarm();
+  else
+    return false;
+}
+template <class B> void board_task_alarm(uint64_t deadline_us) {
+  if constexpr (requires { B::task_alarm(deadline_us); })
+    B::task_alarm(deadline_us);
+}
+template <class B> void board_task_kick(uint32_t core) {
+  if constexpr (requires { B::task_kick(core); })
+    B::task_kick(core);
+}
+} // namespace
 
 // ---- 貸してもらった記憶をスレッド表として据える ----------------------------
 // ★所有はオブジェクトランド、保護はここで検査する。カーネルの簿記が非特権から
@@ -292,16 +310,6 @@ template <> SHIZUKU_SVC_RAM bool KERNEL::claim(uint32_t thread, kernel_error &er
   // ★owner は claim の CAS の**後**で置く。前に置くと、CAS に負けたコアが他コアの鎖のスレッドの
   //   owner を上書きする。CAS と owner の間に見えるのは「RUNNING で owner = 0」だけで、resume は
   //   SUSPENDED しか動かさないので、この隙で READY が作られることは無い。
-  // ★固定 (kobj の実行中に取り上げたスレッド)。印は READY の公開より前に書かれるので、CAS の後で読む。
-  const uint32_t pin = (uint32_t)m_lend[thread].flags >> LEND_PIN_SHIFT;
-  if (pin != 0) {
-    if (pin != BOARD::core_num() + 1u) {
-      ARCH::store_release32(&m_threads[thread].thread.state, (uint32_t)THREAD::state_t::READY);
-      error = kernel_error::BAD_AFFINITY;
-      return false;
-    }
-    m_lend[thread].flags = 0; // 固定は 1 回の再開まで
-  }
   const uint32_t core = BOARD::core_num();
   __atomic_store_n(&m_lend[thread].owner, owner_code(core, m_priority[core]), __ATOMIC_RELEASE);
   return true;
@@ -397,6 +405,9 @@ template <> SHIZUKU_SVC_RAM void KERNEL::grant_unwind(grant_end reason) {
     const uint32_t borrower = m_current[core];
     const uint32_t lender = task.lender - 1u;
     lend_record &record = m_lend[lender];
+    // 終わる途中 (terminate の後、返す前) で期限が来た借り手は、返したのと同じに扱う。
+    if (m_threads[borrower].thread.is_state(THREAD::state_t::TERMINATED))
+      reason = grant_end::YIELDED;
     // 見送りで時計を巻き戻していた段を外すときは、時計をその段の期限 (= 使い切り) へ戻す。
     if ((record.flags & LEND_GRACE) != 0)
       task.used = record.deadline;
@@ -427,10 +438,6 @@ template <> SHIZUKU_SVC_RAM void KERNEL::grant_unwind(grant_end reason) {
     //   置く owner をここの 0 が後から潰すことは無い。resume は owner = 0 を見たら READY にしてよい。
     //   WAIT_GRANT の借り手は、別コアの resume が古い m_current を読んで置いたもの (走っていた
     //   スレッドは貸していない) なので、同じく READY にする。
-    // kobj の実行中に**取り上げた** (本人が返したのではない) スレッドは、このコアに固定する。
-    if (reason == grant_end::EXPIRED &&
-        m_threads[borrower].thread.current_kind() == (uint32_t)object_kind::KERNEL_OBJECT)
-      m_lend[borrower].flags |= (uint8_t)((core + 1u) << LEND_PIN_SHIFT);
     __atomic_store_n(&m_lend[borrower].owner, (uint8_t)0, __ATOMIC_RELEASE);
     __atomic_thread_fence(__ATOMIC_SEQ_CST); // 同じく、owner を書いてから状態を読む
     if (m_threads[borrower].thread.is_state(THREAD::state_t::RUNNING) ||
@@ -552,7 +559,7 @@ template <> void KERNEL::task_unhold(uint32_t core, uint32_t priority) {
   if (core == BOARD::core_num())
     ARCH::pend_context_switch();
   else
-    shizuku_board_task_kick(core);
+    board_task_kick<BOARD>(core);
 }
 extern "C" void shizuku_kernel_task_kicked() { kernel_instance.task_kicked(); }
 template <> void KERNEL::task_kicked() {
@@ -646,16 +653,6 @@ template <> void KERNEL::task_reschedule(uint32_t core) {
   task_program_alarm(core);
 }
 
-// アラームの有無。時刻を載せる口とは分ける: スレッド側は有無を訊くだけで、アラームを書くのは PendSV だけ。
-extern "C" [[gnu::weak]] bool shizuku_board_has_task_alarm() { return false; }
-// core の PendSV を起こす (別コアからの依頼)。口の無い板では、そのコアの次の PendSV まで遅れる。
-extern "C" [[gnu::weak]] void shizuku_board_task_kick(uint32_t core) { (void)core; }
-// 板がアラームを持たなければ false。持つ板はこの名前を強いシンボルで置き換える。
-// deadline_us は BOARD::time_us の時刻 (0 = 取り消し)。
-extern "C" [[gnu::weak]] bool shizuku_board_task_alarm(uint64_t deadline_us) {
-  (void)deadline_us;
-  return false;
-}
 extern "C" void shizuku_kernel_task_alarm_fired() { kernel_instance.task_alarm_fired(); }
 
 template <> void KERNEL::task_alarm_fired() {
@@ -669,7 +666,7 @@ template <> kernel_error KERNEL::task_set_limit(uint32_t priority, uint32_t cap,
     return kernel_error::BAD_REQUEST;
   task_state &task = m_tasks[core][priority];
   if ((task.flags & (TASK_CREATED | TASK_READY)) != TASK_CREATED ||
-      (cap != 0 && !shizuku_board_has_task_alarm()))
+      (cap != 0 && !board_has_task_alarm<BOARD>()))
     return kernel_error::BAD_REQUEST;
   task.period_us = period_us;
   task.left = (int32_t)cap;
@@ -682,7 +679,7 @@ template <> kernel_error KERNEL::task_set_limit(uint32_t priority, uint32_t cap,
 template <> bool KERNEL::task_sleep(uint64_t until_us) {
   const uint32_t core = BOARD::core_num();
   const uint32_t priority = m_priority[core];
-  if (priority == 0 || !shizuku_board_has_task_alarm())
+  if (priority == 0 || !board_has_task_alarm<BOARD>())
     return false;
   task_request &request = m_task_request[core][priority];
   request.until_us = until_us;
@@ -734,7 +731,7 @@ template <> void KERNEL::task_program_alarm(uint32_t core) {
   // 時刻があれば毎回張り直す (遠い締切を途中で撃つ板があるので、同じ時刻でも省けない)。
   if (next != 0 || m_alarm[core] != 0) {
     m_alarm[core] = next;
-    shizuku_board_task_alarm(next);
+    board_task_alarm<BOARD>(next);
   }
 }
 

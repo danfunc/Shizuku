@@ -77,6 +77,7 @@ template <> void KERNEL_OBJECT::exit_thread();
 template <>
 uintptr_t KERNEL_OBJECT::kill_thread(uintptr_t thread, object_error &error);
 template <> bool KERNEL_OBJECT::schedule(uint32_t);
+template <> bool KERNEL_OBJECT::reclaim(uint32_t);
 template <> void KERNEL_OBJECT::table_lock();
 template <> void KERNEL_OBJECT::table_unlock();
 template <> uintptr_t KERNEL_OBJECT::owner_of(uintptr_t, object_error &) const;
@@ -907,15 +908,32 @@ uintptr_t KERNEL_OBJECT::spawn_method(uintptr_t id, uintptr_t method,
   // ★スタックも**こちらが用意して貸す**。どれだけの深さを許すかは方針であって、
   //   カーネルが決めることではない。非特権スレッドも自分のスタックには触れないと
   //   困るので、オブジェクト用 arena (非特権から届く側) から取る。
-  table_lock();
   // stack 窓は arch の揃え (STACK_WINDOW_ALIGN) に置く。余分に確保して揃え、解放は元の取っ手で行う。
   constexpr uintptr_t kStackAlign = ARCH::STACK_WINDOW_ALIGN;
   constexpr uintptr_t kStackSlack = kStackAlign > BLOCK_ALIGN ? kStackAlign : 0;
-  const uintptr_t stack =
+  uintptr_t stack = 0, ledger = 0;
+  const auto allocate = [&] {
+    table_lock();
+    stack =
       arena_allocate(m_objects_arena, THREAD_STACK_BYTES + kStackSlack, id);
-  const uintptr_t ledger = arena_allocate(
+    ledger = arena_allocate(
       m_bookkeeping, LEDGER_CAPACITY * sizeof(KERNEL::call_ledger_entry), id);
-  table_unlock();
+    table_unlock();
+  };
+  allocate();
+  // 終わったスレッドの記憶が残っていれば返してやり直す (足りないときだけ。成功する経路の費用は無い)。
+  const auto reclaim_all = [&] {
+    for (uint32_t thread = 1; thread < THREAD_COUNT; ++thread)
+      reclaim(thread);
+  };
+  if (stack == 0 || ledger == 0) {
+    table_lock();
+    if (stack) arena_release(m_objects_arena, stack);
+    if (ledger) arena_release(m_bookkeeping, ledger);
+    table_unlock();
+    reclaim_all();
+    allocate();
+  }
   if (stack == 0 || ledger == 0) {
     table_lock();
     if (stack) arena_release(m_objects_arena, stack);
@@ -940,7 +958,11 @@ uintptr_t KERNEL_OBJECT::spawn_method(uintptr_t id, uintptr_t method,
   request.parent_handler_entry = row_load(m_objects[id].parent_handler_entry);
   request.ledger = (KERNEL::call_ledger_entry *)ledger;
   request.ledger_capacity = LEDGER_CAPACITY;
-  const auto spawned = kernel_instance.spawn(request);
+  auto spawned = kernel_instance.spawn(request);
+  if (spawned.error != kernel_error::OK) { // 枠も同じ (NO_THREAD)
+    reclaim_all();
+    spawned = kernel_instance.spawn(request);
+  }
   if (spawned.error != kernel_error::OK) {
     table_lock();
     arena_release(m_objects_arena, stack); // 使わなかったので返す
@@ -959,6 +981,90 @@ uintptr_t KERNEL_OBJECT::spawn_method(uintptr_t id, uintptr_t method,
   m_wake_at[spawned.thread] = 0;
   m_budget[spawned.thread] = DEFAULT_BUDGET_CYCLES;
   return spawned.thread;
+}
+
+// 終わった (または止めてくれと言われた) スレッドの記憶を返す。true なら走らせる候補ではない。
+// schedule() の走査と、記憶が足りなかった SPAWN が使う。
+template <> bool KERNEL_OBJECT::reclaim(uint32_t candidate) {
+  using state_t = KERNEL::THREAD::state_t;
+    // ★止めてくれと言われた相手は、**どのコアでも二度と選ばない**。見るのは
+    //   自分たちの旗だけで、共有の状態語には触らない — ここが要点で、
+    //   **SUSPENDED を使うとデバッガと喧嘩する** (D55):
+    //     ・こちらが SUSPENDED を書く → GDB の `c` が resume() で
+    //       CAS(SUSPENDED→READY) して**こちらの停止を解除する**
+    //     ・こちらが SUSPENDED から回収する → **GDB が止めている相手を消す**
+    //       (デバッガは g_target_thread を握ったままなので、枠が再利用された
+    //        あと無関係のスレッドのレジスタを読み書きしに行く)
+    //   状態語は 1 つしか無く持ち主も書いていないので、2 人が別々の意図で
+    //   書いた瞬間に区別が付かなくなる。だから**共有しない**。
+    // 回収は READY からの CAS でだけ行う。READY はこの系では「文脈の退避が
+    //   済み、どのコアも走らせていない」と同義なので、取れた瞬間だけが足場を
+    //   返してよい瞬間 (判定と確定を 1 命令に畳んで、見てから書くまでの隙を消す)。
+    // ★デバッガが止めている間、kill は**完了しない**。再開して READY へ
+    //   戻った時点で完了する。待たせるほうが、横から消すより安全。
+    if (m_kill_pending[candidate]) {
+      // ★既に TERMINATED の相手も拾う。止めるつもりでいる間に、相手が自分で
+      //   走り終えたり (exit_thread) 保護違反で落ちたり (fault_dispatch) する
+      //   ことがある。CAS は READY からしか取れないので、この枝が無いと
+      //   「旗は立っているが二度と READY にならない」相手の記憶が永久に
+      //   返らなくなる (旗を見て continue するので、下の回収にも届かない)。
+      const bool mine =
+          kernel_instance.terminate_if_idle(candidate) ||
+          (kernel_instance.thread_state(candidate) == state_t::TERMINATED &&
+           kernel_instance.thread_off_cpu(candidate));
+      if (mine) {
+        table_lock();
+        if (m_kill_pending[candidate]) { // 別のコアが先に片付けていた
+          if (m_thread_stack[candidate] != 0) {
+            arena_release(m_objects_arena, m_thread_stack[candidate]);
+            m_thread_stack[candidate] = 0;
+          }
+          if (m_thread_ledger[candidate]) {
+            arena_release(m_bookkeeping, m_thread_ledger[candidate]);
+            m_thread_ledger[candidate] = 0;
+          }
+          m_thread_object[candidate] = (uint16_t)ROOT_OBJECT;
+          m_wake_at[candidate] = 0;
+          m_budget[candidate] = DEFAULT_BUDGET_CYCLES;
+          // ★★旗を消してから枠を返す。順を逆にすると、返した枠を他コアの
+          //   spawn が (こちらの錠とは無関係に) CAS で取り、生まれたばかりの
+          //   スレッドが**前の住人宛の停止要求を相続する**。
+          m_kill_pending[candidate] = 0;
+          kernel_instance.release(candidate);
+        }
+        table_unlock();
+      }
+      return true; // 取れても取れなくても走らせない
+    }
+    // ★終わったスレッドの記憶をここで回収する。貸したのはこちらなので、返させるのも
+    //   こちらの仕事 (DESIGN §4.1 ルール 3「自身が保有する資源を自由に開放できる」)。
+    //   走り終えた本人には自分のスタックを返せない (その上で走っているため)。
+    // 終わった本人が CPU を離すまで (kobj の中で取り上げられている間を含む) は返さない。
+    if (kernel_instance.thread_state(candidate) == state_t::TERMINATED &&
+        m_thread_stack[candidate] != 0 && kernel_instance.thread_off_cpu(candidate)) {
+      // ★arena は共有なので錠が要る。この区間に syscall は 1 つも無い
+      //   (握ったまま実行権を手放すと、相手のコアが走っていない持ち主を待つ)。
+      table_lock();
+      if (m_thread_stack[candidate] == 0) { // 別のコアが先に回収していた
+        table_unlock();
+        return true;
+      }
+      arena_release(m_objects_arena, m_thread_stack[candidate]);
+      m_thread_stack[candidate] = 0;
+      // 台帳も畳む。枠は使い回されるので、前の住人の名残りを残してはいけない
+      // (次の住人が他人の identity を継いでしまう)。
+      if (m_thread_ledger[candidate]) {
+        arena_release(m_bookkeeping, m_thread_ledger[candidate]);
+        m_thread_ledger[candidate] = 0;
+      }
+      m_thread_object[candidate] = (uint16_t)ROOT_OBJECT;
+      m_wake_at[candidate] = 0;
+      m_budget[candidate] = DEFAULT_BUDGET_CYCLES;
+      kernel_instance.release(candidate); // 枠も返す (再利用できるようにする)
+      table_unlock();
+      return true;
+    }
+    return false;
 }
 
 // 次に走らせるスレッドを選んで渡す。戻り = 誰かへ渡せたか。
@@ -985,81 +1091,8 @@ template <> bool KERNEL_OBJECT::schedule(uint32_t self) {
     const uint32_t candidate = (m_rotor[core] + step) % THREAD_COUNT;
     if (candidate == self)
       continue;
-    // ★止めてくれと言われた相手は、**どのコアでも二度と選ばない**。見るのは
-    //   自分たちの旗だけで、共有の状態語には触らない — ここが要点で、
-    //   **SUSPENDED を使うとデバッガと喧嘩する** (D55):
-    //     ・こちらが SUSPENDED を書く → GDB の `c` が resume() で
-    //       CAS(SUSPENDED→READY) して**こちらの停止を解除する**
-    //     ・こちらが SUSPENDED から回収する → **GDB が止めている相手を消す**
-    //       (デバッガは g_target_thread を握ったままなので、枠が再利用された
-    //        あと無関係のスレッドのレジスタを読み書きしに行く)
-    //   状態語は 1 つしか無く持ち主も書いていないので、2 人が別々の意図で
-    //   書いた瞬間に区別が付かなくなる。だから**共有しない**。
-    // 回収は READY からの CAS でだけ行う。READY はこの系では「文脈の退避が
-    //   済み、どのコアも走らせていない」と同義なので、取れた瞬間だけが足場を
-    //   返してよい瞬間 (判定と確定を 1 命令に畳んで、見てから書くまでの隙を消す)。
-    // ★デバッガが止めている間、kill は**完了しない**。再開して READY へ
-    //   戻った時点で完了する。待たせるほうが、横から消すより安全。
-    if (m_kill_pending[candidate]) {
-      // ★既に TERMINATED の相手も拾う。止めるつもりでいる間に、相手が自分で
-      //   走り終えたり (exit_thread) 保護違反で落ちたり (fault_dispatch) する
-      //   ことがある。CAS は READY からしか取れないので、この枝が無いと
-      //   「旗は立っているが二度と READY にならない」相手の記憶が永久に
-      //   返らなくなる (旗を見て continue するので、下の回収にも届かない)。
-      const bool mine =
-          kernel_instance.terminate_if_idle(candidate) ||
-          kernel_instance.thread_state(candidate) == state_t::TERMINATED;
-      if (mine) {
-        table_lock();
-        if (m_kill_pending[candidate]) { // 別のコアが先に片付けていた
-          if (m_thread_stack[candidate] != 0) {
-            arena_release(m_objects_arena, m_thread_stack[candidate]);
-            m_thread_stack[candidate] = 0;
-          }
-          if (m_thread_ledger[candidate]) {
-            arena_release(m_bookkeeping, m_thread_ledger[candidate]);
-            m_thread_ledger[candidate] = 0;
-          }
-          m_thread_object[candidate] = (uint16_t)ROOT_OBJECT;
-          m_wake_at[candidate] = 0;
-          m_budget[candidate] = DEFAULT_BUDGET_CYCLES;
-          // ★★旗を消してから枠を返す。順を逆にすると、返した枠を他コアの
-          //   spawn が (こちらの錠とは無関係に) CAS で取り、生まれたばかりの
-          //   スレッドが**前の住人宛の停止要求を相続する**。
-          m_kill_pending[candidate] = 0;
-          kernel_instance.release(candidate);
-        }
-        table_unlock();
-      }
-      continue; // 取れても取れなくても走らせない
-    }
-    // ★終わったスレッドの記憶をここで回収する。貸したのはこちらなので、返させるのも
-    //   こちらの仕事 (DESIGN §4.1 ルール 3「自身が保有する資源を自由に開放できる」)。
-    //   走り終えた本人には自分のスタックを返せない (その上で走っているため)。
-    if (kernel_instance.thread_state(candidate) == state_t::TERMINATED &&
-        m_thread_stack[candidate] != 0) {
-      // ★arena は共有なので錠が要る。この区間に syscall は 1 つも無い
-      //   (握ったまま実行権を手放すと、相手のコアが走っていない持ち主を待つ)。
-      table_lock();
-      if (m_thread_stack[candidate] == 0) { // 別のコアが先に回収していた
-        table_unlock();
-        continue;
-      }
-      arena_release(m_objects_arena, m_thread_stack[candidate]);
-      m_thread_stack[candidate] = 0;
-      // 台帳も畳む。枠は使い回されるので、前の住人の名残りを残してはいけない
-      // (次の住人が他人の identity を継いでしまう)。
-      if (m_thread_ledger[candidate]) {
-        arena_release(m_bookkeeping, m_thread_ledger[candidate]);
-        m_thread_ledger[candidate] = 0;
-      }
-      m_thread_object[candidate] = (uint16_t)ROOT_OBJECT;
-      m_wake_at[candidate] = 0;
-      m_budget[candidate] = DEFAULT_BUDGET_CYCLES;
-      kernel_instance.release(candidate); // 枠も返す (再利用できるようにする)
-      table_unlock();
+    if (reclaim(candidate))
       continue;
-    }
     if (kernel_instance.thread_state(candidate) != state_t::READY)
       continue;
     // ★このコアで走ってよい相手だけを候補にする。claim も弾いてくれるが、
@@ -1114,10 +1147,8 @@ uintptr_t KERNEL_OBJECT::sleep_us(uintptr_t microseconds, object_error &error) {
          kernel_instance.thread_state(self) ==
              KERNEL::THREAD::state_t::SUSPENDED) {
     // 借り手として走っているなら、貸し手へ返すのが先 (又貸しはしない)。
-    if (kernel_instance.grant_active()) {
-      ARCH::syscall((uintptr_t)primitive::SWITCH, kernel_instance.grant_lender());
+    if (ARCH::syscall((uintptr_t)primitive::YIELD).value != 0)
       continue;
-    }
     // 高い task の根は回らずに眠る (アラームで起きる)。アラームの無い板では今までどおり。
     if (!kernel_instance.task_sleep(deadline))
       schedule(self); // 誰も居なければ締切まで空回りする
@@ -1132,10 +1163,8 @@ uintptr_t KERNEL_OBJECT::yield(object_error &error) {
   const uint32_t self = kernel_instance.current_thread_id();
   // 借り手として走っているなら貸し手へ返すだけ。通常は svc_dispatch が trap 内で処理する
   // (grant 段がある YIELD はここへ来ない)。ここへ来るのは起点のスレッドの YIELD。
-  if (kernel_instance.grant_active()) {
-    ARCH::syscall((uintptr_t)primitive::SWITCH, kernel_instance.grant_lender());
+  if (ARCH::syscall((uintptr_t)primitive::YIELD).value != 0)
     return 0;
-  }
   return schedule(self) ? 1 : 0; // 誰も居なければ自分が続ける
 }
 
@@ -1149,10 +1178,8 @@ template <> void KERNEL_OBJECT::exit_thread() {
   //   (返してから SWITCH を撃つまでの窓で、自分は解放済みの足場を使い続ける)。
   //   回収するのは schedule() — 走っていない相手だけを見て返す (D55)。
   kernel_instance.terminate(self);
-  if (kernel_instance.grant_active()) {
-    ARCH::syscall((uintptr_t)primitive::SWITCH, kernel_instance.grant_lender()); // 貸し手へ返す
+  if (ARCH::syscall((uintptr_t)primitive::YIELD).value != 0) // 貸し手へ返す
     return;
-  }
   // 高い task の根: task を廃止して下の task へ (PendSV が行う。ここへは戻らない)。
   if (kernel_instance.task_priority() != 0) {
     ARCH::pend_context_switch();

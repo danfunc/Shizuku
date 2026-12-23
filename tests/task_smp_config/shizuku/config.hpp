@@ -13,6 +13,11 @@
 #include "shizuku/templates/kernel_object.hpp"
 
 extern uint32_t shizuku_test_core;
+bool task_test_has_alarm();
+void task_test_alarm(uint64_t deadline_us);
+void task_test_kick(uint32_t core);
+extern void (*shizuku_test_migrate)();  // 割り込みを止めずにコア番号を読んだ直後に移る
+extern bool shizuku_test_masked;
 namespace shizuku {
 using ARCH = shizuku::archs::rv32<16, 4, shizuku::chips::esp32_c6::plic_vector_mode>;
 using CHIP = shizuku::chips::esp32_c6::chip;
@@ -20,10 +25,24 @@ namespace stream {
 template <typename REC>
 using handle = basic_handle<REC, ::shizuku::ARCH>;
 }
-// 試験が「今のコア」を差し替えられる 2 コアの板。
+// アラームを持ち、試験が「今のコア」を差し替えられる板。SHIZUKU_TASK_SMP なら 2 コアに見せる。
+#if defined(SHIZUKU_TASK_SMP)
 struct task_smp_board : shizuku::boards::esp32_c6 {
   static constexpr uint32_t CORE_COUNT = 2;
-  static uint32_t core_num() { return ::shizuku_test_core; }
+  static bool has_task_alarm() { return ::task_test_has_alarm(); }
+  static void task_alarm(uint64_t deadline_us) { ::task_test_alarm(deadline_us); }
+  static void task_kick(uint32_t core) { ::task_test_kick(core); }
+  static uint32_t core_num() {
+    const uint32_t core = ::shizuku_test_core;
+    if (::shizuku_test_migrate != nullptr && !::shizuku_test_masked) {
+      auto *const migrate = ::shizuku_test_migrate;
+      ::shizuku_test_migrate = nullptr;
+      migrate();
+    }
+    return core;
+  }
+  static uint32_t irq_save() { const bool was = ::shizuku_test_masked; ::shizuku_test_masked = true; return was; }
+  static void irq_restore(uint32_t was) { ::shizuku_test_masked = was != 0; }
   // もう一方のコアは走らないので、猶予期間は常に済み。
   static constexpr auto QUIESCE_MODE = shizuku::quiescence::mode::DOORBELL;
   static bool quiesce() { return true; }
@@ -31,8 +50,14 @@ struct task_smp_board : shizuku::boards::esp32_c6 {
   static bool quiesce_done(uint32_t) { return true; }
   static bool quiesce_wait(uint32_t) { return true; }
 };
+#else
+struct task_smp_board : shizuku::boards::esp32_c6 {
+  static bool has_task_alarm() { return ::task_test_has_alarm(); }
+  static void task_alarm(uint64_t deadline_us) { ::task_test_alarm(deadline_us); }
+};
+#endif
 using BOARD = task_smp_board;
-using CPU_MANAGER = shizuku::templates::cpu_manager<ARCH, CHIP, BOARD, 2>;
+using CPU_MANAGER = shizuku::templates::cpu_manager<ARCH, CHIP, BOARD, BOARD::CORE_COUNT>;
 using MEMORY_MANAGER = shizuku::memory_managers::freestanding;
 using KERNEL = shizuku::templates::kernel<CPU_MANAGER, MEMORY_MANAGER>;
 using KERNEL_OBJECT = shizuku::templates::kernel_object<KERNEL, 72, 16, 32, 32>;

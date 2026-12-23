@@ -6,6 +6,8 @@ exports_files(["object_ids.hpp.in"])
 
 exports_files(["make_rp_linker.py"])
 
+exports_files(["check_elf_symbols.py"])
+
 exports_files(["compare_rp2350_ipc.py"])
 
 py_library(

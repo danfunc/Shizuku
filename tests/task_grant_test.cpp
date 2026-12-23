@@ -33,17 +33,16 @@ uint32_t g_kicked = 0;        // 別コアへ知らせた先の bit
 }  // namespace
 #if defined(SHIZUKU_TASK_SMP)
 uint32_t shizuku_test_core = 0;
+void (*shizuku_test_migrate)() = nullptr;
+bool shizuku_test_masked = false;
 #endif
 
 extern "C" void shizuku_rv32_return_stub() {}
-extern "C" bool shizuku_board_has_task_alarm() { return g_has_alarm; }
-extern "C" void shizuku_board_task_kick(uint32_t core) { g_kicked |= 1u << core; }
-extern "C" bool shizuku_board_task_alarm(uint64_t deadline_us) {
-  if (!g_has_alarm)
-    return false;
+bool task_test_has_alarm() { return g_has_alarm; }
+void task_test_kick(uint32_t core) { g_kicked |= 1u << core; }
+void task_test_alarm(uint64_t deadline_us) {
   g_alarm = deadline_us;
   ++g_alarm_writes;
-  return true;
 }
 
 namespace shizuku::boards {
@@ -130,6 +129,32 @@ struct shizuku::selftest::task_test_access {
   static void boot_thread0() { kernel_instance.m_threads[0].thread.set_state(KERNEL::THREAD::state_t::RUNNING); }
   static KERNEL::task_state &task(uint32_t priority) { return kernel_instance.m_tasks[0][priority]; }
   static KERNEL::lend_record &record(uint32_t thread) { return kernel_instance.m_lend[thread]; }
+  static uint32_t &current_of(uint32_t core) { return kernel_instance.m_current[core]; }
+  static bool table_held(uint32_t core) { return kernel_instance.m_table_held[core]; }
+  // arena を試験の記憶に張り、オブジェクト APP にメソッド 0 を 1 つ持たせる。
+  static void kobj_arenas(void *stack, uintptr_t stack_bytes, void *book, uintptr_t book_bytes) {
+    auto &k = kernel_object_instance;
+    k.arena_init(k.m_objects_arena, (uintptr_t)stack, stack_bytes);
+    k.arena_init(k.m_bookkeeping, (uintptr_t)book, book_bytes);
+    k.m_objects[KERNEL_OBJECT::ROOT_OBJECT].created = true;
+    k.m_objects[KERNEL_OBJECT::ROOT_OBJECT].methods[0] = (KERNEL_OBJECT::method_t)0x42050000u;
+  }
+  // thread にスタックを持たせる (spawn_method が持たせるのと同じ形)。
+  static bool give_stack(uint32_t thread, uintptr_t bytes) {
+    auto &k = kernel_object_instance;
+    k.m_thread_stack[thread] = k.arena_allocate(k.m_objects_arena, bytes, KERNEL_OBJECT::ROOT_OBJECT);
+    return k.m_thread_stack[thread] != 0;
+  }
+  static void fill_stack_arena() {
+    auto &k = kernel_object_instance;
+    while (k.arena_allocate(k.m_objects_arena, STACK_BYTES, KERNEL_OBJECT::ROOT_OBJECT) != 0) {
+    }
+  }
+  static uintptr_t stack_of(uint32_t thread) { return kernel_object_instance.m_thread_stack[thread]; }
+  static uintptr_t spawn(object_error &error) {
+    return kernel_object_instance.spawn_method(KERNEL_OBJECT::ROOT_OBJECT, 0, 0, error);
+  }
+  static constexpr uintptr_t STACK_BYTES = KERNEL_OBJECT::THREAD_STACK_BYTES;
 };
 using task_access = shizuku::selftest::task_test_access;
 
@@ -483,24 +508,18 @@ void table_lock_defers_preemption() {
   std::printf("  held table lock defers, then switches after unlock: PASS\n");
 }
 
-// kernel object の実行中でも錠の外なら期限で取り上げる。取り上げたスレッドはそのコアに固定する。
-void kernel_object_is_preemptible_and_pinned() {
+// kernel object の実行中でも錠の外なら期限で取り上げる。取り上げたスレッドはどのコアにも固定しない。
+void kernel_object_is_preemptible_and_not_pinned() {
   reset();
   run_for(1, 5000);
   set_kind(1, object_kind::KERNEL_OBJECT);
   run(5000);
   assert_all_returned(1);
-  assert((task_access::record(1).flags >> KERNEL::LEND_PIN_SHIFT) == 1u);  // コア 0 に固定
-  // 同じコアからは取り直せて、固定は外れる。
+  assert(task_access::record(1).flags == 0 && task_access::record(1).owner == 0);  // 固定の印は無い
   assert(run_for(1, 5000).error == (uint32_t)object_error::OK && current() == 1);
-  assert(task_access::record(1).flags == 0);
   yield();
-  assert(task_access::record(1).flags == 0);  // 自分で返した分は固定しない
-  // 他コアに固定されたものは claim できず、READY のまま残る。
-  task_access::record(1).flags = (uint8_t)(2u << KERNEL::LEND_PIN_SHIFT);
-  assert(run_for(1, 5000).error != (uint32_t)object_error::OK && current() == 0);
-  assert(state(1) == state_t::READY);
-  std::printf("  kernel object thread is preempted and pinned to its core: PASS\n");
+  assert_all_returned(1);
+  std::printf("  kernel object thread is preempted and not pinned: PASS\n");
 }
 
 // HANDLER の実行中は見送る。内側だけに短い猶予が付き、外側が同じ期限なら外すときに続けて切れる。
@@ -933,6 +952,97 @@ void remote_resume_wakes_a_held_task() {
   std::printf("  a resume from another core wakes the held task: PASS\n");
 }
 #endif
+// 終わった借り手から期限で戻っても、貸し手には YIELDED (EXPIRED にすると次の RUN_FOR を誤る)。
+void terminated_borrower_is_not_expired() {
+  reset();
+  run_for(1, 5000);
+  kernel_instance.terminate(1);
+  run(5000);
+  assert(current() == 0 && !kernel_instance.grant_active());
+  assert(reply_of(0).value == YIELDED && state(1) == state_t::TERMINATED);
+  std::printf("  an exiting borrower returns YIELDED on expiry: PASS\n");
+}
+
+// 廃止した task の根は鎖の持ち主を残さない (残ると記憶が回収できない)。
+void retired_task_root_has_no_owner() {
+  reset();
+  create_task(3, 10);
+  ready_task(3);
+  kernel_instance.terminate(10);
+  pendsv();
+  assert(priority() == 0 && task_access::record(10).owner == 0);
+  std::printf("  a retired task root has no owner: PASS\n");
+}
+
+// 終わったスレッドの記憶は SPAWN が足りないときに回収する。走っている間のものは返さない。
+void spawn_reclaims_dead_threads() {
+  reset();
+  // 残りを埋めて、回収しないと次のスタックが取れない状態にする。台帳は余る。
+  alignas(16) static uint8_t stack_arena[task_access::STACK_BYTES * 8];
+  alignas(16) static uint8_t book_arena[16384];
+  task_access::kobj_arenas(stack_arena, sizeof(stack_arena), book_arena, sizeof(book_arena));
+  assert(task_access::give_stack(10, task_access::STACK_BYTES * 4));
+  task_access::fill_stack_arena();
+  object_error error = object_error::OK;
+  // 生きている間と、終わっても CPU を持っている間は返さない。
+  run_for(10, 100000);
+  kernel_instance.terminate(10);
+  task_access::spawn(error);
+  assert(error == object_error::NO_MEMORY && task_access::stack_of(10) != 0);
+  yield();
+  error = object_error::OK;
+  const uintptr_t spawned = task_access::spawn(error);
+  assert(error == object_error::OK && spawned == 10);  // 回収した枠を使い直す
+  assert(state(10) == state_t::READY);
+  std::printf("  spawn reclaims the stacks of dead threads only when off cpu: PASS\n");
+}
+
+// 「貸し手へ返す」は撃った時点の貸し手へ返る (前の貸し手の番号を持ち越さない)。
+void yield_primitive_returns_to_the_current_lender() {
+  reset();
+  run_for(1, 5000);
+  run(5000);  // 取り上げられて、別の貸し手 (2) から借り直す
+  switch_to(2);
+  run_for(1, 5000);
+  assert(current() == 1 && kernel_instance.grant_lender() == 2);
+  const reply result = primitive_from_current(primitive::YIELD, 0);
+  assert(current() == 2 && state(1) == state_t::READY);
+  assert(reply_of(1).error == (uint32_t)kernel_error::OK && result.value == 1);
+  yield();
+  assert(primitive_from_current(primitive::YIELD, 0).value == 0 && current() == 0);
+  std::printf("  yield returns to whoever lends now: PASS\n");
+}
+
+#if defined(SHIZUKU_TASK_SMP)
+void migrate_to_core1() {
+  const uint32_t self = task_access::current_of(0);
+  task_access::current_of(1) = self;
+  task_access::current_of(0) = 7;  // 元のコアは別のスレッドを走らせている
+  shizuku_test_core = 1;
+}
+// コア番号を読んでから番号で引くまでに別コアへ移っても、自分を指す。
+void per_core_reads_survive_migration() {
+  reset();
+  run_for(1, 100000);
+  shizuku_test_migrate = migrate_to_core1;
+  assert(kernel_instance.current_thread_id() == 1);
+  if (shizuku_test_migrate == nullptr) {  // 移った場合は戻す
+    shizuku_test_core = 0;
+    task_access::current_of(0) = 1;
+  }
+  shizuku_test_migrate = migrate_to_core1;
+  kernel_instance.set_table_held(true);
+  assert(task_access::table_held(shizuku_test_core));
+  kernel_instance.set_table_held(false);
+  shizuku_test_migrate = nullptr;
+  shizuku_test_core = 0;
+  task_access::current_of(0) = 1;
+  task_access::current_of(1) = 0;
+  yield();
+  assert_all_returned(1);
+  std::printf("  per-core lookups are not torn by migration: PASS\n");
+}
+#endif
 }  // namespace
 
 int main() {
@@ -952,6 +1062,13 @@ int main() {
   thread_side_never_writes_the_alarm();
   suspended_root_yields_the_core();
   debug_stop_charges_the_cap();
+  terminated_borrower_is_not_expired();
+  retired_task_root_has_no_owner();
+  yield_primitive_returns_to_the_current_lender();
+  spawn_reclaims_dead_threads();
+#if defined(SHIZUKU_TASK_SMP)
+  per_core_reads_survive_migration();
+#endif
 #if defined(SHIZUKU_TASK_SMP)
   remote_resume_wakes_a_held_task();
 #endif
@@ -965,7 +1082,7 @@ int main() {
   inner_never_exceeds_outer();
   same_deadline(31);
   table_lock_defers_preemption();
-  kernel_object_is_preemptible_and_pinned();
+  kernel_object_is_preemptible_and_not_pinned();
   handler_defers_then_cascades();
   clock_wraps();
   huge_amount_is_clamped();

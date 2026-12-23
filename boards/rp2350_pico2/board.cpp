@@ -145,9 +145,9 @@ bool rp2350_pico2::quiesce_priority_ok() {
 // task の眠りと補充のアラーム。TIMER1 をコアごとに 1 本使う (TIMER0 は pico-sdk の既定の alarm pool と
 // cyw43 が使う)。割り込みは張ったコアの NVIC だけで有効にする。
 extern "C" void shizuku_kernel_task_alarm_fired();
-extern "C" bool shizuku_board_has_task_alarm() { return true; }
 // quiescence と同じ doorbell (相手コアだけに鳴らす)。
-extern "C" void shizuku_board_task_kick(uint32_t) {
+// ★noinline: 像に板の実装が残っていることをビルド時に検査する (tools/check_elf_symbols.py)。
+[[gnu::noinline]] void rp2350_pico2::task_kick(uint32_t) {
   __dsb();
   sio_hw->doorbell_out_set = g_quiesce_bell_bit;
 }
@@ -167,11 +167,11 @@ void task_alarm_init(uint32_t core) {
 } // namespace
 
 // time_us (TIMER0) の時刻 deadline_us に撃つ。0 は取り消し。
-extern "C" bool shizuku_board_task_alarm(uint64_t deadline_us) {
+[[gnu::noinline]] void rp2350_pico2::task_alarm(uint64_t deadline_us) {
   const uint32_t core = shizuku::chips::rp2350::chip::core_id();
   if (deadline_us == 0) {
     timer1_hw->armed = 1u << core; // 書くと解除
-    return true;
+    return;
   }
   const uint64_t now = rp2350_pico2::time_us();
   uint64_t delta = deadline_us > now ? deadline_us - now : 0;
@@ -182,7 +182,6 @@ extern "C" bool shizuku_board_task_alarm(uint64_t deadline_us) {
   // 書く間に通り過ぎると約 71 分後まで撃たないので、その場で割り込みを立てる。
   if ((int32_t)(target - timer1_hw->timerawl) <= 0)
     hw_set_bits(&timer1_hw->intf, 1u << core);
-  return true;
 }
 
 void rp2350_pico2::init(uint32_t core) {

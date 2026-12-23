@@ -50,6 +50,8 @@ volatile uint32_t g_waiting_at = 0;
 volatile bool g_done = false;
 volatile bool g_stop = false;
 volatile uint32_t g_wakes = 0;
+volatile uint32_t g_low_ticks = 0; // 下の task の周回
+uint32_t g_low_ran = 0;            // 眠っている間に下の task が進んだ回数
 range g_late, g_slice;
 
 auto api(object_api number, uintptr_t a1 = 0, uintptr_t a2 = 0, uintptr_t a3 = 0) {
@@ -76,7 +78,9 @@ uintptr_t high_switch(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
 uintptr_t high_sleeper(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
   for (uint32_t i = 0; i < SLEEP_ROUNDS; ++i) {
     const uint64_t target = BOARD::time_us() + SLEEP_US;
+    const uint32_t ticks = g_low_ticks;
     api(object_api::SLEEP_US, SLEEP_US);
+    if (g_low_ticks != ticks) ++g_low_ran; // 空回りして待つ版では下の task は進まない
     const uint64_t now = BOARD::time_us();
     g_late.add(now > target ? (uint32_t)(now - target) : 0u);
   }
@@ -201,16 +205,20 @@ void task_selftest() {
   // 2. 起床の遅れ (暇 / 錠を取る API を回す)
   for (uint32_t load = 0; load < 2; ++load) {
     g_late = range{};
+    g_low_ran = 0;
     if (!start(5, method_entry<ARCH, &high_sleeper>())) {
       check("create sleeper task", false);
       return;
     }
     (void)kernel_instance.task_ready(5);
-    while (!g_done)
+    while (!g_done) {
+      g_low_ticks = g_low_ticks + 1;
       if (load != 0)
         api(object_api::CREATE_OBJECT, OBJECT_LEAF, method_entry<ARCH, &leaf>(), OBJECT_REPLACE);
+    }
     report(load ? "wake-late(lock load)" : "wake-late(idle)", g_late, "us");
     check("sleeper woke every time", g_late.count == SLEEP_ROUNDS);
+    check("lower task ran while the sleeper slept", g_low_ran * 2u > SLEEP_ROUNDS);
   }
 
   // 3. 上限の誤差

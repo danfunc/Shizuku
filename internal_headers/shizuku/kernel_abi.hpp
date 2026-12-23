@@ -40,6 +40,10 @@ enum struct primitive : uintptr_t {
   // 戻り: a0 = kernel_error, a1 = grant_end (EXPIRED / YIELDED)。
   // ★期限は外側の期限でクランプされる (I-7)。借りた以上は又貸しできない。
   GRANT = 4,
+  // 今の貸し手へ返す。貸し手が居るかの判定と返却を 1 回の svc で行う (見てから SWITCH を撃つ間に
+  // 取り上げられて別の貸し手から再開されると、古い貸し手へ貸してしまう)。
+  // 戻り: a0 = OK, a1 = 返せば 1、貸し手が居なければ 0。
+  YIELD = 5,
 };
 
 // RETURN stubs mark their trap so KOBJ can translate the single-pop
