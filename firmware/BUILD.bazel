@@ -54,7 +54,7 @@ config_setting(
     define_values = {"picotool": "host"},
 )
 
-# 板の task の口が像に残っていることの検査 (RP2350)。weak の既定を置いていた版では LTO で
+# 板の task の口が像に残っていることの検査 (RP2350 / RP2040)。weak の既定を置いていた版では LTO で
 # 板の実装が消え、cap と眠りが黙って効かなくなった。
 genrule(
     name = "shizuku_elf_check",
@@ -65,6 +65,7 @@ genrule(
     outs = ["shizuku_elf_check.stamp"],
     cmd = select({
         "//configs:rp2350": "python3 $(location //tools:check_elf_symbols.py) $(location :shizuku) rp2350_pico210task_alarmE rp2350_pico29task_kickE && touch $@",
+        "//configs:rp2040": "python3 $(location //tools:check_elf_symbols.py) $(location :shizuku) 10task_alarm 9task_kick 8irq_mask 10irq_unmask && touch $@",
         "//conditions:default": "touch $@",
     }),
 )

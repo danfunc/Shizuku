@@ -16,7 +16,7 @@ cc_library(
 
 cc_library(
     name = "board",
-    srcs = ["board_rp2040.cpp"],
+    srcs = ["board_rp2040.cpp", "task_alarm.hpp"],
     alwayslink = True,
     target_compatible_with = ["@pico-sdk//bazel/constraint:rp2040"],
     deps = [
@@ -44,4 +44,10 @@ cc_library(
         ],
         "//conditions:default": [],
     }),
+)
+
+# SDK に依存しないアラームの張り方 (host 試験が同じ関数を実行する)。
+cc_library(
+    name = "task_alarm",
+    hdrs = ["task_alarm.hpp"],
 )

@@ -17,6 +17,9 @@
 #include "pico/stdlib.h"
 #include "arch/armv6m/armv6m.hpp"
 #include "boards/rp2040_pico_w/rp2040_pico_w.hpp"
+#include "boards/rp2040_pico_w/task_alarm.hpp"
+#include "hardware/structs/nvic.h"
+#include "hardware/structs/timer.h"
 #include "chips/rp2040/chip.hpp"
 #include "shizuku/kernel.hpp"
 #include "shizuku/objects/usb_cdc.hpp"
@@ -152,7 +155,69 @@ extern "C" bool shizuku_selftest_fault_read(uint32_t *out) {
 #endif
 // SoC の定義 (メモリ地図・優先度・MPU 数)。値は chips/rp2040/chip.hpp が持つ。
 using SOC = shizuku::chips::rp2040::chip;
+extern "C" void shizuku_kernel_task_alarm_fired();
+extern "C" void shizuku_kernel_irq_fired(uint32_t irq);
 namespace shizuku::boards {
+// ---- task の眠り・補充のアラームと IRQ の受付 --------------------------------
+// TIMER の alarm はコアと同じ番号 (0 / 1) を使う。2 は cyw43 の async_context が空きから取り、
+// 3 は pico-sdk の既定の alarm pool (USB CDC の 1ms タスク) が使う。0 と 1 は core0 の init で
+// まとめて claim し、後から空きを探す利用者に取られないようにする。
+namespace {
+void task_irq_entry() { shizuku_kernel_irq_fired(__get_current_exception() - 16u); }
+void task_alarm_irq() {
+  const uint32_t core = shizuku::chips::rp2040::chip::core_id();
+  hw_clear_bits(&timer_hw->intf, 1u << core);
+  timer_hw->intr = 1u << core;
+  // 締切でも別コアからの知らせでもここへ来る。どちらも「依頼を見直す」だけなので分けない。
+  shizuku_kernel_task_alarm_fired();
+}
+struct alarm_port {
+  void disarm(uint32_t core) { timer_hw->armed = 1u << core; } // 書くと解除
+  uint32_t now32() { return timer_hw->timerawl; }
+  void set_alarm(uint32_t core, uint32_t target) { timer_hw->alarm[core] = target; }
+  void force(uint32_t core) { hw_set_bits(&timer_hw->intf, 1u << core); }
+};
+void task_alarm_init(uint32_t core) {
+  if (core == 0) {
+    hardware_alarm_claim(0);
+    hardware_alarm_claim(1);
+  }
+  irq_set_exclusive_handler(TIMER_IRQ_0 + core, task_alarm_irq);
+  hw_set_bits(&timer_hw->inte, 1u << core);
+  irq_set_enabled(TIMER_IRQ_0 + core, true);
+}
+} // namespace
+
+// ★noinline: 像に板の実装が残っていることをビルド時に検査する (tools/check_elf_symbols.py)。
+[[gnu::noinline]] void rp2040_pico_w::task_alarm(uint64_t deadline_us) {
+  alarm_port port;
+  rp2040_task::program_alarm(port, shizuku::chips::rp2040::chip::core_id(), deadline_us,
+                             rp2040_pico_w::time_us());
+}
+// alarm 割り込みは両コアの NVIC へ届き、有効にしたコアだけが受ける。
+[[gnu::noinline]] void rp2040_pico_w::task_kick(uint32_t core) {
+  __dsb(); // 依頼の旗を割り込みより先に見せる
+  hw_set_bits(&timer_hw->intf, 1u << core);
+}
+bool rp2040_pico_w::irq_attach(uint32_t irq) {
+  if (irq >= IRQ_COUNT || irq_get_exclusive_handler(irq) != nullptr || irq_has_shared_handler(irq))
+    return false;
+  irq_mask(irq);
+  irq_clear_pending(irq);
+  irq_set_priority(irq, PICO_DEFAULT_IRQ_PRIORITY); // SVC (0x40) より低い
+  irq_set_exclusive_handler(irq, task_irq_entry);
+  return true;
+}
+void rp2040_pico_w::irq_detach(uint32_t irq) { irq_remove_handler(irq, task_irq_entry); }
+// ★irq_set_enabled は有効化のときに保留を消すので使わない (エッジの 1 回が失われる)。
+[[gnu::noinline]] void rp2040_pico_w::irq_mask(uint32_t irq) {
+  nvic_hw->icer = 1u << irq;
+  __dsb();
+  __isb();
+}
+[[gnu::noinline]] void rp2040_pico_w::irq_unmask(uint32_t irq) { nvic_hw->iser = 1u << irq; }
+void rp2040_pico_w::irq_clear_pending(uint32_t irq) { nvic_hw->icpr = 1u << irq; }
+
 void rp2040_pico_w::init(uint32_t core){
   if(core==0){
     exception_set_exclusive_handler(SVCALL_EXCEPTION,shizuku_armv6m_svc_entry);
@@ -172,6 +237,7 @@ void rp2040_pico_w::init(uint32_t core){
   exception_set_priority(PENDSV_EXCEPTION,SOC::kPriorityPendSv);
   irq_set_priority(USBCTRL_IRQ,SOC::kPriorityUsbCtrl);
   protection_init();
+  task_alarm_init(core);
 }
 void rp2040_pico_w::protection_init(){
   using A=shizuku::archs::armv6m<SOC::kMpuRegionCount,SOC::kNvicPriorityBits>;
