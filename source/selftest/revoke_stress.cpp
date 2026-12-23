@@ -879,6 +879,8 @@ void both_stage(uint64_t until) {
   uint32_t same = 0, cross = 0, errors = 0, stuck = 0;
   if (!prepare(false)) { ++g_total.setup; return; }
   create_counted(OBJECT_Y, method_entry<ARCH, &callee<0>>(), OBJECT_UNPRIVILEGED);
+  // 呼び先は入口で MAIL へ書く。非特権の Y は窓が無いと fault して呼び手が止まる (race 段でも消える)。
+  if (set_bounds(OBJECT_Y, end_x())) { ++g_total.setup; return; }
   for (uint32_t i = 1; BOARD::time_us() < until; ++i) {
     mark(i);
     if (!agent_idle()) { ++stuck; break; }
