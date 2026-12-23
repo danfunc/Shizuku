@@ -91,6 +91,8 @@ void debug_ladder();
 // 負荷試験: ランダムな長さの仕事をするスレッドを何本か走らせ、周期スレッドが
 // 締切をどれだけ外すか (揺らぎ) を測り続ける。目視ではなく数字で見る。
 // 戻り = blink (LED を叩く周期スレッド) のスレッド番号。
+// //configs:window_switch_stress=true のときだけ定義がある (window_switch_stress.cpp)。
+void window_switch_stress();
 uint32_t stress_launch();
 
 } // namespace selftest
