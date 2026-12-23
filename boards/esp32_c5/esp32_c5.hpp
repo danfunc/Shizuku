@@ -27,6 +27,8 @@ class esp32_c5 {
 public:
   static constexpr uint32_t CORE_COUNT = shizuku::chips::esp32_c5::chip::kCoreCount;
   static constexpr auto QUIESCE_MODE = shizuku::quiescence::mode::SINGLE_CORE;
+  // DRAM に余裕が無く task のアラームも未実装なので、優先度 0 の task だけを持つ。
+  static constexpr uint32_t TASK_COUNT = 1;
 
   static void init(uint32_t core);
 

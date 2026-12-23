@@ -1118,7 +1118,9 @@ uintptr_t KERNEL_OBJECT::sleep_us(uintptr_t microseconds, object_error &error) {
       ARCH::syscall((uintptr_t)primitive::SWITCH, kernel_instance.grant_lender());
       continue;
     }
-    schedule(self); // 誰も居なければ締切まで空回りする
+    // 高い task の根は回らずに眠る (アラームで起きる)。アラームの無い板では今までどおり。
+    if (!kernel_instance.task_sleep(deadline))
+      schedule(self); // 誰も居なければ締切まで空回りする
   }
   m_wake_at[self] = 0;
   return 0;

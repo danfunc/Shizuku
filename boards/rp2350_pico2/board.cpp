@@ -137,6 +137,43 @@ bool rp2350_pico2::quiesce_priority_ok() {
   return irq_get_priority(SIO_IRQ_BELL) == exception_get_priority(PENDSV_EXCEPTION);
 }
 
+// task の眠りと補充のアラーム。TIMER1 をコアごとに 1 本使う (TIMER0 は pico-sdk の既定の alarm pool と
+// cyw43 が使う)。割り込みは張ったコアの NVIC だけで有効にする。
+extern "C" void shizuku_kernel_task_alarm_fired();
+namespace {
+void task_alarm_irq() {
+  const uint32_t core = shizuku::chips::rp2350::chip::core_id();
+  hw_clear_bits(&timer1_hw->intf, 1u << core);
+  timer1_hw->intr = 1u << core;
+  shizuku_kernel_task_alarm_fired();
+}
+void task_alarm_init(uint32_t core) {
+  timer_hardware_alarm_claim(timer1_hw, core);
+  irq_set_exclusive_handler(TIMER1_IRQ_0 + core, task_alarm_irq);
+  hw_set_bits(&timer1_hw->inte, 1u << core);
+  irq_set_enabled(TIMER1_IRQ_0 + core, true);
+}
+} // namespace
+
+// time_us (TIMER0) の時刻 deadline_us に撃つ。0 は取り消し。
+extern "C" bool shizuku_board_task_alarm(uint64_t deadline_us) {
+  const uint32_t core = shizuku::chips::rp2350::chip::core_id();
+  if (deadline_us == 0) {
+    timer1_hw->armed = 1u << core; // 書くと解除
+    return true;
+  }
+  const uint64_t now = rp2350_pico2::time_us();
+  uint64_t delta = deadline_us > now ? deadline_us - now : 0;
+  if (delta > 0x7fffffffu)
+    delta = 0x7fffffffu; // 遠い締切は途中で 1 回起きて張り直す
+  const uint32_t target = timer1_hw->timerawl + (uint32_t)delta;
+  timer1_hw->alarm[core] = target;
+  // 書く間に通り過ぎると約 71 分後まで撃たないので、その場で割り込みを立てる。
+  if ((int32_t)(target - timer1_hw->timerawl) <= 0)
+    hw_set_bits(&timer1_hw->intf, 1u << core);
+  return true;
+}
+
 void rp2350_pico2::init(uint32_t core) {
 #if PICO_COPY_TO_RAM
   if (core == 0) shizuku_rp2350_boot_stage(31);
@@ -218,6 +255,7 @@ void rp2350_pico2::init(uint32_t core) {
   scb_hw->shcsr |= (1u << 16) | (1u << 17) | (1u << 18); // MEM/BUS/USG FAULTENA
 
   quiesce_init(core); // 版を読む最初の SVC より前に参加する
+  task_alarm_init(core);
 }
 
 // ★どこに何を張るかは board の知識 (SoC のメモリ地図を知っているのはここだけ)。

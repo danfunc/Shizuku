@@ -87,7 +87,13 @@ public:
   // task (優先度を持つ実行の単位)。コアごと・優先度ごとに 1 個 (添字が優先度)。優先度 0 は起点の
   // スレッドの task (常に ready、上限なし)。状態を書き換えるのは持ち主のコアの例外 (SVC / PendSV /
   // fault) だけで、外からの依頼は 1 バイトの旗 (m_task_request) と PendSV の起票で渡す。
-  static constexpr uint32_t TASK_COUNT = 8;
+  // 板が TASK_COUNT を宣言すればその数 (既定 8)。
+  static constexpr uint32_t TASK_COUNT = [] {
+    if constexpr (requires { BOARD::TASK_COUNT; })
+      return (uint32_t)BOARD::TASK_COUNT;
+    else
+      return 8u;
+  }();
   static constexpr uint8_t TASK_CREATED = 1u;
   static constexpr uint8_t TASK_READY = 2u;        // 走りたい
   static constexpr uint8_t TASK_HELD = 4u;         // デバッガが running を止めている
@@ -97,11 +103,20 @@ public:
     uint16_t lender;  // 一番内側の貸し手 (番号 + 1。0 = 貸し出し無し)
     uint16_t running; // この task で今走るスレッド (乗り換えで降りている間だけ意味がある)
     volatile uint8_t flags; // TASK_*
+    // 周期ごとの上限 (cap = 0 は上限なし)。left はタイマで数えた**実際に走ったクロック**だけを引く
+    // (見送りで used を巻き戻しても left は戻らない)。見送り中に超えた分は負で持ち越す。
+    uint32_t cap;
+    int32_t left;
+    uint32_t period_us;
+    uint64_t replenish_us; // 次の周期の頭 (全量補充する時刻)
+    uint64_t wake_us;      // 根のスレッドが眠っている締切 (0 = 眠っていない)
   };
+  static bool task_throttled(const task_state &task) { return task.cap != 0 && task.left <= 0; }
   // 1 バイトの依頼。ARMv6-M には LDREX が無いので、旗ごとに 1 バイトにして書くだけにする。
   struct task_request {
     volatile uint8_t wake;
     volatile uint8_t wait;
+    uint64_t until_us; // wait と一緒に渡す締切 (0 = 起こされるまで)。wait より先に書く
   };
   // このコアの今の task の優先度。
   uint32_t task_priority() const { return m_priority[BOARD::core_num()]; }
@@ -110,6 +125,14 @@ public:
   kernel_error task_create(uint32_t priority, uint32_t thread);
   // このコアの task を走れる状態にする (走行中なら次の待ちを 1 回打ち消す)。割り込みからも呼べる。
   kernel_error task_ready(uint32_t priority);
+  // 上限 cap [クロック] と周期を決める (cap = 0 は上限なし)。task が走れる状態になる前にだけ呼べる。
+  // アラームの無い板では断る。
+  kernel_error task_set_limit(uint32_t priority, uint32_t cap, uint32_t period_us);
+  // このコアの今の task (優先度 1..7) の根のスレッドを until_us (BOARD::time_us の時刻) まで眠らせる。
+  // アラームの無い板では false (呼び手は今までどおり回って待つ)。
+  bool task_sleep(uint64_t until_us);
+  // 板のアラーム割り込みから呼ぶ。起票するだけで、時刻の判断は PendSV がする。
+  void task_alarm_fired();
   static constexpr uint8_t owner_code(uint32_t core, uint32_t priority) {
     return (uint8_t)(((core << 3) | priority) + 1u);
   }
@@ -533,6 +556,10 @@ private:
   void task_switch(uint32_t core, uint32_t priority);
   // 走れる中で一番高い task へ乗り換える。今の task のままならタイマを張り直すだけ。
   void task_reschedule(uint32_t core);
+  // 周期の頭を過ぎた上限を補充し、締切の来た眠りを起こす (PendSV)。
+  void task_service(uint32_t core);
+  // 次に見に来る時刻 (眠りの締切、止まっているか走っている task の周期の頭) をアラームに載せる。
+  void task_program_alarm(uint32_t core);
 
   // 実行権の貸し出し。貸し手の鎖は task の lender から lend_record::outer をたどる。期限は task 時計の値で、
   // 内側の期限は外側の期限を超えない (min) ので借りた以上は又貸しできない (I-7)。一番内側が必ず最初に
@@ -579,6 +606,7 @@ private:
   uint8_t m_priority[CORE_COUNT];
   task_request m_task_request[CORE_COUNT][TASK_COUNT];
   volatile uint8_t m_task_requests[CORE_COUNT]; // 依頼が 1 つでもある
+  uint64_t m_alarm[CORE_COUNT];                 // アラームに載せた時刻 (0 = 止めてある)
   volatile bool m_switch_pending[CORE_COUNT];   // 見送った乗り換えがある
   // 今タイマへ装填した刻みの大きさ [クロック]。残りから引くために覚えておく。
   uint32_t m_armed[CORE_COUNT];

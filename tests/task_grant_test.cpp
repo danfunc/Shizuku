@@ -25,9 +25,18 @@ namespace {
 uint32_t g_left = 0;    // 装填した刻みの残り
 uint32_t g_armed = 0;   // 装填した値 (0 = 停止中)
 uint32_t g_pended = 0;  // pend_context_switch の回数
+uint64_t g_now = 1000;  // 板の時刻
+uint64_t g_alarm = 0;   // 載っているアラーム (0 = 無し)
+bool g_has_alarm = true;
 }  // namespace
 
 extern "C" void shizuku_rv32_return_stub() {}
+extern "C" bool shizuku_board_task_alarm(uint64_t deadline_us) {
+  if (!g_has_alarm)
+    return false;
+  g_alarm = deadline_us;
+  return true;
+}
 
 namespace shizuku::boards {
 void esp32_c6::panic(const char *msg) {
@@ -42,14 +51,14 @@ void esp32_c6::diag_printf(const char *fmt, ...) {
 }
 uintptr_t esp32_c6::unprivileged_floor() { return UINTPTR_MAX; }
 bool esp32_c6::try_time_us(uint64_t &out) {
-  out = 1000;
+  out = g_now;
   return true;
 }
 int esp32_c6::dma_claim() { std::abort(); }
 void esp32_c6::dma_copy(int, const void *, void *, uint32_t) { std::abort(); }
 bool esp32_c6::dma_busy(int) { std::abort(); }
 void esp32_c6::dma_release(int) { std::abort(); }
-uint64_t esp32_c6::time_us() { return 1000; }
+uint64_t esp32_c6::time_us() { return g_now; }
 uint32_t esp32_c6::cycles_per_us() { return 1; }
 }  // namespace shizuku::boards
 
@@ -135,6 +144,8 @@ KERNEL::FRAME frame0;
 // 前の場面が貸し出しを残していると次の場面が汚れるので、空であることを先に確かめる。
 void reset() {
   assert(!kernel_instance.grant_active());
+  // 前の試験は優先度 0 の起点のスレッドに戻して終わる。
+  assert(kernel_instance.task_priority() == 0 && kernel_instance.current_thread_id() == 0);
   kernel_instance.set_thread_storage(thread_storage, sizeof(thread_storage));
   kernel_instance.set_object_handler(HANDLER_ENTRY, KOBJ);
   kernel_instance.set_thread_ledger(0, ledgers[0], 8, APP, (uint32_t)object_kind::PLAIN, KOBJ,
@@ -156,6 +167,9 @@ void reset() {
     assert(spawned.error == kernel_error::OK && spawned.thread == i);
   }
   g_left = g_armed = g_pended = 0;
+  g_now = 1000;
+  g_alarm = 0;
+  g_has_alarm = true;
 }
 
 uint32_t current() { return kernel_instance.current_thread_id(); }
@@ -693,6 +707,141 @@ void task_root_exit_and_fault() {
   assert(kernel_instance.task_ready(4) == kernel_error::BAD_REQUEST);
   std::printf("  a task whose root ends is retired: PASS\n");
 }
+// ---- 段 3: 上限と補充、眠り、アラーム -----------------------------------------
+auto &task_of(uint32_t prio) { return shizuku::selftest::task_test_access::task(prio); }
+void alarm_at(uint64_t now) {  // 時刻を進めてアラームを撃つ
+  assert(g_alarm != 0);
+  g_now = now;
+  const uint32_t before = g_pended;
+  kernel_instance.task_alarm_fired();
+  assert(g_pended == before + 1);
+  pendsv();
+}
+void create_capped_task(uint32_t prio, uint32_t thread, uint32_t cap, uint32_t period) {
+  create_task(prio, thread);
+  assert(kernel_instance.task_set_limit(prio, cap, period) == kernel_error::OK);
+  ready_task(prio);
+}
+
+// 上限 Q を使い切った task は止まり、下の task が残り (T − Q) を使う。周期の頭で全量戻る。
+void cap_stops_the_task_until_the_next_period() {
+  reset();
+  g_now = 1000;
+  create_capped_task(3, 10, 30000, 1000);
+  assert(priority() == 3 && current() == 10 && g_armed == 30000 && g_alarm == 2000);
+  run(29999);
+  assert(priority() == 3);
+  run(1);
+  assert(priority() == 0 && current() == 0 && state(10) == state_t::PREEMPTED);
+  assert(task_of(3).left == 0 && g_armed == 0 && g_alarm == 2000);
+  alarm_at(1999);
+  assert(priority() == 0 && task_of(3).left == 0);
+  alarm_at(2000);
+  assert(priority() == 3 && current() == 10 && task_of(3).left == 30000 && g_armed == 30000);
+  // 何周期も遅れても全量 1 回分で、次の頭は周期の格子の上。
+  run(30000);
+  alarm_at(7500);
+  assert(task_of(3).left == 30000 && task_of(3).replenish_us == 8000);
+  wait_task();
+  assert(priority() == 0);
+  std::printf("  a capped task stops at Q and is refilled at the period: PASS\n");
+}
+
+// 上限は実際に走った分を引く。見送り中の巻き戻し (LEND_GRACE) は left を戻さず、超過は持ち越す。
+void deferred_time_is_charged_to_the_cap() {
+  reset();
+  g_now = 1000;
+  create_capped_task(3, 10, 30000, 1000);
+  run_for(11, 10000);
+  kernel_object_instance.table_lock();
+  run(10000);  // 期限切れを見送る: used は巻き戻すが left は戻らない
+  assert(current() == 11 && task_of(3).left == 20000);
+  run(8192);
+  run(8192);
+  assert(task_of(3).left == 20000 - 16384);
+  run(3616);  // 使い切った
+  assert(priority() == 3 && task_of(3).left == 0 && g_armed == 8192);
+  run(8192);  // 錠の間は走り続け、超過は負で残る
+  assert(priority() == 3 && task_of(3).left == -8192);
+  kernel_object_instance.table_unlock();
+  pendsv();
+  assert(priority() == 0 && current() == 0);
+  alarm_at(2000);
+  assert(priority() == 3 && task_of(3).left == 30000 - 8192);
+  if (current() == 11) yield();  // 期限切れの前なら借り手が走っている
+  assert(current() == 10);
+  wait_task();
+  assert(priority() == 0);
+  std::printf("  time run while deferred is charged to the cap and carried: PASS\n");
+}
+
+// 貸した先で使った分も task の上限から引く。止まった task の鎖は補充まで凍る。
+void cap_covers_the_whole_chain() {
+  reset();
+  g_now = 1000;
+  create_capped_task(3, 10, 30000, 1000);
+  run_for(11, 100000);
+  assert(g_armed == 30000);
+  run(30000);
+  assert(priority() == 0 && state(11) == state_t::PREEMPTED && state(10) == state_t::WAIT_GRANT);
+  alarm_at(2000);
+  assert(priority() == 3 && current() == 11 && kernel_instance.grant_lender() == 10);
+  assert(g_armed == 30000);
+  yield();
+  assert(current() == 10);
+  wait_task();
+  assert(priority() == 0);
+  std::printf("  the cap covers borrowed time and freezes the chain: PASS\n");
+}
+
+// task の根の眠りは回らない。締切のアラームで起き、早い起こしでも起きる。
+void sleeping_root_wakes_on_the_alarm() {
+  reset();
+  g_now = 1000;
+  create_task(3, 10);
+  create_task(5, 11);
+  ready_task(3);
+  uint32_t before = g_pended;
+  assert(kernel_instance.task_sleep(5000) && g_pended == before + 1);
+  pendsv();
+  assert(priority() == 0 && current() == 0 && g_alarm == 5000);
+  ready_task(5);
+  assert(kernel_instance.task_sleep(4000));
+  pendsv();
+  assert(priority() == 0 && g_alarm == 4000);  // 一番早い締切を載せる
+  alarm_at(4000);
+  assert(priority() == 5 && current() == 11);
+  wait_task();  // YIELD で待ちに入ると前の締切は引き継がない
+  assert(priority() == 0 && g_alarm == 5000 && task_of(5).wake_us == 0);
+  alarm_at(4999);
+  assert(priority() == 0);
+  alarm_at(5000);
+  assert(priority() == 3 && current() == 10 && g_alarm == 0);
+  assert(kernel_instance.task_sleep(9000));
+  pendsv();
+  ready_task(3);
+  assert(priority() == 3 && g_alarm == 0 && task_of(3).wake_us == 0);
+  wait_task();
+  assert(priority() == 0 && current() == 0);
+  std::printf("  a sleeping task root wakes on the alarm: PASS\n");
+}
+
+// 板にアラームが無ければ上限も眠りも断り、今までの動きのまま。優先度 0 は眠らせない。
+void boards_without_an_alarm_keep_the_old_behaviour() {
+  reset();
+  g_has_alarm = false;
+  create_task(3, 10);
+  assert(kernel_instance.task_set_limit(3, 1000, 1000) == kernel_error::BAD_REQUEST);
+  assert(kernel_instance.task_set_limit(3, 0, 0) == kernel_error::OK);
+  ready_task(3);
+  const uint32_t before = g_pended;
+  assert(!kernel_instance.task_sleep(5000) && g_pended == before);
+  wait_task();
+  g_has_alarm = true;
+  assert(!kernel_instance.task_sleep(5000));
+  assert(kernel_instance.task_set_limit(0, 1000, 1000) == kernel_error::BAD_REQUEST);
+  std::printf("  without a board alarm nothing changes: PASS\n");
+}
 }  // namespace
 
 int main() {
@@ -704,6 +853,11 @@ int main() {
   handler_defers_task_switch();
   debugger_stop_holds_the_task();
   task_root_exit_and_fault();
+  cap_stops_the_task_until_the_next_period();
+  deferred_time_is_charged_to_the_cap();
+  cap_covers_the_whole_chain();
+  sleeping_root_wakes_on_the_alarm();
+  boards_without_an_alarm_keep_the_old_behaviour();
   resume_in_chain();
   lend_to_ancestor();
   lend_to_expired_ancestor();

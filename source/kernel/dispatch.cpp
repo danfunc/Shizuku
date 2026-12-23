@@ -687,6 +687,7 @@ template <> SHIZUKU_HOT SHIZUKU_SVC_RAM bool KERNEL::svc_yield(KERNEL::CONTEXT *
     if (m_priority[c] == 0)
       return false;
     ARCH::set_result(*context->sp, (uintptr_t)object_error::OK, 0);
+    m_task_request[c][m_priority[c]].until_us = 0;
     m_task_request[c][m_priority[c]].wait = 1;
     m_task_requests[c] = 1;
     ARCH::pend_context_switch();
@@ -1063,12 +1064,14 @@ template <> SHIZUKU_SVC_RAM void KERNEL::pendsv_dispatch(KERNEL::CONTEXT *contex
   if (m_priority[core_idx] != 0 && task.lender == 0 &&
       current_thread_for(*this, core).is_state(THREAD::state_t::TERMINATED))
     task.flags = 0;
+  task_service(core_idx);
   const bool expired =
       task.lender != 0 && deadline_passed(m_lend[task.lender - 1u], task.used);
   const bool preempt = task_select(core_idx) != m_priority[core_idx];
   if (!expired && !preempt) {
     m_switch_pending[core_idx] = false;
     arm_timer();
+    task_program_alarm(core_idx);
     return;
   }
   // ★借り手がオブジェクトランドのハンドラの中に居るか、このコアが共有表の錠を持っているなら、
@@ -1085,6 +1088,7 @@ template <> SHIZUKU_SVC_RAM void KERNEL::pendsv_dispatch(KERNEL::CONTEXT *contex
     }
     m_switch_pending[core_idx] = preempt;
     arm_timer();
+    task_program_alarm(core_idx);
     return;
   }
   m_switch_pending[core_idx] = false;

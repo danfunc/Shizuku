@@ -55,6 +55,9 @@ template <> void KERNEL::suspend(uint32_t);
 template <> void KERNEL::resume(uint32_t);
 template <> void KERNEL::arm_step(uint32_t);
 template <> void KERNEL::consume_pending_step_slow(core_arg_t<ARCH>);
+template <> void KERNEL::task_alarm_fired();
+template <> void KERNEL::task_program_alarm(uint32_t);
+extern "C" bool shizuku_board_task_alarm(uint64_t deadline_us);
 
 // ---- 貸してもらった記憶をスレッド表として据える ----------------------------
 // ★所有はオブジェクトランド、保護はここで検査する。カーネルの簿記が非特権から
@@ -90,7 +93,9 @@ template <> void KERNEL::set_thread_storage(void *memory, uintptr_t bytes) {
       m_tasks[core][priority] = task_state{};
       m_task_request[core][priority].wake = 0;
       m_task_request[core][priority].wait = 0;
+      m_task_request[core][priority].until_us = 0;
     }
+    m_alarm[core] = 0;
     m_tasks[core][0].flags = TASK_CREATED | TASK_READY;
     m_priority[core] = 0;
     m_task_requests[core] = 0;
@@ -455,7 +460,10 @@ template <> SHIZUKU_SVC_RAM void KERNEL::grant_charge_on(uint32_t core) {
   const uint32_t left = ARCH::timer_remaining(wrapped);
   // 折り返していた = 刻みは撃ち切った。多めに数える側へ倒す (少なく数えると
   // 貸した実行権が予定より長く握られる)。
-  task.used += (wrapped || left == 0) ? m_armed[core] : m_armed[core] - left;
+  const uint32_t ran = (wrapped || left == 0) ? m_armed[core] : m_armed[core] - left;
+  task.used += ran;
+  if (task.cap != 0)
+    task.left -= (int32_t)ran;
   m_armed[core] = wrapped ? 0 : left;
 }
 
@@ -470,6 +478,12 @@ template <> SHIZUKU_SVC_RAM void KERNEL::arm_timer() {
   if (task.lender != 0 && (m_lend[task.lender - 1u].flags & LEND_HAS_DEADLINE) != 0) {
     const int32_t rest = (int32_t)(m_lend[task.lender - 1u].deadline - task.used);
     chunk = rest > 0 ? (uint32_t)rest : 0u;
+    wanted = true;
+  }
+  if (task.cap != 0) {
+    const uint32_t left = task.left > 0 ? (uint32_t)task.left : 0u;
+    if (left < chunk)
+      chunk = left;
     wanted = true;
   }
   if (m_switch_pending[core]) {
@@ -540,13 +554,16 @@ template <> void KERNEL::task_take_requests(uint32_t core) {
       request.wait = 0;
       if ((task.flags & TASK_WAKE_PENDING) != 0)
         task.flags = (uint8_t)(task.flags & ~TASK_WAKE_PENDING);
-      else
+      else {
         task.flags = (uint8_t)(task.flags & ~TASK_READY);
+        task.wake_us = request.until_us;
+      }
     }
     if (request.wake != 0) {
       request.wake = 0;
       if ((task.flags & TASK_CREATED) == 0)
         continue;
+      task.wake_us = 0;
       if ((task.flags & TASK_HELD) != 0)
         task.flags = (uint8_t)(task.flags & ~TASK_HELD);
       else if ((task.flags & TASK_READY) != 0)
@@ -560,7 +577,8 @@ template <> void KERNEL::task_take_requests(uint32_t core) {
 template <> uint32_t KERNEL::task_select(uint32_t core) const {
   for (uint32_t priority = TASK_COUNT - 1; priority != 0; --priority)
     if ((m_tasks[core][priority].flags & (TASK_CREATED | TASK_READY | TASK_HELD)) ==
-        (TASK_CREATED | TASK_READY))
+            (TASK_CREATED | TASK_READY) &&
+        !task_throttled(m_tasks[core][priority]))
       return priority;
   return 0;
 }
@@ -601,6 +619,95 @@ template <> void KERNEL::task_reschedule(uint32_t core) {
     break;
   }
   arm_timer();
+  task_program_alarm(core);
+}
+
+// 板がアラームを持たなければ false。持つ板はこの名前を強いシンボルで置き換える。
+// deadline_us は BOARD::time_us の時刻 (0 = 取り消し)。
+extern "C" [[gnu::weak]] bool shizuku_board_task_alarm(uint64_t deadline_us) {
+  (void)deadline_us;
+  return false;
+}
+extern "C" void shizuku_kernel_task_alarm_fired() { kernel_instance.task_alarm_fired(); }
+
+template <> void KERNEL::task_alarm_fired() {
+  m_task_requests[BOARD::core_num()] = 1;
+  ARCH::pend_context_switch();
+}
+
+template <> kernel_error KERNEL::task_set_limit(uint32_t priority, uint32_t cap, uint32_t period_us) {
+  const uint32_t core = BOARD::core_num();
+  if (priority == 0 || priority >= TASK_COUNT || cap > MAX_LEND_CYCLES || (cap != 0 && period_us == 0))
+    return kernel_error::BAD_REQUEST;
+  task_state &task = m_tasks[core][priority];
+  if ((task.flags & (TASK_CREATED | TASK_READY)) != TASK_CREATED ||
+      (cap != 0 && !shizuku_board_task_alarm(m_alarm[core])))
+    return kernel_error::BAD_REQUEST;
+  task.period_us = period_us;
+  task.left = (int32_t)cap;
+  task.replenish_us = BOARD::time_us() + period_us;
+  __atomic_thread_fence(__ATOMIC_RELEASE);
+  task.cap = cap;
+  return kernel_error::OK;
+}
+
+template <> bool KERNEL::task_sleep(uint64_t until_us) {
+  const uint32_t core = BOARD::core_num();
+  const uint32_t priority = m_priority[core];
+  if (priority == 0 || !shizuku_board_task_alarm(m_alarm[core]))
+    return false;
+  task_request &request = m_task_request[core][priority];
+  request.until_us = until_us;
+  __atomic_thread_fence(__ATOMIC_RELEASE);
+  request.wait = 1;
+  __atomic_thread_fence(__ATOMIC_RELEASE);
+  m_task_requests[core] = 1;
+  ARCH::pend_context_switch(); // ここで降りる。起きたら戻ってくる
+  return true;
+}
+
+template <> void KERNEL::task_service(uint32_t core) {
+  uint64_t now = 0; // 時刻は要るときだけ読む
+  for (uint32_t priority = 1; priority < TASK_COUNT; ++priority) {
+    task_state &task = m_tasks[core][priority];
+    if ((task.flags & TASK_CREATED) == 0 || (task.cap == 0 && task.wake_us == 0))
+      continue;
+    if (now == 0)
+      now = BOARD::time_us();
+    if (task.cap != 0 && now >= task.replenish_us) {
+      // 周期の頭で全量補充。超過分 (負) は差し引く。
+      task.left = (int32_t)task.cap + (task.left < 0 ? task.left : 0);
+      task.replenish_us += ((now - task.replenish_us) / task.period_us + 1u) * task.period_us;
+    }
+    if (task.wake_us != 0 && now >= task.wake_us) {
+      task.wake_us = 0;
+      task.flags = (uint8_t)(task.flags | TASK_READY);
+    }
+  }
+}
+
+template <> void KERNEL::task_program_alarm(uint32_t core) {
+  uint64_t next = 0;
+  const auto earlier = [&next](uint64_t at) {
+    if (next == 0 || at < next)
+      next = at;
+  };
+  for (uint32_t priority = 1; priority < TASK_COUNT; ++priority) {
+    const task_state &task = m_tasks[core][priority];
+    if ((task.flags & TASK_CREATED) == 0)
+      continue;
+    if (task.wake_us != 0)
+      earlier(task.wake_us);
+    // 補充の時刻が要るのは、使い切って待っている task と、走っている task (周期の頭をまたぐ)。
+    if (task.cap != 0 && (priority == m_priority[core] ||
+                          (task_throttled(task) && (task.flags & TASK_READY) != 0)))
+      earlier(task.replenish_us);
+  }
+  // 時刻があれば毎回張り直す (遠い締切を途中で撃つ板があるので、同じ時刻でも省けない)。
+  if (next != 0 || m_alarm[core] != 0) {
+    m_alarm[core] = next;
+    shizuku_board_task_alarm(next);
+  }
 }
 
 // タイマ例外 (優先度は syscall より下、切替より上)。ここでは**切替を起票するだけ**で、
@@ -610,7 +717,7 @@ template <> void KERNEL::timer_expired() {
   const uint32_t core = BOARD::core_num();
   m_faults.systick = cost_probe::saturating_increment(m_faults.systick); // 診断: SysTick の回数 (全コア合算)
   const task_state &task = current_task(core);
-  if (task.lender == 0 && !m_switch_pending[core]) {
+  if (task.lender == 0 && task.cap == 0 && !m_switch_pending[core]) {
     ARCH::timer_cancel(); // 早期復帰と競合した後の遅れて来た発火
     m_armed[core] = 0;
     return;
@@ -618,7 +725,7 @@ template <> void KERNEL::timer_expired() {
   // ここへ来た時点で刻みは撃ち切っている (COUNTFLAG が立つので grant_charge が
   // 丸ごと足す)。期限前なら次の刻みを装填するだけ。
   grant_charge();
-  if (m_switch_pending[core] ||
+  if (m_switch_pending[core] || task_throttled(task) ||
       (task.lender != 0 && deadline_passed(m_lend[task.lender - 1u], task.used))) {
     ARCH::timer_cancel();
     ARCH::pend_context_switch();
