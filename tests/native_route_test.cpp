@@ -148,7 +148,7 @@ template void plic_vector_mode::enter_u_object<shizuku::ARCH::context_t, shizuku
 }  // namespace shizuku::chips::esp32_c6
 
 using namespace shizuku;
-using access = selftest::dispatcher_test_access;
+using test_access = selftest::dispatcher_test_access;
 
 static uint32_t count_dispatch_frames(const KERNEL::THREAD &t) {
   uint32_t n = 0;
@@ -184,23 +184,23 @@ int main(int argc, char **argv) {
   kernel_instance.set_object_handler(ROOT_HANDLER_ENTRY, ROOT_KOBJ_ID);
 
   // Set up base objects in kernel_object_instance directly (no heap init required).
-  access::set_object_raw(ROOT_KOBJ_ID, object_kind::HANDLER, KERNEL_OBJECT::NO_OBJECT,
+  test_access::set_object_raw(ROOT_KOBJ_ID, object_kind::HANDLER, KERNEL_OBJECT::NO_OBJECT,
                          ROOT_KOBJ_ID, ROOT_HANDLER_ENTRY, ROOT_HANDLER_ENTRY, true);
-  access::set_object_raw(ROOT_APP_ID, object_kind::PLAIN, KERNEL_OBJECT::NO_OBJECT,
+  test_access::set_object_raw(ROOT_APP_ID, object_kind::PLAIN, KERNEL_OBJECT::NO_OBJECT,
                          ROOT_KOBJ_ID, ROOT_HANDLER_ENTRY, 0x42000100u, true);
-  access::set_object_raw(NATIVE_CHILD_ID, object_kind::PLAIN, ROOT_APP_ID,
+  test_access::set_object_raw(NATIVE_CHILD_ID, object_kind::PLAIN, ROOT_APP_ID,
                          ROOT_KOBJ_ID, ROOT_HANDLER_ENTRY, NATIVE_CHILD_ENTRY, true);
-  access::set_object_raw(DEDICATED_HANDLER_ID, object_kind::HANDLER, ROOT_APP_ID,
+  test_access::set_object_raw(DEDICATED_HANDLER_ID, object_kind::HANDLER, ROOT_APP_ID,
                          ROOT_KOBJ_ID, ROOT_HANDLER_ENTRY, DEDICATED_HANDLER_ENTRY, true);
-  access::set_object_raw(OBJECTLAND_CHILD_ID, object_kind::PLAIN, DEDICATED_HANDLER_ID,
+  test_access::set_object_raw(OBJECTLAND_CHILD_ID, object_kind::PLAIN, DEDICATED_HANDLER_ID,
                          DEDICATED_HANDLER_ID, DEDICATED_HANDLER_ENTRY, OBJECTLAND_CHILD_ENTRY, false);
-  access::set_object_raw(HANDLERLESS_CHILD_ID, object_kind::PLAIN, DEDICATED_HANDLER_ID,
+  test_access::set_object_raw(HANDLERLESS_CHILD_ID, object_kind::PLAIN, DEDICATED_HANDLER_ID,
                          DEDICATED_HANDLER_ID, 0, HANDLERLESS_CHILD_ENTRY, true);
 
-  access::declare_descriptor(ROOT_APP_ID, 0, NATIVE_CHILD_ID, NATIVE_CHILD_ENTRY);
-  access::declare_descriptor(DEDICATED_HANDLER_ID, 0, OBJECTLAND_CHILD_ID, OBJECTLAND_CHILD_ENTRY);
-  assert(access::descriptor_native_route(ROOT_APP_ID, 0));
-  assert(!access::descriptor_native_route(DEDICATED_HANDLER_ID, 0));
+  test_access::declare_descriptor(ROOT_APP_ID, 0, NATIVE_CHILD_ID, NATIVE_CHILD_ENTRY);
+  test_access::declare_descriptor(DEDICATED_HANDLER_ID, 0, OBJECTLAND_CHILD_ID, OBJECTLAND_CHILD_ENTRY);
+  assert(test_access::descriptor_native_route(ROOT_APP_ID, 0));
+  assert(!test_access::descriptor_native_route(DEDICATED_HANDLER_ID, 0));
 
   // Spawn a READY thread 1 for primitive::GRANT testing.
   KERNEL::spawn_request t1_req{};
@@ -243,23 +243,23 @@ int main(int argc, char **argv) {
       return native::try_call_method_in_place(kernel_instance, thread, *ctx,
                                               kernel_object_instance, no_core{});
     };
-    assert(access::native_call_denied(ROOT_KOBJ_ID));
-    assert(!access::native_call_denied(NATIVE_CHILD_ID));
+    assert(test_access::native_call_denied(ROOT_KOBJ_ID));
+    assert(!test_access::native_call_denied(NATIVE_CHILD_ID));
     const auto version_before = kernel_object_instance.object_version(NATIVE_CHILD_ID);
     kernel_instance.set_object_handler(NATIVE_CHILD_ENTRY, NATIVE_CHILD_ID);
     assert(kernel_instance.svc_handler_object() == NATIVE_CHILD_ID);
-    assert(!access::native_call_denied(ROOT_KOBJ_ID));
-    assert(access::native_call_denied(NATIVE_CHILD_ID));
+    assert(!test_access::native_call_denied(ROOT_KOBJ_ID));
+    assert(test_access::native_call_denied(NATIVE_CHILD_ID));
     assert(!native_call(NATIVE_CHILD_ID));
     assert(frame->a0 == (uintptr_t)object_error::BAD_OBJECT);
     assert(ctx->sp == frame && frame->mepc == CALLER_PC && thread.call_stack.depth == 0);
-    assert(access::create_descriptor_error(NATIVE_CHILD_ID) == object_error::BAD_OBJECT);
+    assert(test_access::create_descriptor_error(NATIVE_CHILD_ID) == object_error::BAD_OBJECT);
     const auto handler_version = kernel_object_instance.object_version(NATIVE_CHILD_ID);
     assert(handler_version == version_before + 1);
     const auto replacement_entry = NATIVE_CHILD_ENTRY + 16u;
     kernel_instance.set_object_handler(replacement_entry, NATIVE_CHILD_ID);
     assert(kernel_instance.object_handler_entry() == replacement_entry);
-    assert(access::native_call_denied(NATIVE_CHILD_ID));
+    assert(test_access::native_call_denied(NATIVE_CHILD_ID));
     assert(kernel_object_instance.object_version(NATIVE_CHILD_ID) == handler_version);
     frame->a1 = 0;
     native::call_descriptor_in_place(kernel_instance, thread, *ctx, kernel_object_instance);
@@ -267,8 +267,8 @@ int main(int argc, char **argv) {
     assert(ctx->sp == frame && thread.call_stack.depth == 0);
 
     kernel_instance.set_object_handler(ROOT_HANDLER_ENTRY, ROOT_KOBJ_ID);
-    assert(access::native_call_denied(ROOT_KOBJ_ID));
-    assert(!access::native_call_denied(NATIVE_CHILD_ID));
+    assert(test_access::native_call_denied(ROOT_KOBJ_ID));
+    assert(!test_access::native_call_denied(NATIVE_CHILD_ID));
     frame->a1 = 0;
     native::call_descriptor_in_place(kernel_instance, thread, *ctx, kernel_object_instance);
     assert(frame->a0 == (uintptr_t)object_error::STALE_DESCRIPTOR && thread.call_stack.depth == 0);

@@ -111,7 +111,7 @@ struct shizuku::selftest::task_test_access {
   static KERNEL::task_state &task() { return kernel_instance.m_task[0]; }
   static KERNEL::lend_record &record(uint32_t thread) { return kernel_instance.m_lend[thread]; }
 };
-using access = shizuku::selftest::task_test_access;
+using task_access = shizuku::selftest::task_test_access;
 
 namespace {
 using state_t = KERNEL::THREAD::state_t;
@@ -300,7 +300,7 @@ void same_deadline(uint32_t depth) {
 // task 時計が 2^32 をまたいでも、期限の前後は変わらない。
 void clock_wraps() {
   reset();
-  access::task().used = 0xFFFFF000u;  // あと 4096 で折り返す
+  task_access::task().used = 0xFFFFF000u;  // あと 4096 で折り返す
   run_for(1, 20000);
   yield();                             // 時計は折り返し前、期限は折り返した先
   assert_all_returned(1);
@@ -310,16 +310,16 @@ void clock_wraps() {
   yield();
   assert(current() == 1);              // 外側は切れていない
   yield();
-  access::task().used = 0xFFFFF000u;
+  task_access::task().used = 0xFFFFF000u;
   run_for(1, 20000);
   run(1000);
   run_for(2, 10000);
-  assert(access::record(1).deadline < 0x80000000u);  // 期限は折り返した先
+  assert(task_access::record(1).deadline < 0x80000000u);  // 期限は折り返した先
   run(9999);
   assert(current() == 2);
   run(1);
   assert(current() == 1 && reply_of(1).value == EXPIRED);
-  assert(access::task().used < 0x80000000u);  // 時計も折り返した
+  assert(task_access::task().used < 0x80000000u);  // 時計も折り返した
   run(8999);
   assert(current() == 1);
   run(1);
@@ -461,14 +461,14 @@ void kernel_object_is_preemptible_and_pinned() {
   set_kind(1, object_kind::KERNEL_OBJECT);
   run(5000);
   assert_all_returned(1);
-  assert((access::record(1).flags >> KERNEL::LEND_PIN_SHIFT) == 1u);  // コア 0 に固定
+  assert((task_access::record(1).flags >> KERNEL::LEND_PIN_SHIFT) == 1u);  // コア 0 に固定
   // 同じコアからは取り直せて、固定は外れる。
   assert(run_for(1, 5000).error == (uint32_t)object_error::OK && current() == 1);
-  assert(access::record(1).flags == 0);
+  assert(task_access::record(1).flags == 0);
   yield();
-  assert(access::record(1).flags == 0);  // 自分で返した分は固定しない
+  assert(task_access::record(1).flags == 0);  // 自分で返した分は固定しない
   // 他コアに固定されたものは claim できず、READY のまま残る。
-  access::record(1).flags = (uint8_t)(2u << KERNEL::LEND_PIN_SHIFT);
+  task_access::record(1).flags = (uint8_t)(2u << KERNEL::LEND_PIN_SHIFT);
   assert(run_for(1, 5000).error != (uint32_t)object_error::OK && current() == 0);
   assert(state(1) == state_t::READY);
   std::printf("  kernel object thread is preempted and pinned to its core: PASS\n");
