@@ -6,8 +6,13 @@
 //    2. 起床の遅れ          : sleep_us の締切から走り出すまで [us]。下の task が暇なときと、
 //                             共有表の錠を取る API を回し続けるときの 2 通り (差が錠の区間の上限の目安)
 //    3. 上限の誤差          : cap = 1 ms / 周期 10 ms で回り続ける task の 1 回の走行長 [us]
-//    4. 横取り中の値の保全  : 下の task の FPU レジスタと IPC の戻り値が壊れないこと
-//  ★task_create / task_set_limit / task_ready は svc の口を持たないので、特権の呼び手が直接呼ぶ。
+//    4. 横取り中の値の保全  : 下の task の FPU レジスタと IPC の戻り値が壊れないこと。
+//                             非特権の呼び先の途中で横取られても FPU と自分の stack が壊れないこと
+//    5. 割り込みと受付      : 下の task が IPC を回す中での割り込み → メソッドの時間、取りこぼし、
+//                             届いた順、fault した源だけが塞がること
+//    6. 代理実行            : donate で低い task の「錠」が解けること
+//    7. 2 コア目の task
+//  ★task_create / task_set_limit / task_ready は特権の呼び手が直接呼ぶ (測定に svc を足さない)。
 #include "shizuku/kernel.hpp"
 #include "shizuku/selftest.hpp"
 
@@ -25,6 +30,11 @@ using BOARD = KERNEL::BOARD;
 
 constexpr uintptr_t OBJECT_HIGH = object_id::worker;
 constexpr uintptr_t OBJECT_LEAF = object_id::hog;
+// 番号の表は上限まで使っているので、ここより前に終わった試験の番号を作り直して使う。
+constexpr uintptr_t kIrq = object_id::win_a, kCore1 = object_id::win_b;
+constexpr uintptr_t kFaulter = object_id::trespasser, kUnpriv = object_id::unpriv_probe;
+constexpr uintptr_t kHog = object_id::priv_probe, kCore1Root = object_id::counter;
+constexpr uintptr_t kHolder = object_id::cost_leaf, kWaiter = object_id::cost_nest;
 constexpr uint32_t SWITCH_ROUNDS = 1000;
 constexpr uint32_t SLEEP_ROUNDS = 500;
 constexpr uint32_t SLEEP_US = 200;
@@ -32,6 +42,15 @@ constexpr uint32_t CAP_US = 1000;
 constexpr uint32_t PERIOD_US = 10000;
 constexpr uint32_t CAP_RUN_US = 1000000;
 constexpr uint32_t INTEGRITY_ROUNDS = 100000;
+constexpr uint32_t IRQ_ROUNDS = 1000;
+constexpr uint32_t IRQ_PRIORITY = 6;
+constexpr uint64_t TIMEOUT_US = 1000000;
+
+// RP2350 の番号 (SDK の timer 割り込みを使っていない組と、予備の IRQ)。
+constexpr uint32_t ALARM_INDEX = 2;               // TIMER0 ALARM2 (SDK の既定の alarm pool は 3)
+constexpr uint32_t IRQ_ALARM = 0 + ALARM_INDEX;   // TIMER0_IRQ_2
+constexpr uint32_t IRQ_A = 46, IRQ_B = 47, IRQ_C = 48, IRQ_D = 49; // SPARE_IRQ_0..3
+constexpr uintptr_t TIMER0 = 0x400b0000u;
 
 struct range {
   uint32_t min = 0xffffffffu, max = 0, count = 0;
@@ -53,6 +72,21 @@ volatile uint32_t g_wakes = 0;
 volatile uint32_t g_low_ticks = 0; // 下の task の周回
 uint32_t g_low_ran = 0;            // 眠っている間に下の task が進んだ回数
 range g_late, g_slice;
+uint32_t g_spawned = 0; // start() が作った task の根のスレッド
+
+volatile uint32_t &reg(uintptr_t address) { return *reinterpret_cast<volatile uint32_t *>(address); }
+volatile uint32_t &alarm_reg() { return reg(TIMER0 + 0x10u + 4u * ALARM_INDEX); }
+volatile uint32_t &timer_low() { return reg(TIMER0 + 0x28u); }
+void irq_pend(uint32_t irq) {
+  reg(0xE000E200u + 4u * (irq / 32u)) = 1u << (irq % 32u); // NVIC ISPR
+  __asm__ volatile("dsb\n isb" ::: "memory");
+}
+bool irq_is_enabled(uint32_t irq) { return (reg(0xE000E100u + 4u * (irq / 32u)) >> (irq % 32u)) & 1u; }
+
+uint32_t g_source_alarm = 0, g_source_a = 0, g_source_b = 0, g_source_c = 0, g_source_d = 0;
+volatile uint32_t g_alarms = 0, g_target = 0, g_raised_at = 0, g_order_count = 0;
+volatile uint32_t g_order[4];
+range g_irq_late, g_irq_cycles;
 
 auto api(object_api number, uintptr_t a1 = 0, uintptr_t a2 = 0, uintptr_t a3 = 0) {
   return ARCH::syscall((uintptr_t)number, a1, a2, a3);
@@ -142,14 +176,27 @@ uintptr_t high_integrity(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
   return (a != seed) + (b != seed) + (c != seed) + (d != seed) + (e != seed) + (f != seed);
 }
 
+// 非特権の呼び先。触るのはレジスタと自分の stack だけ。戻り = 壊れていた数。
+uintptr_t unpriv_hold(uintptr_t seed, uintptr_t, uintptr_t, uintptr_t) {
+  volatile uint32_t words[16];
+  for (uint32_t i = 0; i < 16; ++i)
+    words[i] = (uint32_t)seed + i;
+  uint32_t errors = fpu_hold((uint32_t)seed);
+  for (uint32_t i = 0; i < 16; ++i)
+    errors += words[i] != (uint32_t)seed + i;
+  return errors;
+}
+
 // priority の task を method を根にして作る。
-bool start(uint32_t priority, uintptr_t entry, uint32_t cap_cycles = 0) {
+bool start(uint32_t priority, uintptr_t entry, uint32_t cap_cycles = 0,
+           uintptr_t object = OBJECT_HIGH) {
   g_done = false;
   g_stop = false;
-  if (api(object_api::CREATE_OBJECT, OBJECT_HIGH, entry, OBJECT_REPLACE).error !=
+  if (api(object_api::CREATE_OBJECT, object, entry, OBJECT_REPLACE).error !=
       (uintptr_t)object_error::OK)
     return false;
-  const auto spawned = api(object_api::SPAWN, OBJECT_HIGH, 0, 0);
+  const auto spawned = api(object_api::SPAWN, object, 0, 0);
+  g_spawned = (uint32_t)spawned.value;
   if (spawned.error != (uintptr_t)object_error::OK ||
       kernel_instance.task_create(priority, spawned.value) != kernel_error::OK)
     return false;
@@ -175,6 +222,189 @@ void wait_done() {
 void report(const char *name, const range &r, const char *unit) {
   BOARD::diag_printf("[TASK] %s min=%lu mean=%lu max=%lu %s n=%lu\n", name, (unsigned long)r.min,
                      (unsigned long)r.mean(), (unsigned long)r.max, unit, (unsigned long)r.count);
+}
+
+// ---- 割り込みと受付 ---------------------------------------------------------
+uintptr_t irq_method(uintptr_t source, uintptr_t, uintptr_t, uintptr_t) {
+  const uint32_t cycles = ARCH::cycle_counter_read();
+  const uint32_t now = timer_low();
+  if (source == g_source_alarm) {
+    g_irq_late.add(now - g_target);
+    reg(TIMER0 + 0x3cu) = 1u << ALARM_INDEX; // INTR を消す (レベルの要因)
+    g_alarms = g_alarms + 1;
+    if (g_alarms < IRQ_ROUNDS) {
+      g_target = timer_low() + 20u + (g_alarms % 17u); // 呼び手との位相をずらす
+      alarm_reg() = g_target;
+    }
+  } else if (source == g_source_a) {
+    g_irq_cycles.add(cycles - g_raised_at);
+    if (g_order_count == 0) {
+      irq_pend(IRQ_C); // 番号の大きい方を先に届かせる
+      irq_pend(IRQ_B);
+    }
+    if (g_order_count < 4) g_order[g_order_count] = (uint32_t)source;
+    g_order_count = g_order_count + 1;
+  } else {
+    if (g_order_count < 4) g_order[g_order_count] = (uint32_t)source;
+    g_order_count = g_order_count + 1;
+  }
+  return 0;
+}
+
+uintptr_t irq_faulter(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
+  *reinterpret_cast<volatile uint32_t *>(0xE000E200u) = 0; // 非特権の PPB 書込みは fault
+  return 0;
+}
+
+bool add_source(uint32_t irq, uintptr_t object, bool edge, uint32_t &source) {
+  irq_request request{irq, (uint32_t)object, 0, IRQ_PRIORITY, 0, 0, edge ? 1u : 0u};
+  const auto r = api(object_api::REGISTER_IRQ, (uintptr_t)&request);
+  source = (uint32_t)r.value;
+  return r.error == (uintptr_t)object_error::OK;
+}
+
+template <class Done> bool wait_until(Done done) {
+  const uint64_t until = BOARD::time_us() + TIMEOUT_US;
+  while (!done())
+    if (BOARD::time_us() > until) return false;
+  return true;
+}
+
+void irq_selftest() {
+  api(object_api::CREATE_OBJECT, kIrq, method_entry<ARCH, &irq_method>(),
+      OBJECT_REPLACE);
+  api(object_api::CREATE_OBJECT, kFaulter, method_entry<ARCH, &irq_faulter>(),
+      OBJECT_REPLACE | OBJECT_UNPRIVILEGED);
+  reg(TIMER0 + 0x3cu) = 1u << ALARM_INDEX;
+  if (!add_source(IRQ_ALARM, kIrq, false, g_source_alarm) ||
+      !add_source(IRQ_A, kIrq, true, g_source_a) ||
+      !add_source(IRQ_B, kIrq, true, g_source_b) ||
+      !add_source(IRQ_C, kIrq, true, g_source_c) ||
+      !add_source(IRQ_D, kFaulter, true, g_source_d)) {
+    check("register irq sources", false);
+    return;
+  }
+
+  // 届いた順と、割り込みから走り出すまで (下は暇)。
+  g_order_count = 0;
+  g_raised_at = ARCH::cycle_counter_read();
+  irq_pend(IRQ_A);
+  check("irq methods ran", wait_until([] { return g_order_count >= 3; }));
+  check("sources ran in arrival order", g_order[0] == g_source_a && g_order[1] == g_source_c &&
+                                            g_order[2] == g_source_b);
+  for (uint32_t i = 0; i < 100; ++i) {
+    const uint32_t before = g_order_count;
+    g_raised_at = ARCH::cycle_counter_read();
+    irq_pend(IRQ_A);
+    if (!wait_until([before] { return g_order_count != before; })) break;
+  }
+  report("irq-to-method(idle)", g_irq_cycles, "cycles");
+
+  // 下の task が IPC を回し続ける中で、timer の割り込みを続けて受ける。
+  uint32_t ipc_errors = 0, i = 0;
+  g_alarms = 0;
+  g_target = timer_low() + 100u;
+  alarm_reg() = g_target;
+  reg(TIMER0 + 0x2000u + 0x40u) = 1u << ALARM_INDEX; // INTE (atomic set の別名)
+  const bool all = wait_until([&] {
+    if (!call_ok(i++)) ++ipc_errors;
+    return g_alarms >= IRQ_ROUNDS;
+  });
+  reg(TIMER0 + 0x3000u + 0x40u) = 1u << ALARM_INDEX; // INTE (atomic clear の別名)
+  report("irq-to-method(ipc load)", g_irq_late, "us");
+  check("no alarm irq was lost", all && g_irq_late.count == IRQ_ROUNDS);
+  check("ipc preserved under irq", ipc_errors == 0);
+
+  // fault した源だけが塞がる。
+  irq_pend(IRQ_D);
+  const uint32_t before = g_order_count;
+  irq_pend(IRQ_B);
+  check("receiver restarted after a fault", wait_until([before] { return g_order_count != before; }));
+  check("only the faulted source stays masked",
+        !irq_is_enabled(IRQ_D) && irq_is_enabled(IRQ_B) && irq_is_enabled(IRQ_A));
+
+  for (uint32_t source : {g_source_alarm, g_source_a, g_source_b, g_source_c, g_source_d})
+    (void)api(object_api::UNREGISTER_IRQ, source);
+}
+
+// ---- 代理実行 ---------------------------------------------------------------
+volatile bool g_locked = false, g_holder_done = false;
+volatile uint32_t g_holder_thread = 0, g_waited_us = 0;
+
+uintptr_t lock_holder(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
+  g_locked = true;
+  (void)kernel_instance.task_ready(5); // 錠を持ったまま高い task に取られる
+  const uint64_t until = BOARD::time_us() + 2000u;
+  while (BOARD::time_us() < until) {
+  }
+  g_locked = false;
+  api(object_api::YIELD); // 代理実行を返す
+  g_holder_done = true;
+  return 0;
+}
+
+uintptr_t lock_hog(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
+  while (!g_stop) {
+  }
+  return 0;
+}
+
+uintptr_t lock_waiter(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
+  (void)kernel_instance.task_ready(3); // 持ち主より高い task を回し続ける
+  const uint64_t start_us = BOARD::time_us();
+  while (g_locked && BOARD::time_us() - start_us < 100000u)
+    api(object_api::DONATE, g_holder_thread);
+  g_waited_us = g_locked ? 0xffffffffu : (uint32_t)(BOARD::time_us() - start_us);
+  g_stop = true;
+  g_done = true;
+  return 0;
+}
+
+void donate_selftest() {
+  g_locked = false;
+  g_holder_done = false;
+  g_waited_us = 0xffffffffu;
+  if (!start(3, method_entry<ARCH, &lock_hog>(), 0, kHog) ||
+      !start(5, method_entry<ARCH, &lock_waiter>(), 0, kWaiter) ||
+      !start(1, method_entry<ARCH, &lock_holder>(), 0, kHolder)) {
+    check("create donation tasks", false);
+    return;
+  }
+  g_holder_thread = g_spawned;
+  (void)kernel_instance.task_ready(1);
+  check("donation released the lock", wait_until([] { return g_done && g_holder_done; }) &&
+                                          g_waited_us < 10000u);
+  BOARD::diag_printf("[TASK] donate waited=%lu us (held 2000)\n", (unsigned long)g_waited_us);
+}
+
+// ---- 2 コア目の task ---------------------------------------------------------
+volatile uint32_t g_core1_ran = 0;
+volatile bool g_core1_done = false;
+
+uintptr_t core1_root(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
+  g_core1_ran = BOARD::core_num() + 1u;
+  return 0;
+}
+
+uintptr_t core1_main(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
+  const auto spawned = api(object_api::SPAWN, kCore1Root, 0, 0);
+  if (spawned.error == (uintptr_t)object_error::OK &&
+      kernel_instance.task_create(2, spawned.value) == kernel_error::OK)
+    (void)kernel_instance.task_ready(2);
+  g_core1_done = true;
+  return 0;
+}
+
+void core1_selftest() {
+  api(object_api::CREATE_OBJECT, kCore1Root, method_entry<ARCH, &core1_root>(),
+      OBJECT_REPLACE);
+  api(object_api::CREATE_OBJECT, kCore1, method_entry<ARCH, &core1_main>(),
+      OBJECT_REPLACE);
+  api(object_api::SET_OBJECT_AFFINITY, kCore1Root, 2u);
+  api(object_api::SET_OBJECT_AFFINITY, kCore1, 2u);
+  const auto spawned = api(object_api::SPAWN, kCore1, 0, 0);
+  check("task on core 1", spawned.error == (uintptr_t)object_error::OK &&
+                              wait_until([] { return g_core1_done; }) && g_core1_ran == 2u);
 }
 
 } // namespace
@@ -241,6 +471,9 @@ void task_selftest() {
 
   // 4. 横取りを高頻度で起こしながら IPC と FPU の値を確かめる
   g_wakes = 0;
+  api(object_api::CREATE_OBJECT, kUnpriv, method_entry<ARCH, &unpriv_hold>(),
+      OBJECT_REPLACE | OBJECT_UNPRIVILEGED);
+  uint32_t unpriv_errors = 0;
   if (!start(4, method_entry<ARCH, &high_integrity>())) {
     check("create integrity task", false);
     return;
@@ -251,6 +484,8 @@ void task_selftest() {
   for (uint32_t i = 0; i < INTEGRITY_ROUNDS; ++i) {
     fpu_errors += fpu_hold(0x3f800000u ^ i);
     if (!call_ok(i)) ++ipc_errors;
+    const auto held = api(object_api::CALL_METHOD, kUnpriv, 0, 0x3f000000u ^ i);
+    if (held.error != (uintptr_t)object_error::OK || held.value != 0) ++unpriv_errors;
     accumulator = accumulator + 1.0f;
   }
   g_stop = true;
@@ -260,6 +495,11 @@ void task_selftest() {
   check("preempted often", g_wakes > 100u);
   check("fpu preserved", fpu_errors == 0 && accumulator == (float)INTEGRITY_ROUNDS);
   check("ipc preserved", ipc_errors == 0);
+  check("unprivileged callee preserved under preemption", unpriv_errors == 0);
+
+  irq_selftest();
+  donate_selftest();
+  core1_selftest();
   BOARD::diag_printf("[TASK] done\n");
 }
 
