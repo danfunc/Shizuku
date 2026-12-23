@@ -1199,6 +1199,36 @@ void faulted_source_alone_stays_masked() {
   std::printf("  a faulting method masks only its source and the receiver restarts: PASS\n");
 }
 
+// 貸し出し中に横取りされて running に借り手が残っていても、受付自身の fault は作り直しになる。
+// 借り手の fault は貸し手へ返るだけで、受付は作り直さない。
+void a_receiver_is_recognised_after_lending() {
+  reset();
+  create_task(2, 10);
+  assert(kernel_instance.task_receiver(2, 0x42070000u, (uintptr_t)stacks[10], sizeof(stacks[10])) ==
+         kernel_error::OK);
+  ready_task(2);
+  assert(wait_irq() == NONE);
+  const int a = add_source(1, 2);
+  create_task(5, 11);
+  raise(1);
+  assert(current() == 10 && reply_of(10).value == (uint32_t)a);
+  (void)run_for(12, 100000);
+  ready_task(5);
+  assert(current() == 11 && wait_irq() == NONE && current() == 12);
+  const uintptr_t pc = context(10)->sp->mepc;
+  kernel_instance.fault_dispatch(context(12));  // 借り手の fault
+  assert(current() == 10 && context(10)->sp->mepc == pc);
+  assert(task_access::queue(2).current == a && task_access::task(2).flags != 0);
+  kernel_instance.fault_dispatch(context(10));  // 受付自身の fault
+  assert(context(10)->sp->mepc == 0x42070000u && task_access::queue(2).current == NONE);
+  assert(task_access::task(2).flags != 0);
+  pendsv();
+  assert(current() == 10 && priority() == 2);
+  retire();
+  kernel_instance.terminate(11);
+  std::printf("  a receiver that lent and was preempted is still restarted: PASS\n");
+}
+
 void higher_receiver_preempts_and_the_cap_holds_it() {
   reset();
   sleeping_receiver(2, 10);
@@ -1454,6 +1484,7 @@ int main() {
   level_drops_the_leftover_and_edge_keeps_it();
   unregistered_sources_are_not_delivered();
   faulted_source_alone_stays_masked();
+  a_receiver_is_recognised_after_lending();
   higher_receiver_preempts_and_the_cap_holds_it();
   donation_runs_the_owner_until_it_yields();
   receivers_are_spawned_parked();

@@ -1343,8 +1343,9 @@ template <> void KERNEL::fault_dispatch(KERNEL::CONTEXT *context) {
   if (m_priority[core] != 0) {
     const uint32_t priority = m_priority[core];
     task_queue &queue = m_queue[core][priority];
-    if (queue.entry != 0 && queue.current != SOURCE_NONE &&
-        current_task(core).running == thread) {
+    // ★ここへ来るのは貸し手の居ない段 = task の根だけ (借り手は上で返した)。running は降りた時の
+    //   値が残るので、根の判定には使わない。
+    if (queue.entry != 0 && queue.current != SOURCE_NONE) {
       // ★fault した源だけ塞いだままにし、受付を同じ stack で作り直す。他の源は進む。
       //   いったん降りて (窓などはいつもの乗り換えで載せ直す) から作り直す。
       {
