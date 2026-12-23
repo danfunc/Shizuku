@@ -1187,6 +1187,12 @@ void faulted_source_alone_stays_masked() {
   assert(wait_irq() == (uint32_t)b);  // 他の源は進む
   assert(wait_irq() == NONE);
   assert((g_irq_enabled & 2u) == 0 && (g_irq_enabled & 4u) != 0);
+  // 塞いだ源は NOTIFY で届いても、処理し終えた後に塞ぎを外さない。
+  assert(kernel_instance.irq_notify(a, APP) == kernel_error::OK);
+  pendsv();
+  assert(current() == 10 && reply_of(10).value == (uint32_t)a);
+  assert(wait_irq() == NONE);
+  assert((g_irq_enabled & 2u) == 0);
   raise(2);
   retire();
   std::printf("  a faulting method masks only its source and the receiver restarts: PASS\n");
@@ -1262,6 +1268,21 @@ void receivers_are_spawned_parked() {
   ready_task(3);
   assert(current() == thread);
   retire(thread);
+  assert(kernel_instance.terminate_if_idle(30));
+  kernel_instance.release(30);
+  // parked で置いたスレッドは、task の根にするまで走り出せる状態にならない。
+  KERNEL::spawn_request request{};
+  request.entry_pc = 0x42050000u;
+  request.stack_base = (uintptr_t)stacks[31];
+  request.stack_bytes = sizeof(stacks[31]);
+  request.object_id = APP;
+  request.parent_handler_object = KOBJ;
+  request.parent_handler_entry = HANDLER_ENTRY;
+  request.ledger = ledgers[31];
+  request.ledger_capacity = 8;
+  request.parked = true;
+  const auto parked = kernel_instance.spawn(request);
+  assert(parked.error == kernel_error::OK && state(parked.thread) == state_t::PREEMPTED);
   std::printf("  the receiver is created parked and runs as the task root: PASS\n");
 }
 
