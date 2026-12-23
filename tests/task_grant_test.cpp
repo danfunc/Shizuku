@@ -1275,6 +1275,74 @@ void a_yield_that_ends_no_donation_keeps_its_number() {
   std::printf("  a yield that ends no donation reaches the handler intact: PASS\n");
 }
 
+// 代理実行中のスレッドが終わる: exit_thread と同じ順 (terminate → primitive YIELD)。
+// 根なら task の廃止、借り手なら貸し手へ返す。終わったスレッドは二度と載らない。
+void a_proxy_that_exits_is_not_resumed(bool lent) {
+  reset();
+  create_task(1, 11);
+  ready_task(1);
+  uint32_t dying = 11;
+  if (lent) {
+    (void)run_for(12, 100000);
+    dying = 12;
+  }
+  create_task(5, 13);
+  ready_task(5);
+  (void)primitive_from_current(primitive::DONATE, dying);
+  assert(current() == dying);
+  kernel_instance.terminate(dying);
+  (void)primitive_from_current(primitive::YIELD, 0);
+  pendsv();  // 起票された切替え
+  assert(current() == 13 && task_access::donations() == 0);
+  assert(wait_irq() == NONE);
+  assert(current() == (lent ? 11u : 0u));  // 終わったスレッドではなく貸し手 / 下の task
+  assert(state(dying) == state_t::TERMINATED && task_access::record(dying).owner == 0);
+  assert(lent || task_access::task(1).flags == 0);
+  // exit_thread は値 1 なら戻り、0 なら task_priority() を見る。根は 0 で、続きは走らない。
+  assert(frame(dying).a1 == (lent ? 1u : 0u));
+  kernel_instance.terminate(13);
+  if (lent) {
+    kernel_instance.terminate(11);
+    pendsv();
+  }
+  std::printf("  a proxy that exits %s is never resumed: PASS\n", lent ? "while borrowing" : "as a root");
+}
+
+// 終わる途中 (terminate の後、YIELD の前) で上の task に降ろされた借り手も、載せ直さず貸し手へ返す。
+void a_preempted_exiting_borrower_returns_to_its_lender() {
+  reset();
+  create_task(1, 11);
+  ready_task(1);
+  (void)run_for(12, 100000);
+  create_task(5, 13);
+  kernel_instance.terminate(12);
+  ready_task(5);
+  assert(current() == 13);
+  assert(wait_irq() == NONE);
+  assert(current() == 11 && reply_of(11).value == YIELDED && state(12) == state_t::TERMINATED);
+  kernel_instance.terminate(11);
+  pendsv();
+  kernel_instance.terminate(13);
+  std::printf("  a preempted exiting borrower returns to its lender: PASS\n");
+}
+
+// 代理の相手の根が fault しても、代理の印は残らない。
+void a_fault_ends_the_donation() {
+  reset();
+  create_task(1, 11);
+  ready_task(1);
+  create_task(5, 13);
+  ready_task(5);
+  (void)primitive_from_current(primitive::DONATE, 11);
+  assert(current() == 11);
+  kernel_instance.fault_dispatch(context(11));
+  assert(current() == 13 && task_access::donations() == 0 && task_access::queue(5).donate == 0);
+  kernel_instance.terminate(13);
+  pendsv();
+  assert(priority() == 0 && current() == 0);
+  std::printf("  a fault in the proxy ends the donation: PASS\n");
+}
+
 void receivers_are_spawned_parked() {
   reset();
   alignas(16) static uint8_t stack_arena[task_access::STACK_BYTES * 4];
@@ -1386,6 +1454,10 @@ int main() {
   donation_runs_the_owner_until_it_yields();
   receivers_are_spawned_parked();
   a_yield_that_ends_no_donation_keeps_its_number();
+  a_proxy_that_exits_is_not_resumed(false);
+  a_proxy_that_exits_is_not_resumed(true);
+  a_preempted_exiting_borrower_returns_to_its_lender();
+  a_fault_ends_the_donation();
 #if defined(SHIZUKU_TASK_SMP)
   notify_from_the_other_core_is_refused();
   per_core_reads_survive_migration();

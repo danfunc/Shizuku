@@ -1108,6 +1108,7 @@ template <> SHIZUKU_SVC_RAM void KERNEL::pendsv_dispatch(KERNEL::CONTEXT *contex
   if (m_priority[core_idx] != 0 && task.lender == 0 &&
       current_thread_for(*this, core).is_state(THREAD::state_t::TERMINATED)) {
     task.flags = 0;
+    task_drop_donations(core_idx, m_priority[core_idx]);
     // 文脈はこの PendSV の入口で退避済み。持ち主を残すと記憶が回収できない。
     __atomic_store_n(&m_lend[current_thread_id_for(*this, core)].owner, (uint8_t)0, __ATOMIC_RELEASE);
   }

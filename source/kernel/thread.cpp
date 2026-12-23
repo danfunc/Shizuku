@@ -66,6 +66,7 @@ template <> void KERNEL::irq_wait(KERNEL::FRAME &, uint32_t);
 template <> kernel_error KERNEL::task_donate(uint32_t, uint32_t);
 template <> bool KERNEL::task_end_donation(uint32_t);
 template <> void KERNEL::task_set_donate(uint32_t, uint32_t, uint32_t);
+template <> bool KERNEL::task_drop_donations(uint32_t, uint32_t);
 template <> void KERNEL::receiver_restart(uint32_t, const KERNEL::task_queue &);
 template <> void KERNEL::task_reschedule(uint32_t);
 template <> void KERNEL::set_thread_ledger(uint32_t, KERNEL::call_ledger_entry *, uint32_t,
@@ -726,7 +727,19 @@ template <> void KERNEL::task_reschedule(uint32_t core) {
         task.flags = (uint8_t)(task.flags | TASK_HELD);
         continue;
       }
+      // 根が終わっていた task は載せずに廃止する。
+      const bool finished = thread.is_state(THREAD::state_t::TERMINATED);
+      if (next != 0 && task.lender == 0 && finished) {
+        task.flags = 0;
+        __atomic_store_n(&m_lend[task.running].owner, (uint8_t)0, __ATOMIC_RELEASE);
+        task_drop_donations(core, next);
+        continue;
+      }
       task_switch(core, next);
+      // 終わる途中で降りていた借り手は走らせず、貸し手へ返す。
+      // (貸し手の居ない優先度 0 は、次の相手を選ぶところまで本人が走る。)
+      if (finished && task.lender != 0)
+        grant_unwind(grant_end::YIELDED);
     } else {
       grant_charge_on(core); // 上限を引く側が変わる前に締める
     }
@@ -971,15 +984,14 @@ template <> bool KERNEL::task_end_donation(uint32_t core) {
   if (m_donations[core] == 0)
     return false;
   const bool proxy = m_donor[core] != m_priority[core];
-  const uint32_t mine = m_priority[core] + 1u;
-  bool cleared = false;
-  for (uint32_t priority = 0; priority < TASK_COUNT; ++priority)
-    if (m_queue[core][priority].donate == mine) {
-      task_set_donate(core, priority, 0);
-      cleared = true;
-    }
-  if (!cleared)
+  if (!task_drop_donations(core, m_priority[core]))
     return false;
+  // 終わる途中のスレッドは、ここで降ろすと後で続きから走る。false を返して、呼び手に
+  // 貸し手へ返す (grant_unwind) か task の廃止をさせる。代理を頼んだ側へは PendSV で戻る。
+  if (m_threads[m_current[core]].thread.is_state(THREAD::state_t::TERMINATED)) {
+    ARCH::pend_context_switch();
+    return false;
+  }
   const uint32_t before = m_priority[core];
   task_reschedule(core);
   return proxy || m_priority[core] != before;
@@ -991,6 +1003,17 @@ template <> void KERNEL::task_set_donate(uint32_t core, uint32_t priority, uint3
   for (uint32_t p = 0; p < TASK_COUNT; ++p)
     any |= m_queue[core][p].donate;
   m_donations[core] = any != 0 ? 1 : 0;
+}
+
+template <> bool KERNEL::task_drop_donations(uint32_t core, uint32_t target) {
+  bool dropped = false;
+  if (m_donations[core] != 0)
+    for (uint32_t priority = 0; priority < TASK_COUNT; ++priority)
+      if (m_queue[core][priority].donate == target + 1u) {
+        task_set_donate(core, priority, 0);
+        dropped = true;
+      }
+  return dropped;
 }
 
 extern "C" void shizuku_kernel_task_alarm_fired() { kernel_instance.task_alarm_fired(); }
@@ -1304,6 +1327,9 @@ template <> void KERNEL::fault_dispatch(KERNEL::CONTEXT *context) {
 #endif
 
 
+  // このコアの今の task への代理は、走っていたスレッドが落ちたら終わり。
+  if (TASK_COUNT > 1 && task_drop_donations(core, m_priority[core]))
+    ARCH::pend_context_switch();
   // 借り手として走っていたなら、貸し手へ返すのが自然な復帰先 (貸した側は
   // 「期限が来た」のと同じ形で戻ってくる)。
   if (current_task(core).lender != 0) {
