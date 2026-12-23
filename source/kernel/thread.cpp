@@ -325,32 +325,36 @@ template <> SHIZUKU_SVC_RAM void KERNEL::grant_unwind(grant_end reason) {
   if (grants.depth == 0)
     return;
   grant_charge(); // 巻き取る前に、今の刻みで使ったぶんを外側にも負担させる
-  const uint32_t borrower = m_current[core];
-  const uint32_t lender = grants.frames[grants.depth - 1].lender;
-  grants.depth--;
-  // 貸し手が待っていた syscall の戻り値を書く (a0 は貸した時点で OK 済み)。
-  ARCH::set_result(*m_threads[lender].thread.context->sp, (uintptr_t)kernel_error::OK,
-                   (uintptr_t)reason);
-  // ★★貸し手が**止められている**なら RUNNING へ戻さない (D54)。戻すと
-  //   デバッガの停止が無かったことになる (「止めたのに走り続ける」の経路の
-  //   1 つがこれだった)。状態を残しておけば、次に schedule() が候補を選ぶとき
-  //   READY でないので拾われない。
-  if (!m_threads[lender].thread.is_state(THREAD::state_t::SUSPENDED))
-    m_threads[lender].thread.set_state(THREAD::state_t::RUNNING);
-  set_current(core, lender);
-  // 借り手を返す。走り終えていたらそのまま (終了させたスレッドを生き返らせない)。
-  if (m_threads[borrower].thread.is_state(THREAD::state_t::RUNNING))
-    ARCH::store_release32(&m_threads[borrower].thread.state,
-                          (uint32_t)THREAD::state_t::READY);
-  // 外側の残量へ張り替える (空なら止める。使い切っていれば即もう一段巻き取らせる)。
-  if (grants.depth == 0) {
-    ARCH::timer_cancel();
-    m_armed[core] = 0;
-  } else if (grants.frames[grants.depth - 1].remaining == 0) {
-    grant_unwind(grant_end::EXPIRED);
-  } else {
-    arm_timer();
+  // ★再帰にしない: 段数の上限はスレッド数まで伸びるので、例外スタックが段数に比例してはいけない。
+  while (true) {
+    const uint32_t borrower = m_current[core];
+    const uint32_t lender = grants.frames[grants.depth - 1].lender;
+    grants.depth--;
+    // 貸し手が待っていた syscall の戻り値を書く (a0 は貸した時点で OK 済み)。
+    ARCH::set_result(*m_threads[lender].thread.context->sp, (uintptr_t)kernel_error::OK,
+                     (uintptr_t)reason);
+    // ★★貸し手が**止められている**なら RUNNING へ戻さない (D54)。戻すと
+    //   デバッガの停止が無かったことになる (「止めたのに走り続ける」の経路の
+    //   1 つがこれだった)。状態を残しておけば、次に schedule() が候補を選ぶとき
+    //   READY でないので拾われない。
+    if (!m_threads[lender].thread.is_state(THREAD::state_t::SUSPENDED))
+      m_threads[lender].thread.set_state(THREAD::state_t::RUNNING);
+    set_current(core, lender);
+    // 借り手を返す。走り終えていたらそのまま (終了させたスレッドを生き返らせない)。
+    if (m_threads[borrower].thread.is_state(THREAD::state_t::RUNNING))
+      ARCH::store_release32(&m_threads[borrower].thread.state,
+                            (uint32_t)THREAD::state_t::READY);
+    // 外側の残量へ張り替える (空なら止める。使い切っていれば続けてもう一段巻き取る)。
+    if (grants.depth == 0) {
+      ARCH::timer_cancel();
+      m_armed[core] = 0;
+      return;
+    }
+    if (grants.frames[grants.depth - 1].remaining != 0)
+      break;
+    reason = grant_end::EXPIRED;
   }
+  arm_timer();
 }
 
 // 今の刻みで使ったぶんを**全段から**引く。内側が走っている間は外側の時間も

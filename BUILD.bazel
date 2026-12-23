@@ -340,6 +340,18 @@ cc_test(
     deps = NATIVE_ROUTE_TEST_DEPS,
 )
 
+# 実行権の貸し借り (段数、期限、祖先、resume、乗り換えの見送り) の host 試験。
+cc_test(
+    name = "task_grant_test",
+    srcs = [
+        "tests/task_grant_test.cpp",
+        "tests/native_route_config/shizuku/config.hpp",
+    ] + NATIVE_ROUTE_TEST_SRCS[2:],
+    copts = NATIVE_ROUTE_TEST_COPTS,
+    local_defines = ["SHIZUKU_C6_SKELETON_PERMITTED=1"],
+    deps = NATIVE_ROUTE_TEST_DEPS,
+)
+
 # カーネル本体のソース。//:kernel と //:shizuku_kernel (ESP32-C6 の .a) で共有する。
 KERNEL_SRCS = [
     "source/cpu_manager/init.cpp",

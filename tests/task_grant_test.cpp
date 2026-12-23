@@ -1,0 +1,304 @@
+// 実行権の貸し借り (GRANT / RUN_FOR) の host 試験。
+//   実物の dispatch.cpp / thread.cpp / handler.cpp を動かし、SysTick と PendSV の起票だけを偽物にする。
+//   時間は run() が進める。期限が来たら実機と同じ順 (timer_expired → pendsv_dispatch) で呼ぶ。
+#include "shizuku/kernel.hpp"
+#include "shizuku/kernel_object.hpp"
+#include "shizuku/object_api.hpp"
+
+#include <cassert>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+
+#ifdef NDEBUG
+#error "task_grant_test requires assertions"
+#endif
+
+namespace shizuku {
+KERNEL kernel_instance;
+extern KERNEL_OBJECT kernel_object_instance;
+}  // namespace shizuku
+
+namespace {
+// 偽の SysTick (ダウンカウンタ) と PendSV の起票。
+uint32_t g_left = 0;    // 装填した刻みの残り
+uint32_t g_armed = 0;   // 装填した値 (0 = 停止中)
+uint32_t g_pended = 0;  // pend_context_switch の回数
+}  // namespace
+
+extern "C" void shizuku_rv32_return_stub() {}
+
+namespace shizuku::boards {
+void esp32_c6::panic(const char *msg) {
+  std::fprintf(stderr, "BOARD::panic: %s\n", msg);
+  std::abort();
+}
+void esp32_c6::diag_printf(const char *fmt, ...) {
+  va_list args;
+  va_start(args, fmt);
+  std::vprintf(fmt, args);
+  va_end(args);
+}
+uintptr_t esp32_c6::unprivileged_floor() { return UINTPTR_MAX; }
+bool esp32_c6::try_time_us(uint64_t &out) {
+  out = 1000;
+  return true;
+}
+int esp32_c6::dma_claim() { std::abort(); }
+void esp32_c6::dma_copy(int, const void *, void *, uint32_t) { std::abort(); }
+bool esp32_c6::dma_busy(int) { std::abort(); }
+void esp32_c6::dma_release(int) { std::abort(); }
+uint64_t esp32_c6::time_us() { return 1000; }
+uint32_t esp32_c6::cycles_per_us() { return 1; }
+}  // namespace shizuku::boards
+
+namespace shizuku::archs {
+using host_rv32 = rv32<16, 4, shizuku::chips::esp32_c6::plic_vector_mode>;
+template <>
+host_rv32::syscall_result host_rv32::syscall(uintptr_t, uintptr_t, uintptr_t,
+                                             uintptr_t, uintptr_t) {
+  std::abort();
+}
+template <>
+host_rv32::syscall_result host_rv32::syscall(uintptr_t, uintptr_t, uintptr_t,
+                                             uintptr_t, uintptr_t, uintptr_t,
+                                             uintptr_t, uintptr_t) {
+  std::abort();
+}
+}  // namespace shizuku::archs
+
+namespace shizuku::chips::esp32_c6 {
+uint32_t plic_vector_mode::cycle_counter_read() { return 0; }
+void plic_vector_mode::debug_step(bool) {}
+uint32_t plic_vector_mode::debug_reason_take() { return 0; }
+uint32_t plic_vector_mode::fault_status() { return 0; }
+void plic_vector_mode::fault_status_clear() {}
+uintptr_t plic_vector_mode::fault_address() { return 0; }
+void plic_vector_mode::timer_oneshot(unsigned int cycles) { g_armed = g_left = cycles; }
+uint32_t plic_vector_mode::timer_remaining(bool &) { return g_left; }
+void plic_vector_mode::timer_cancel() { g_armed = g_left = 0; }
+void plic_vector_mode::pend_context_switch() { ++g_pended; }
+template <>
+bool plic_vector_mode::faulted_in_thread_mode<shizuku::ARCH::context_t>(
+    const shizuku::ARCH::context_t &) {
+  return true;
+}
+#if defined(SHIZUKU_C6_UMODE)
+uintptr_t plic_vector_mode::kstack_top() { return 0x40812000u; }
+void plic_vector_mode::switch_object_pmp(uint32_t) {}
+bool plic_vector_mode::is_kstack_address(uintptr_t) { return false; }
+uintptr_t plic_vector_mode::kstack_limit() { return 0; }
+bool plic_vector_mode::thread_stack_bounds(uintptr_t &base, uintptr_t &limit) {
+  base = limit = 0;
+  return false;
+}
+bool plic_vector_mode::user_stack_bounds(uint32_t, uintptr_t &base, uintptr_t &limit) {
+  base = limit = 0;
+  return false;
+}
+template <class Context, class Frame>
+void plic_vector_mode::enter_u_object(Context &, Frame &, uint32_t) {}
+template void plic_vector_mode::enter_u_object<shizuku::ARCH::context_t, shizuku::ARCH::exception_frame_t>(
+    shizuku::ARCH::context_t &, shizuku::ARCH::exception_frame_t &, uint32_t);
+#endif
+}  // namespace shizuku::chips::esp32_c6
+
+using namespace shizuku;
+
+namespace {
+using state_t = KERNEL::THREAD::state_t;
+
+constexpr uint32_t THREADS = 32;
+constexpr uint32_t APP = KERNEL_OBJECT::ROOT_OBJECT;
+constexpr uint32_t KOBJ = KERNEL_OBJECT::KERNEL_OBJECT_ID;
+constexpr uintptr_t HANDLER_ENTRY = 0x42010000u;
+constexpr uint32_t YIELDED = (uint32_t)grant_end::YIELDED;
+constexpr uint32_t EXPIRED = (uint32_t)grant_end::EXPIRED;
+
+alignas(8) uint8_t thread_storage[KERNEL::thread_record_bytes() * THREADS];
+alignas(8) KERNEL::call_ledger_entry ledgers[THREADS][8];
+alignas(16) uint8_t stacks[THREADS][1024];
+KERNEL::FRAME frame0;
+
+// 走るスレッド 0 と、READY のスレッド 1..31 (どれも非 kernel object の特権スレッド) を作り直す。
+// 前の場面が貸し出しを残していると次の場面が汚れるので、空であることを先に確かめる。
+void reset() {
+  assert(!kernel_instance.grant_active());
+  kernel_instance.set_thread_storage(thread_storage, sizeof(thread_storage));
+  kernel_instance.set_object_handler(HANDLER_ENTRY, KOBJ);
+  kernel_instance.set_thread_ledger(0, ledgers[0], 8, APP, (uint32_t)object_kind::PLAIN, KOBJ,
+                                    HANDLER_ENTRY);
+  kernel_instance.thread_context(0)->sp = &frame0;
+  kernel_instance.thread_context(0)->privileged = true;
+  for (uint32_t i = 1; i < THREADS; ++i) {
+    KERNEL::spawn_request request{};
+    request.entry_pc = 0x42050000u;
+    request.stack_base = (uintptr_t)stacks[i];
+    request.stack_bytes = sizeof(stacks[i]);
+    request.object_id = APP;
+    request.parent_handler_object = KOBJ;
+    request.parent_handler_entry = HANDLER_ENTRY;
+    request.ledger = ledgers[i];
+    request.ledger_capacity = 8;
+    const auto spawned = kernel_instance.spawn(request);
+    assert(spawned.error == kernel_error::OK && spawned.thread == i);
+  }
+  g_left = g_armed = g_pended = 0;
+}
+
+uint32_t current() { return kernel_instance.current_thread_id(); }
+KERNEL::CONTEXT *context(uint32_t id) { return kernel_instance.thread_context(id); }
+KERNEL::FRAME &frame(uint32_t id) { return *context(id)->sp; }
+state_t state(uint32_t id) { return kernel_instance.thread_state(id); }
+
+struct reply {
+  uint32_t error, value;
+};
+reply reply_of(uint32_t id) { return {(uint32_t)frame(id).a0, (uint32_t)frame(id).a1}; }
+
+// 走っているスレッドが trap を撃つ。
+void trap(uintptr_t a0, uintptr_t a1 = 0, uintptr_t a2 = 0) {
+  auto *ctx = context(current());
+  ctx->sp->a0 = a0;
+  ctx->sp->a1 = a1;
+  ctx->sp->a2 = a2;
+  kernel_instance.svc_dispatch(ctx);
+}
+
+reply run_for(uint32_t target, uint32_t cycles) {
+  const uint32_t self = current();
+  trap((uintptr_t)object_api::RUN_FOR, target, cycles);
+  return reply_of(self);
+}
+
+void yield() { trap((uintptr_t)object_api::YIELD); }
+
+// kernel object の primitive を撃つ (撃つ間だけ走っているスレッドに kernel object を名乗らせる)。
+reply primitive_from_current(primitive number, uint32_t target, uint32_t cycles = 0) {
+  const uint32_t self = current();
+  kernel_instance.set_thread_ledger(self, ledgers[self], 8, KOBJ,
+                                    (uint32_t)object_kind::KERNEL_OBJECT, KOBJ, HANDLER_ENTRY);
+  trap((uintptr_t)number, target, cycles);
+  const reply result = reply_of(self);
+  kernel_instance.set_thread_ledger(self, ledgers[self], 8, APP, (uint32_t)object_kind::PLAIN, KOBJ,
+                                    HANDLER_ENTRY);
+  return result;
+}
+// 期限なしの貸し出し。
+reply switch_to(uint32_t target) { return primitive_from_current(primitive::SWITCH, target); }
+
+void pendsv() { kernel_instance.pendsv_dispatch(context(current())); }
+
+// 走っているスレッドが cycles だけ走る。刻みを撃ち切るたびに SysTick が入り、起票されれば PendSV が走る。
+void run(uint32_t cycles) {
+  while (cycles != 0) {
+    if (g_armed == 0) return;  // タイマ停止中は時計も進まない
+    const uint32_t step = cycles < g_left ? cycles : g_left;
+    g_left -= step;
+    cycles -= step;
+    if (g_left == 0) {
+      const uint32_t before = g_pended;
+      kernel_instance.timer_expired();
+      if (g_pended != before) {
+        pendsv();
+        return;
+      }
+    }
+  }
+}
+
+// 0 → 1 → … → depth と貸す。level i (i → i+1) の量は cycles(i)。
+template <class Cycles> void lend_chain(uint32_t depth, Cycles cycles) {
+  for (uint32_t i = 0; i < depth; ++i) {
+    assert(current() == i);
+    run_for(i + 1, cycles(i));
+    assert(current() == i + 1);
+    assert(state(i) == state_t::WAIT_GRANT && state(i + 1) == state_t::RUNNING);
+  }
+}
+
+// chain が 0 まで戻っていて、借り手がみな READY に戻っている。
+void assert_all_returned(uint32_t depth) {
+  assert(current() == 0 && !kernel_instance.grant_active());
+  assert(state(0) == state_t::RUNNING);
+  for (uint32_t i = 1; i <= depth; ++i) assert(state(i) == state_t::READY);
+  assert(g_armed == 0);
+}
+
+// 段数 depth の貸し借りと期限切れ。内側ほど 1000 ずつ短いので、期限は 1 段ずつ順に来る。
+void nested_expiry(uint32_t depth) {
+  reset();
+  lend_chain(depth, [](uint32_t i) { return 100000u - 1000u * i; });
+  for (uint32_t level = depth; level > 0; --level) {
+    assert(current() == level && kernel_instance.grant_lender() == level - 1);
+    // 一番内側の残りは 100000 - 1000*(level-1) から、ここまでに使った分を引いた値。
+    run(level == depth ? 100000u - 1000u * (depth - 1) - 1 : 999);
+    assert(current() == level);  // 期限の 1 クロック前はまだ借り手
+    run(1);
+    assert(current() == level - 1);
+    assert(reply_of(level - 1).error == (uint32_t)object_error::OK &&
+           reply_of(level - 1).value == EXPIRED);
+    assert(state(level) == state_t::READY && state(level - 1) == state_t::RUNNING);
+  }
+  assert_all_returned(depth);
+  std::printf("  nested expiry depth %u: PASS\n", depth);
+}
+
+// 段数 depth を YIELD で順に返す。
+void nested_yield(uint32_t depth) {
+  reset();
+  lend_chain(depth, [](uint32_t) { return 100000u; });
+  for (uint32_t level = depth; level > 0; --level) {
+    assert(current() == level);
+    yield();
+    assert(current() == level - 1);
+    assert(reply_of(level - 1).value == YIELDED);
+    assert(state(level) == state_t::READY);
+  }
+  assert_all_returned(depth);
+  std::printf("  nested yield depth %u: PASS\n", depth);
+}
+
+// 内側の貸し出しは外側の残りを超えない (又貸しで延長できない)。無制限の内側も外側の期限で戻る。
+void inner_never_exceeds_outer() {
+  reset();
+  run_for(1, 5000);
+  assert(g_armed == 5000);
+  run(1000);
+  run_for(2, 1000000);
+  assert(current() == 2 && g_armed == 4000);  // 外側の残り
+  switch_to(3);
+  assert(current() == 3 && g_armed == 4000);  // 無制限で貸しても外側の期限を継ぐ
+  run(3999);
+  assert(current() == 3);
+  run(1);
+  assert_all_returned(3);
+  for (uint32_t lender : {0u, 1u, 2u})
+    assert(reply_of(lender).value == EXPIRED);
+  std::printf("  inner never exceeds outer: PASS\n");
+}
+
+// 同じ期限の段が depth 段重なっても、1 回の期限切れで全部戻る。
+void same_deadline(uint32_t depth) {
+  reset();
+  lend_chain(depth, [](uint32_t i) { return i == 0 ? 5000u : 1000000u; });
+  run(5000);
+  assert(g_pended == 1);  // 期限切れは 1 回だけ
+  assert_all_returned(depth);
+  for (uint32_t lender = 0; lender < depth; ++lender) assert(reply_of(lender).value == EXPIRED);
+  std::printf("  same deadline depth %u unwinds at once: PASS\n", depth);
+}
+}  // namespace
+
+int main() {
+  std::printf("[TEST] task grant host tests\n");
+  for (uint32_t depth : {1u, 8u}) {
+    nested_expiry(depth);
+    nested_yield(depth);
+  }
+  inner_never_exceeds_outer();
+  same_deadline(8);
+  std::printf("[TEST] PASS\n");
+  return 0;
+}
