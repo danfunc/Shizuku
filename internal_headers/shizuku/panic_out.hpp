@@ -7,23 +7,44 @@
 // 割込みも錠も sleep も使わない (待ちは時計を直に読む、上限つきのポーリングだけ)。
 namespace shizuku {
 
-// panic に入れるのは 1 回だけ。同じコアの 2 度目は入れ子にせず、相手のコアが先なら黙って止まる。
-template <class ARCH> struct panic_gate {
+// panic の本文を出すのは 1 回だけ。同じコアの 2 度目は入れ子にせず、相手のコアが先なら黙って止まる。
+// 1 語の読み書きと順序だけで決める: RP2040 の CAS は SDK の錠を取るので、錠を持って落ちると固まる。
+// 割込みを止めてから呼ぶ (決めている間に同じコアで割り込まれると、相手が待ち続ける)。
+struct panic_gate {
   enum class entry : uint8_t {
     FIRST,  // 本文を出す
     NESTED, // 本文を出している途中でまた panic した。1 行だけ出して止まる
     STOP,   // 何も出さずに止まる
   };
-  volatile uint32_t depth[2] = {};
-  volatile uint32_t owner = 0; // 本文を出すコア + 1
 
   entry enter(uint32_t core) {
-    const uint32_t before = depth[core];
-    depth[core] = before + 1u;
-    if (before == 0) return ARCH::cas32(&owner, 0u, core + 1u) ? entry::FIRST : entry::STOP;
-    return before == 1u && owner == core + 1u ? entry::NESTED : entry::STOP;
+    const uint32_t before = load(m_state[core]);
+    if (before == PRINTING) {
+      store(m_state[core], STOPPED);
+      return entry::NESTED;
+    }
+    if (before != NONE) return entry::STOP;
+    store(m_state[core], DECIDING);
+    // 名乗りの書込みと相手の読取りを入れ替えない。両方が相手を見落とすことは無くなる。
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    uint32_t other = load(m_state[core ^ 1u]);
+    // 同時ならコア 0 が出す。コア 1 は待たずに譲るので、コア 0 の待ちは数命令で終わる。
+    if (core == 0)
+      while (other == DECIDING) other = load(m_state[1]);
+    if (other == NONE || (core == 0 && other == YIELDED)) {
+      store(m_state[core], PRINTING);
+      return entry::FIRST;
+    }
+    store(m_state[core], other == DECIDING ? YIELDED : STOPPED);
+    return entry::STOP;
   }
-  bool panicked(uint32_t core) const { return depth[core] != 0; }
+  bool panicked(uint32_t core) const { return load(m_state[core]) != NONE; }
+
+private:
+  enum : uint32_t { NONE, DECIDING, PRINTING, YIELDED, STOPPED };
+  static uint32_t load(const uint32_t &word) { return __atomic_load_n(&word, __ATOMIC_ACQUIRE); }
+  static void store(uint32_t &word, uint32_t value) { __atomic_store_n(&word, value, __ATOMIC_RELEASE); }
+  uint32_t m_state[2] = {};
 };
 
 // 診断の口へ積んだ直近のバイトの写し。panic のとき、まだ送られていない分をここから出す。

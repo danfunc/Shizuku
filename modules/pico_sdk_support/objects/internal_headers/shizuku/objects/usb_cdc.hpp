@@ -162,12 +162,14 @@ uint32_t usb_cdc_read_available(uint32_t channel);
 // 診断 1 行を他コア・tud_task と排他して CDC 0 へ書く (溢れたら false)。
 bool usb_cdc_diag_write_line(const char *line, uint32_t length);
 
-// ★panic 用 (board.cpp)。USB (診断出力・picotool のリセット要求) を保つのに
-//   要る IRQ (USBCTRL / tud_task を回す user IRQ / それを起こすタイマ IRQ)
-//   だけを残して、他の全 IRQ (GPIO・DMA・ペリフェラルすべて) を止める。
-//   ここに閉じ込めるのは、どの IRQ が要るかを知っているのが usb_cdc.cpp
-//   自身だからで、呼ぶ側 (board.cpp) はその内訳を知らなくてよい。
-void usb_cdc_isolate_for_panic();
+// panic 用 (board.cpp)。割込みを止めたまま、例外の中でも錠を持ったままでも使える。
+//   begin: 診断の口を TinyUSB から取り上げ、積み残しを流す  write: 送り切るまで待つ (上限つき)
+//   end:   口を TinyUSB へ返す (診断の口はもう使えない)
+//   poll:  割込みの代わりに USB を回す (picotool のリセット要求に応える)。end の後に呼ぶ
+void usb_cdc_panic_begin();
+void usb_cdc_panic_write(const char *text, uint32_t length);
+void usb_cdc_panic_end();
+void usb_cdc_panic_poll();
 
 } // namespace objects
 } // namespace shizuku

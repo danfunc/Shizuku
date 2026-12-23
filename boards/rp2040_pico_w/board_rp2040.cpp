@@ -23,6 +23,7 @@
 #include "chips/rp2040/chip.hpp"
 #include "shizuku/kernel.hpp"
 #include "shizuku/objects/usb_cdc.hpp"
+#include "shizuku/panic_out.hpp"
 #include "tusb.h"
 extern "C" char __end__[];
 extern "C" char __flash_binary_end;
@@ -75,19 +76,16 @@ extern "C" void shizuku_selftest_progress_mark(uint32_t stage, uint32_t a, uint3
 }
 namespace {
 // fault と SysTick 標本の記録。watchdog リセットをまたいで残す (scratch は満杯)。
-void selftest_progress_panic_pump(uint32_t ms) {
-  fflush(stdout);
-  shizuku::objects::usb_cdc_isolate_for_panic();
-  __asm volatile("cpsie i" : : : "memory");
-  const uint64_t start = time_us_64();
-  const uint64_t dur = (uint64_t)ms * 1000ull;
-  while (time_us_64() - start < dur) {
-    tud_task();
-  }
-  printf("[SELFTEST_PROG] panic pump complete, resetting to BOOTSEL\n");
-  fflush(stdout);
-  busy_wait_us_32(100000); // 例外の中の sleep は SDK が panic にする
+// 割込みは止めたまま、USB を手で回して待ってから BOOTSEL へ移る。
+[[noreturn]] void selftest_progress_panic_pump(uint32_t ms) {
+  static const char text[] = "\n[SELFTEST_PROG] panic, resetting to BOOTSEL\n";
+  shizuku::objects::usb_cdc_panic_write(text, sizeof(text) - 1u);
+  shizuku::objects::usb_cdc_panic_end();
+  const uint32_t start = time_us_32();
+  while (time_us_32() - start < ms * 1000u)
+    shizuku::objects::usb_cdc_panic_poll();
   reset_usb_boot(0, 0);
+  for (;;) {}
 }
 } // namespace
 extern "C" void shizuku_selftest_fault_enter(const uint32_t *frame, uint32_t exc_return, uint32_t control) {
@@ -356,20 +354,28 @@ void rp2040_pico_w::diag_printf(const char*f,...){
       shizuku::objects::boot_diag_breadcrumb::DIAG_PRINTF_EXIT);
 #endif
 }
-[[noreturn]] void rp2040_pico_w::panic(const char*m){
-  printf("PANIC: %s\n",m);
-#if defined(SHIZUKU_CRASH_RECORD)
-  shizuku::objects::usb_cdc_boot_diag_breadcrumb(
-      shizuku::objects::boot_diag_breadcrumb::IRQ_DISABLE_ENTRY);
-#endif
-#if defined(SHIZUKU_SELFTEST_PROGRESS) && SHIZUKU_SELFTEST_PROGRESS > 0
-  selftest_progress_panic_pump(3000);
-#endif
-  save_and_disable_interrupts();for(;;)__wfi();}
+[[noreturn]] void rp2040_pico_w::panic(const char*m){::panic("PANIC: %s\n",m);}
 }
+// 入ったら割込みを止め、最後まで開けない。例外の中でもスレッドモードでも同じ動きになる。
 // Referenced by PICO_PANIC_FUNCTION from pico_config_extra_headers.h.
 extern "C" [[noreturn]] void shizuku_panic_dump(const char *format,...){
-  va_list args;va_start(args,format);vprintf(format,args);va_end(args);
+  using shizuku::panic_gate;
+  static panic_gate gate;
+  static char line[384];
+  (void)save_and_disable_interrupts();
+  const panic_gate::entry entry=gate.enter(get_core_num());
+  if(entry==panic_gate::entry::STOP)for(;;)__wfi();
+  if(entry==panic_gate::entry::NESTED){
+    static const char again[]="\n[PANIC] panicked again while reporting\n";
+    shizuku::objects::usb_cdc_panic_write(again,sizeof(again)-1u);
+  }else{
+    shizuku::objects::usb_cdc_panic_begin();
+    va_list args;va_start(args,format);
+    int n=vsnprintf(line,sizeof(line),format,args);
+    va_end(args);
+    if(n>(int)sizeof(line)-1)n=(int)sizeof(line)-1;
+    if(n>0)shizuku::objects::usb_cdc_panic_write(line,(uint32_t)n);
+  }
 #if defined(SHIZUKU_CRASH_RECORD)
   shizuku::objects::usb_cdc_boot_diag_breadcrumb(
       shizuku::objects::boot_diag_breadcrumb::IRQ_DISABLE_ENTRY);
@@ -377,7 +383,8 @@ extern "C" [[noreturn]] void shizuku_panic_dump(const char *format,...){
 #if defined(SHIZUKU_SELFTEST_PROGRESS) && SHIZUKU_SELFTEST_PROGRESS > 0
   selftest_progress_panic_pump(3000);
 #endif
-  save_and_disable_interrupts();for(;;)__wfi();
+  shizuku::objects::usb_cdc_panic_end();
+  for(;;)__wfi();
 }
 #if defined(SHIZUKU_BOOT_STAGE_TRACE) && SHIZUKU_BOOT_STAGE_TRACE > 0
 namespace {

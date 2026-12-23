@@ -378,40 +378,76 @@ void rp2350_pico2::panic(const char *message) {
   ::panic("%s", message);
 }
 
-// ★診断は「溢れたら捨てる」方針 (D42, usb_cdc.cpp) — 通常運転ではそれでよい
-//   (本業を診断で止めない)。だが panic は**まとまった量を一度だけ**出す一回性の
-//   イベントで、行間に間を置いても実害が無い。詰めて出すと CDC のソフトウェア
-//   バッファを溢れさせて先頭の行から捨てられる (実測で踏んだ: [PANIC] の
-//   ヘッダ行とメッセージが消え、後半のバックトレースだけ残った)。1 行ごとに
-//   吐き出させてから次を書く。
-//   sleep は使わない: 例外の中の sleep は SDK が panic にするので、panic が入れ子になる。
-void panic_diag_drain() {
-  objects::usb_cdc_flush(0);
-  ::busy_wait_us_32(2000);
+// ---- panic の報告 ------------------------------------------------------------
+// 入ったら割込みを止め、最後まで開けない。だから例外の中でもスレッドモードでも同じ動きになる。
+// sleep は使わない (例外の中の sleep は SDK が panic にするので、panic が入れ子になる)。
+static panic_gate g_panic_gate;
+[[noreturn]] static void panic_halt() {
+  objects::usb_cdc_panic_end();
+  // ★焼き直し (picotool のリセット要求) に応えられるよう、USB だけは手で回し続ける。
+  while (true)
+    objects::usb_cdc_panic_poll();
 }
-static panic_gate<ARCH_TYPE> g_panic_gate;
+// 本文を出すコアだけが戻る。
+static void panic_enter() {
+  (void)::save_and_disable_interrupts();
+  switch (g_panic_gate.enter(shizuku::chips::rp2350::chip::core_id())) {
+  case panic_gate::entry::FIRST:
+    objects::usb_cdc_panic_begin();
+    return;
+  case panic_gate::entry::NESTED: {
+    static const char again[] = "\n[PANIC] panicked again while reporting\n";
+    objects::usb_cdc_panic_write(again, sizeof(again) - 1u);
+    panic_halt();
+  }
+  case panic_gate::entry::STOP:
+    break;
+  }
+  while (true) {
+  }
+}
+static void panic_vprintf(const char *format, va_list args) {
+  static char line[384];
+  if (g_diag_quiet)
+    return;
+  int length = ::vsnprintf(line, sizeof(line), format, args);
+  if (length > (int)sizeof(line) - 1)
+    length = (int)sizeof(line) - 1;
+  if (length > 0)
+    objects::usb_cdc_panic_write(line, (uint32_t)length);
+}
+static void panic_printf(const char *format, ...) {
+  va_list args;
+  va_start(args, format);
+  panic_vprintf(format, args);
+  va_end(args);
+}
 
-// ★assert の本文を**必ず最後まで出す**。newlib の既定 __assert_func は
-//   fiprintf で一気に書いてから abort するので、CDC が満杯だと途中で捨てられ
-//   (diag_out_chars は「溢れたら捨てる」設計)、`assertion "false" failed:
-//   file "exter` のようにファイル名の途中で切れる — これで実機の原因究明が
-//   二度止まった (2026-08-24)。1 項目ずつ吐き出させてから次を書く。
-extern "C" [[noreturn]] void shizuku_panic_dump(const char *fmt, ...);
+// 相手のコアを止める。割込み禁止で固まっていれば答えないので、待ちは上限つき。
+static volatile bool g_panic_other_stopped = false;
+static void panic_lockout() {
+  g_panic_other_stopped = ::multicore_lockout_start_timeout_us(100000);
+}
+static bool panic_stop_other_core();
 
+// ★assert の本文も panic と同じ口から出す。newlib の既定 __assert_func は
+//   fiprintf で一気に書いてから abort するので、CDC が満杯だと途中で捨てられ、
+//   ファイル名の途中で切れる — これで実機の原因究明が二度止まった (2026-08-24)。
+[[noreturn]] static void panic_report(const void *entry_sp, const char *fmt, va_list args);
+[[noreturn]] static void panic_report_text(const void *entry_sp, const char *fmt, ...) {
+  va_list args;
+  va_start(args, fmt);
+  panic_report(entry_sp, fmt, args);
+}
 extern "C" [[noreturn]] void __assert_func(const char *file, int line,
                                            const char *func,
                                            const char *expression) {
-  panic_diag_drain();
-  rp2350_pico2::diag_printf("\n[ASSERT] %s\n",
-                            expression ? expression : "(no expression)");
-  panic_diag_drain();
-  rp2350_pico2::diag_printf("[ASSERT] file %s\n", file ? file : "(no file)");
-  panic_diag_drain();
-  rp2350_pico2::diag_printf("[ASSERT] line %d\n", line);
-  panic_diag_drain();
-  rp2350_pico2::diag_printf("[ASSERT] func %s\n", func ? func : "(no func)");
-  panic_diag_drain();
-  shizuku_panic_dump("assertion failed");
+  panic_enter();
+  panic_printf("\n[ASSERT] %s\n", expression ? expression : "(no expression)");
+  panic_printf("[ASSERT] file %s\n", file ? file : "(no file)");
+  panic_printf("[ASSERT] line %d\n", line);
+  panic_printf("[ASSERT] func %s\n", func ? func : "(no func)");
+  panic_report_text(__builtin_frame_address(0), "assertion failed");
 }
 
 // ★configs/pico_config_extra_headers.h.in の PICO_PANIC_FUNCTION から呼ばれる。
@@ -425,9 +461,8 @@ extern "C" [[noreturn]] void __assert_func(const char *file, int line,
 //   print_mutex が未初期化だと起き得る罠で、stdio_init_all を呼ばずに
 //   usb_cdc_init だけで組んでいるこのリポジトリでは尚更ありうる。
 //   PICO_PANIC_FUNCTION を定義した時点で panic.c はその経路
-//   (puts/vprintf を含む #else 分岐) を通らなくなるので、ここでは既に
-//   踏んでいない。diag_printf はこの起動全体で使い続けている経路をそのまま
-//   使うので、同じ罠を新たに踏むこともない。
+//   (puts/vprintf を含む #else 分岐) を通らなくなるので、ここでは踏まない
+//   (本文は vsnprintf で整形し、stdio を通さずに出す)。
 //   ★止め方は panic() の既定 (bkpt #0) に**乗らない**。DEMCR.MON_EN は
 //   GDB stub が起動時に立てっぱなしなので (gdb_stub.cpp)、bkpt は
 //   デバッガが繋がっていなくても DebugMonitor に捕まる — すると
@@ -443,90 +478,54 @@ extern "C" [[noreturn]] void shizuku_panic_dump(const char *fmt, ...) {
   void *entry_sp;
   asm volatile("mov %0, sp" : "=r"(entry_sp));
 
+  panic_enter();
+  va_list args;
+  va_start(args, fmt);
+  panic_report(entry_sp, fmt, args);
+}
+
+[[noreturn]] static void panic_report(const void *entry_sp, const char *fmt, va_list args) {
   const uint32_t core = shizuku::chips::rp2350::chip::core_id();
-  // 本文を出すのは最初の 1 回だけ。panic の中の panic と、後から panic したコアはここで止まる。
-  if (g_panic_gate.enter(core) != panic_gate<ARCH_TYPE>::entry::FIRST) {
-    ::save_and_disable_interrupts();
-    while (true) {
-    }
-  }
   // ★kernel_instance がまだ組み立てられていない起動の最初期でも呼ばれ得る。
   //   current_thread_id() は配列参照をしない (m_current[core] を読むだけ) ので、
   //   その段階で呼んでも安全。
   const uint32_t thread = kernel_instance.current_thread_id();
-
-  rp2350_pico2::diag_printf("\n[PANIC] core=%lu thread=%lu\n",
-                            (unsigned long)core, (unsigned long)thread);
-  panic_diag_drain();
-  if (fmt) {
-    va_list args;
-    va_start(args, fmt);
-    ::vprintf(fmt, args);
-    va_end(args);
-  }
-  rp2350_pico2::diag_printf("\n");
-  panic_diag_drain();
+  panic_printf("\n[PANIC] core=%lu thread=%lu\n", (unsigned long)core, (unsigned long)thread);
+  if (fmt)
+    panic_vprintf(fmt, args);
+  panic_printf("\n");
 
   // ★簡易バックトレース。フレームポインタは維持していない (Thumb の既定) ので
   //   厳密な巻き戻しはできないが、通り抜けてきた bl の戻り先はスタック上に
   //   (Thumb なので bit0=1 で) 転がっている。フラッシュのコード範囲に見える
   //   語だけを「たぶんここを通った」として拾う — 判定を厳しくして見落とすより、
   //   多めに出して addr2line にかけてもらう方を選ぶ。
-  rp2350_pico2::diag_printf(
-      "[PANIC] possible return addresses (stack scan, addr2line these):\n");
-  panic_diag_drain();
+  panic_printf("[PANIC] possible return addresses (stack scan, addr2line these):\n");
   const uintptr_t code_start = shizuku::chips::rp2350::chip::kXipBase;
   const uintptr_t code_end = (uintptr_t)&__flash_binary_end;
-  const uint32_t *scan = (const uint32_t *)((uintptr_t)entry_sp & ~(uintptr_t)3);
+  const uintptr_t scan = (uintptr_t)entry_sp & ~(uintptr_t)3;
   constexpr uint32_t SCAN_WORDS = 256; // 1KiB ぶん (スレッドスタックは 4KiB)。
   constexpr uint32_t SHOW_MAX = 24;    // 出しすぎない。
   uint32_t shown = 0;
-  for (uint32_t index = 0; index < SCAN_WORDS && shown < SHOW_MAX; ++index) {
-    const uint32_t word = scan[index];
+  // 例外のスタックは SRAM の端にある。端を越えて読むと、報告の途中でまた落ちる。
+  for (uint32_t index = 0; index < SCAN_WORDS && shown < SHOW_MAX && scan + index * 4 < SRAM_END;
+       ++index) {
+    const uint32_t word = ((const uint32_t *)scan)[index];
     if ((word & 1u) == 1u && (word - 1u) >= code_start &&
         (word - 1u) < code_end) {
-      rp2350_pico2::diag_printf("  sp+%-4lu %08lx\n",
-                                (unsigned long)(index * 4),
-                                (unsigned long)word);
-      panic_diag_drain();
+      panic_printf("  sp+%-4lu %08lx\n", (unsigned long)(index * 4), (unsigned long)word);
       ++shown;
     }
   }
-  rp2350_pico2::diag_printf("[PANIC] stopping the other core\n");
-  panic_diag_drain();
-  // ★★不変条件が壊れたカーネルの上で、もう一方のコアやこのコアの他スレッドが
-  //   何ごとも無かったように動き続けるのは panic の意味そのものを壊す —
-  //   「不変条件が壊れた」は「共有状態が信用できない」なので、系全体を止める
-  //   のが筋 (I-9 / D12)。診断を出し切った**後で**試みる: 相手も一緒に壊れて
-  //   応答が無ければここで戻ってこないが、それは「本当に相手も道連れで
-  //   壊れている」という事実そのものなので、黙って動き続けるより正直。
-  //   相手も panic して止まっているなら、止める依頼には永久に答えないので送らない。
-  if (!g_panic_gate.panicked(core ^ 1u))
-    rp2350_pico2::park_other_cores();
-
-  rp2350_pico2::diag_printf(
-      "[PANIC] halting (only USB-related IRQs stay enabled)\n");
-  panic_diag_drain();
-  // ★★USB を保つのに要らない割り込み (GPIO・DMA・ペリフェラルすべて) は
-  //   ここで止める。SysTick を止めるだけではスレッド**切り替え**は止まっても、
-  //   これらのハンドラ自身は動き続けてしまう — 壊れたカーネルの上で誰が
-  //   何を触るか分からない状態を残すのは panic の意味を壊す (ユーザー指摘)。
-  //   park_other_cores() (SIO の割り込みを使う) より**後**に呼ぶこと —
-  //   先に呼ぶと隣のコアを止める手段ごと消える。
-  objects::usb_cdc_isolate_for_panic();
-  // ★このカーネルで「次に誰かへ切り替える」きっかけは SysTick 発の PendSV
-  //   だけ (D26 / ARCH::pend_context_switch)。自分から SVC も撃たない
-  //   (YIELD すらしない) ので、SysTick さえ止めればこのコアは二度と他
-  //   スレッドへ切り替わらない。
-  //   ★★★最初は save_and_disable_interrupts() で割り込みを丸ごと止めて
-  //   いたが、それだと USB の割り込みハンドラ自体 (isr_usbctrl) も止まり、
-  //   tud_task() を手で呼んでも**そもそもイベントが積まれない**ので
-  //   picotool の焼き直し要求に応えられなかった (実際に踏んだ: BOOTSEL
-  //   ボタンでの物理復旧が要った) — ポーリングでは救えず、ハンドラ自体を
-  //   生かす必要があった。
-  ARCH_TYPE::timer_cancel();
-  while (true) {
-  }
+  panic_printf("[PANIC] stopping the other core\n");
+  // ★★不変条件が壊れたカーネルの上で、もう一方のコアが何ごとも無かったように
+  //   動き続けるのは panic の意味そのものを壊すので、系全体を止める (I-9 / D12)。
+  if (!panic_stop_other_core())
+    panic_printf("[PANIC] the other core did not answer\n");
+  if (g_panic_gate.panicked(core ^ 1u))
+    panic_printf("[PANIC] the other core panicked too\n");
+  panic_printf("[PANIC] halting (only USB is still served)\n");
+  panic_halt();
 }
 
 // ★もう一方のコアを起こす。起こされた側の入口は「自分で BOARD::init(core) を
@@ -571,6 +570,32 @@ void rp2350_pico2::park_other_cores() {
   }
   ::multicore_lockout_start_blocking();
   g_parked = true;
+}
+
+// 止まった (または、もう止まっている) なら true。
+static bool panic_stop_other_core() {
+  const uint32_t core = shizuku::chips::rp2350::chip::core_id();
+  if (g_panic_gate.panicked(core ^ 1u) || g_park_depth != 0 ||
+      !::multicore_lockout_victim_is_initialized(core ^ 1u))
+    return true;
+  if (__get_current_exception() != 0) {
+    panic_lockout();
+    return g_panic_other_stopped;
+  }
+  // SDK の上限つきの待ちは、例外の外ではアラームの割込みを当てにして WFE で眠る。相手が固まって
+  // いると起きられないので、例外の中 (時計を見て回る) で呼ぶ。task アラームの割込みを借り、
+  // ほかの割込みと切替えを全部塞いでから、この 1 本だけを通す。
+  const uint32_t irq = TIMER1_IRQ_0 + core;
+  for (uint32_t word = 0; word < (NUM_IRQS + 31u) / 32u; ++word)
+    nvic_hw->icer[word] = ~0u;
+  ARCH_TYPE::timer_cancel();
+  scb_hw->icsr = M33_ICSR_PENDSVCLR_BITS | M33_ICSR_PENDSTCLR_BITS;
+  ((void (**)())scb_hw->vtor)[16u + irq] = panic_lockout;
+  nvic_hw->iser[irq / 32u] = 1u << (irq % 32u);
+  nvic_hw->ispr[irq / 32u] = 1u << (irq % 32u);
+  __dsb();
+  asm volatile("cpsie i\nisb\ncpsid i\nisb" ::: "memory");
+  return g_panic_other_stopped;
 }
 
 void rp2350_pico2::resume_other_cores() {

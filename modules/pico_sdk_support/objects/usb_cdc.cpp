@@ -7,6 +7,8 @@
 #include "hardware/irq.h"
 #include "hardware/sync.h"
 #include "hardware/timer.h"
+#include "hardware/structs/usb.h"
+#include "hardware/structs/usb_dpram.h"
 #if defined(SHIZUKU_RP2040) && defined(CYW43_WL_GPIO_LED_PIN)
 #include "hardware/clocks.h"
 #include "hardware/dma.h"
@@ -48,10 +50,12 @@
 #include "btstack_tlv_flash_bank.h"
 #include "btstack_tlv_none.h"
 #endif
+#include "device/dcd.h"
 #include "device/usbd_pvt.h"
 #include "tusb.h"
 #include "shizuku/kernel.hpp"
 #include "shizuku/objects/usb_cdc.hpp"
+#include "shizuku/panic_out.hpp"
 #include "shizuku/objects/flash_ops.hpp"
 #if defined(SHIZUKU_RP2040) && defined(CYW43_WL_GPIO_LED_PIN)
 #include "pico/flash.h"
@@ -380,6 +384,12 @@ uint8_t g_task_irq;
 //   どちらも無限に待たないのは、panic で止められたコアが保持したままでも
 //   panic の USB 出力が詰まらないようにするため。
 spin_lock_t *g_diag_lock;
+
+// panic が診断の口を取り上げているか。TAKEN の間は TinyUSB を動かさない。
+enum : uint32_t { PANIC_NONE, PANIC_TAKEN, PANIC_RETURNED };
+volatile uint32_t g_panic_phase = PANIC_NONE;
+// 診断の口へ積んだバイトの写し (TinyUSB の送信 FIFO は外から読めない)。
+panic_tail<CFG_TUD_CDC_TX_BUFSIZE> g_diag_tail;
 __attribute__((noinline)) uint32_t diag_irq_save() {
 #if defined(SHIZUKU_BOOT_LOG_WAIT) && defined(SHIZUKU_CRASH_RECORD)
   const uintptr_t return_pc = (uintptr_t)__builtin_return_address(0);
@@ -740,7 +750,10 @@ void usb_task_irq_handler() {
   const bool lock_acquired =
       g_diag_lock == nullptr || spin_try_lock_unsafe(g_diag_lock);
   diag_irq_restore(state);
-  if (lock_acquired) {
+  if (lock_acquired && g_panic_phase == PANIC_TAKEN) {
+    if (g_diag_lock != nullptr)
+      spin_unlock_unsafe(g_diag_lock);
+  } else if (lock_acquired) {
     // Do not keep PRIMASK set across TinyUSB. It needs to coexist with the USB
     // controller IRQ, SysTick and the kernel's exception paths. Writers use a
     // try-lock too, so holding the FIFO lock here cannot create a lock wait cycle.
@@ -789,7 +802,8 @@ void diag_out_flush() {
   diag_irq_restore(state);
   if (!lock_acquired)
     return;
-  tud_cdc_n_write_flush(0);
+  if (g_panic_phase == PANIC_NONE)
+    tud_cdc_n_write_flush(0);
   spin_unlock_unsafe(g_diag_lock);
 }
 int diag_in_chars(char *buffer, int length) {
@@ -859,6 +873,10 @@ bool usb_cdc_diag_write_line(const char *line, uint32_t length) {
   diag_irq_restore(state);
   if (!lock_acquired)
     return false;
+  if (g_panic_phase != PANIC_NONE) {
+    spin_unlock_unsafe(g_diag_lock);
+    return false;
+  }
 
   // The lock serializes TinyUSB's CDC task and diagnostic writes. Keep PRIMASK
   // open while copying bytes/flushing the FIFO so SysTick and USBCTRL can run.
@@ -881,9 +899,12 @@ bool usb_cdc_diag_write_line(const char *line, uint32_t length) {
     for (uint32_t index = 0; index < length; ++index) {
 #if PICO_STDIO_ENABLE_CRLF_SUPPORT
       if (line[index] == '\n' &&
-          (index == 0 || line[index - 1] != '\r'))
+          (index == 0 || line[index - 1] != '\r')) {
+        g_diag_tail.push('\r');
         tud_cdc_n_write(0, "\r", 1);
+      }
 #endif
+      g_diag_tail.push(line[index]);
       tud_cdc_n_write(0, line + index, 1);
     }
   }
@@ -1222,24 +1243,72 @@ void usb_cdc_boot_diag_flash_selftest(uint32_t phase) {
 }
 #endif // RP2040 CYW43 crash-record flash diagnostic
 
-// ★panic からしか呼ばない (board.cpp)。USB を生かすのに要る 3 本の IRQ だけ
-//   残して、他を全部止める:
-//     - USBCTRL_IRQ    ハードウェアが実際のイベントを起こす所
-//     - g_task_irq      それを受けて tud_task() を回す低優先度 IRQ
-//     - タイマ IRQ      g_task_irq を 1ms ごとに起こすアラーム
-//   ★GPIO・DMA・ペリフェラルの IRQ は、壊れたカーネルの上でハンドラが
-//     勝手に共有状態を触るのを防ぐために止める — SysTick を止めるだけでは
-//     スレッド切り替えは止まっても、これらは止まらない。
-void usb_cdc_isolate_for_panic() {
-  const uint hw_alarm_num =
-      alarm_pool_hardware_alarm_num(alarm_pool_get_default());
-  const uint timer_irq = TIMER_ALARM_IRQ_NUM(
-      (timer_hw_t *)alarm_pool_get_default_timer(), hw_alarm_num);
-  for (uint irq = 0; irq < NUM_IRQS; ++irq) {
-    if (irq == USBCTRL_IRQ || irq == g_task_irq || irq == timer_irq)
-      continue;
-    irq_set_enabled(irq, false);
+// ---- panic の送り出し --------------------------------------------------------
+// TinyUSB は通さない: 送信の完了は tud_task が片付けるが、例外の中・割込み禁止では動かず、手で回しても
+// 錠 (g_diag_lock、_usbd_mutex) を持ったまま落ちていれば待ち続ける。口のレジスタへ直に積む。
+namespace {
+struct panic_usb_port {
+  static constexpr uint32_t kEndpoint = EP_DIAG_IN & 0x7Fu;
+  static io_rw_32 &control() { return usb_dpram->ep_buf_ctrl[kEndpoint].in; }
+  static io_rw_32 &endpoint() { return usb_dpram->ep_ctrl[kEndpoint - 1u].in; }
+  static bool ready() { return tud_inited() && (endpoint() & EP_CTRL_ENABLE_BITS) != 0; }
+  static bool busy() { return (control() & USB_BUF_CTRL_AVAIL) != 0; }
+  static bool last_data1() { return (control() & USB_BUF_CTRL_DATA1_PID) != 0; }
+  static uint32_t now_us() { return time_us_32(); }
+  static void start(const uint8_t *bytes, uint32_t length, bool data1) {
+    const uint32_t setting = endpoint();
+    volatile uint8_t *const to =
+        reinterpret_cast<volatile uint8_t *>(usb_dpram) + (setting & 0xFFC0u);
+    for (uint32_t index = 0; index < length; ++index)
+      to[index] = bytes[index];
+    endpoint() = (setting & ~(EP_CTRL_DOUBLE_BUFFERED_BITS | EP_CTRL_INTERRUPT_PER_DOUBLE_BUFFER)) |
+                 EP_CTRL_INTERRUPT_PER_BUFFER;
+    const uint32_t value = length | USB_BUF_CTRL_FULL | USB_BUF_CTRL_LAST | USB_BUF_CTRL_SEL |
+                           (data1 ? USB_BUF_CTRL_DATA1_PID : USB_BUF_CTRL_DATA0_PID);
+    control() = value;
+    busy_wait_at_least_cycles(12); // AVAIL は他のビットより後に立てる (TinyUSB と同じ)
+    control() = value | USB_BUF_CTRL_AVAIL;
   }
+};
+panic_writer<panic_usb_port> g_panic_writer;
+uint32_t g_panic_inte;
+} // namespace
+
+void usb_cdc_panic_begin() {
+  g_panic_phase = PANIC_TAKEN;
+  __dmb();
+  if (!tud_inited())
+    return;
+  g_panic_inte = usb_hw->inte;
+  usb_hw->inte = 0; // 両コアの USB の割込みが止まる
+  // 相手のコアが口を触り終えるのを待つ。自分や止まったコアが持ったままの錠は待っても外れない。
+  const uint32_t start = time_us_32();
+  while (time_us_32() - start < 2000u) {
+  }
+  g_panic_writer.begin();
+  g_panic_writer.write_tail(g_diag_tail,
+                            CFG_TUD_CDC_TX_BUFSIZE - tud_cdc_n_write_available(0));
+}
+void usb_cdc_panic_write(const char *text, uint32_t length) {
+  g_panic_writer.write(text, length);
+}
+void usb_cdc_panic_end() {
+  if (g_panic_phase != PANIC_TAKEN)
+    return;
+  if (tud_inited()) {
+    // 自分で積んだ分の完了を TinyUSB へ見せない。
+    hw_clear_bits(&usb_hw->buf_status, 1u << (panic_usb_port::kEndpoint * 2u));
+    usb_hw->inte = g_panic_inte;
+  }
+  __dmb();
+  g_panic_phase = PANIC_RETURNED;
+}
+void usb_cdc_panic_poll() {
+  if (!tud_inited())
+    return;
+  g_panic_phase = PANIC_TAKEN; // 相手のコアが後から動き出しても、tud_task は回させない
+  dcd_int_handler(0);
+  tud_task();
 }
 
 int usb_cdc_read(uint32_t channel) {
@@ -1250,7 +1319,11 @@ int usb_cdc_read(uint32_t channel) {
 void usb_cdc_write(uint32_t channel, char value) {
   tud_cdc_n_write_char(channel, value);
 }
-void usb_cdc_flush(uint32_t channel) { tud_cdc_n_write_flush(channel); }
+void usb_cdc_flush(uint32_t channel) {
+  if (channel == 0 && g_panic_phase != PANIC_NONE)
+    return;
+  tud_cdc_n_write_flush(channel);
+}
 // ★あと何バイト積めるか。**満杯のまま書くと tud_cdc_n_write_char は黙って
 //   捨てる** — 診断ならそれでよいが (D42「溢れたら捨てる」)、GDB の返事で
 //   落とすとプロトコルが壊れる。呼ぶ側が空くのを待てるように口を出す。

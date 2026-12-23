@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <thread>
 
 namespace {
 int g_failed = 0;
@@ -13,14 +14,7 @@ void check(bool ok, const char *name) {
   if (!ok) ++g_failed;
 }
 
-struct sync {
-  static bool cas32(volatile uint32_t *p, uint32_t expected, uint32_t desired) {
-    if (*p != expected) return false;
-    *p = desired;
-    return true;
-  }
-};
-using gate_t = shizuku::panic_gate<sync>;
+using gate_t = shizuku::panic_gate;
 
 // USB の口と PC の模型。PC は期待する PID と違うパケットを受け取るが捨てる。
 struct usb {
@@ -157,6 +151,20 @@ void test_two_cores() {
   check(gate.enter(1) == gate_t::entry::NESTED, "the owner still gets its one extra line");
 }
 
+void test_two_cores_at_once() {
+  uint32_t wrong = 0;
+  for (int round = 0; round < 3000; ++round) {
+    gate_t gate;
+    gate_t::entry got[2];
+    std::thread first([&] { got[0] = gate.enter(0); });
+    std::thread second([&] { got[1] = gate.enter(1); });
+    first.join();
+    second.join();
+    if ((got[0] == gate_t::entry::FIRST) == (got[1] == gate_t::entry::FIRST)) ++wrong;
+  }
+  check(wrong == 0, "exactly one core prints when both panic at once");
+}
+
 void test_pid() {
   for (int wrong = 0; wrong < 2; ++wrong) {
     usb::reset();
@@ -238,6 +246,7 @@ int main() {
   test_body_in_exception();
   test_second_panic_stops();
   test_two_cores();
+  test_two_cores_at_once();
   test_pid();
   test_packet_in_flight();
   test_unsent_tail();
