@@ -1272,6 +1272,22 @@ void migrate_to_core1() {
   task_access::current_of(0) = 7;  // 元のコアは別のスレッドを走らせている
   shizuku_test_core = 1;
 }
+// 源はコアごと。別のコアからの NOTIFY は断り、並びに何も足さない。
+void notify_from_the_other_core_is_refused() {
+  reset();
+  sleeping_receiver();
+  const int a = add_source(KERNEL::IRQ_NONE, 2);
+  shizuku_test_core = 1;
+  assert(kernel_instance.irq_notify(a, APP) == kernel_error::BAD_AFFINITY);
+  shizuku_test_core = 0;
+  assert(task_access::queue(2).head == KERNEL::SOURCE_NONE);
+  assert(kernel_instance.irq_notify(a, APP) == kernel_error::OK);
+  pendsv();
+  assert(current() == 10 && reply_of(10).value == (uint32_t)a);
+  retire();
+  std::printf("  notify from the other core is refused: PASS\n");
+}
+
 // コア番号を読んでから番号で引くまでに別コアへ移っても、自分を指す。
 void per_core_reads_survive_migration() {
   reset();
@@ -1327,6 +1343,7 @@ int main() {
   donation_runs_the_owner_until_it_yields();
   receivers_are_spawned_parked();
 #if defined(SHIZUKU_TASK_SMP)
+  notify_from_the_other_core_is_refused();
   per_core_reads_survive_migration();
 #endif
 #if defined(SHIZUKU_TASK_SMP)
