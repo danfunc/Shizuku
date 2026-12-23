@@ -48,6 +48,21 @@ public:
   static uint32_t cycles_per_us();
   static uintptr_t unprivileged_floor();
 
+#if defined(__riscv)
+  // ★実機の翻訳単位にだけ宣言する。host 試験はこの型の残りの関数を自前で定義して使い、SYSTIMER も
+  //   PLIC も持たないので、口が無い板 (眠りは空回り、IRQ の源は作れない) のままにする。
+  // task の眠りと補充のアラーム (SYSTIMER の比較器 1)。単核なので task_kick は無い。
+  static constexpr bool has_task_alarm() { return true; }
+  static void task_alarm(uint64_t deadline_us);
+  // task の受付に回す IRQ は周辺の割り込み source 番号。
+  static constexpr uint32_t IRQ_COUNT = 77;
+  static bool irq_attach(uint32_t source);
+  static void irq_detach(uint32_t source);
+  static void irq_mask(uint32_t source);
+  static void irq_unmask(uint32_t source);
+  static void irq_clear_pending(uint32_t source);
+#endif
+
   static void diag_printf(const char *format, ...)
       __attribute__((format(printf, 1, 2)));
 

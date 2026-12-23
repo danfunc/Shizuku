@@ -32,5 +32,15 @@ uint64_t esp32_c6::time_us() { return rv32_board::time_us<c6_soc>(); }
 bool esp32_c6::try_time_us(uint64_t &out) { return rv32_board::try_time_us<c6_soc>(out); }
 uint32_t esp32_c6::cycles_per_us() { return c6_soc::TICKS_PER_US; }
 uintptr_t esp32_c6::unprivileged_floor() { return rv32_board::unprivileged_floor(); }
+#if defined(__riscv)
+void esp32_c6::task_alarm(uint64_t deadline_us) { shizuku::chips::esp32_c6::task_alarm(deadline_us); }
+bool esp32_c6::irq_attach(uint32_t source) { return shizuku::chips::esp32_c6::task_irq_attach(source); }
+void esp32_c6::irq_detach(uint32_t source) { shizuku::chips::esp32_c6::task_irq_detach(source); }
+void esp32_c6::irq_mask(uint32_t source) { shizuku::chips::esp32_c6::task_irq_mask(source); }
+void esp32_c6::irq_unmask(uint32_t source) { shizuku::chips::esp32_c6::task_irq_unmask(source); }
+void esp32_c6::irq_clear_pending(uint32_t source) {
+  shizuku::chips::esp32_c6::task_irq_clear_pending(source);
+}
+#endif
 [[noreturn]] void esp32_c6::panic(const char *) { c6_soc::stop(rv32_board::kPanicStatus); }
 } // namespace shizuku::boards

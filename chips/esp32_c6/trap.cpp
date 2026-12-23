@@ -5,6 +5,7 @@
 #include "arch/riscv/trap_route.hpp"
 #include "shizuku/svc_attributes.hpp"
 #include "chips/esp32_c6/systimer.hpp"
+#include "chips/esp32_c6/task_port.hpp"
 #include "chips/esp32_c6/trap_api.hpp"
 #include "chips/esp32_c6/stop_capture.hpp"
 #include "chips/esp32_c6/pmp_c6.hpp"
@@ -15,6 +16,9 @@
 
 using arch = shizuku::ARCH;
 namespace stop_capture = shizuku::chips::esp32_c6::stop_capture;
+// カーネル側の task の入口 (source/kernel/thread.cpp)。
+extern "C" void shizuku_kernel_task_alarm_fired();
+extern "C" void shizuku_kernel_irq_fired(uint32_t irq);
 static_assert((sizeof(shizuku::KERNEL::call_frame_header) + RV32_FRAME_BYTES) % 16 == 0,
               "V2 call-frame geometry must preserve the RV32 16-byte stack ABI");
 extern "C" {
@@ -407,6 +411,44 @@ void record_irq_hardware_state(c6_irq_registration &entry) {
   entry.emip_pending_bit = (reg_read(c6::PLIC_MXINT_PENDING) & bit) != 0;
   shizuku_c6_timer_diag[5] = mie;
 }
+// ---- task の口: 切替えの起票・アラーム・受付の IRQ --------------------------
+volatile uint32_t task_alarm_overdue;
+uint8_t task_irq_line[c6::PERIPHERAL_SOURCES]; // source → CPU 線 (0 は未割当て)
+struct task_mmio {
+  static uint32_t read(uint32_t address) { return reg_read(address); }
+  static void write(uint32_t address, uint32_t value) { reg_write(address, value); }
+  static uint64_t now() { return systimer_now(); }
+};
+void raise_task_pend() {
+  reg_write(c6::INTPRI_FROM_CPU_3, 1u);
+  (void)reg_read(c6::INTPRI_FROM_CPU_3);
+  asm volatile("fence" ::: "memory");
+}
+void task_pend_handler(void *) {
+  reg_write(c6::INTPRI_FROM_CPU_3, 0u);
+  if (task_alarm_overdue != 0) {
+    task_alarm_overdue = 0;
+    shizuku_kernel_task_alarm_fired();
+  }
+}
+void task_alarm_handler(void *) {
+  reg_write(c6::SYSTIMER_INT_CLR, c6::TARGET1_INT_BIT);
+  shizuku_kernel_task_alarm_fired();
+}
+void task_irq_handler(void *source) {
+  shizuku_kernel_irq_fired(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(source)));
+}
+[[noreturn]] void stop(uint32_t status);
+void task_port_init() {
+  namespace api = shizuku::chips::esp32_c6;
+  reg_write(c6::INTPRI_FROM_CPU_3, 0u);
+  if (api::irq_register(c6::TASK_PEND_SOURCE, c6::TASK_PEND_CPU_INT, task_pend_handler, nullptr, 0u,
+                        true, c6::TASK_PEND_PRIORITY) != 0 ||
+      api::irq_register(c6::SYSTIMER_TARGET1_SOURCE, c6::TASK_ALARM_CPU_INT, task_alarm_handler,
+                        nullptr, 0u, true, c6::TASK_ALARM_PRIORITY) != 0)
+    stop(0xE00C);
+}
+
 // MIE stays clear here; threads enable it through MPIE on mret.
 void interrupt_init() {
   reg_write(c6::SYSTIMER_CONF, reg_read(c6::SYSTIMER_CONF) | c6::CONF_CLK_EN | c6::CONF_UNIT0_WORK_EN);
@@ -421,6 +463,7 @@ void interrupt_init() {
   uint32_t mie;
   asm volatile("csrr %0, mie" : "=r"(mie));
   shizuku_c6_timer_diag[5] = mie;
+  task_port_init();
 }
 [[noreturn]] __attribute__((noinline)) void stop(uint32_t status) {
   asm volatile("csrci mstatus, 8\n fence rw,rw" ::: "memory");
@@ -1223,6 +1266,48 @@ void install_traps() { ::install_traps(); }
 void interrupt_init() { ::interrupt_init(); }
 [[noreturn]] void stop(uint32_t status) { ::stop(status); }
 uint64_t systimer_now() { return ::systimer_now(); }
+[[gnu::noinline]] void task_alarm(uint64_t deadline_us) {
+  ::task_mmio m;
+  if (!task_port::program_alarm(m, deadline_us)) return;
+  ::task_alarm_overdue = 1;
+  ::raise_task_pend();
+}
+bool task_irq_attach(uint32_t source) {
+  if (source >= c6::PERIPHERAL_SOURCES || ::task_irq_line[source] != 0 ||
+      source == c6::SYSTIMER_TARGET0_SOURCE || source == c6::SYSTIMER_TARGET1_SOURCE ||
+      source == c6::TASK_PEND_SOURCE)
+    return false;
+  const int line = task_port::allocate_line(
+      c6::TASK_IRQ_FIRST_CPU_INT, c6::TASK_IRQ_LAST_CPU_INT, [source](uint32_t cpu_irq) {
+        return irq_register(source, cpu_irq, ::task_irq_handler,
+                            reinterpret_cast<void *>(static_cast<uintptr_t>(source)), 0u, true,
+                            c6::TASK_IRQ_PRIORITY);
+      });
+  if (line < 0) return false;
+  ::task_irq_line[source] = static_cast<uint8_t>(line);
+  task_irq_mask(source);
+  return true;
+}
+void task_irq_detach(uint32_t source) {
+  if (source >= c6::PERIPHERAL_SOURCES || ::task_irq_line[source] == 0) return;
+  (void)irq_unregister(source, ::task_irq_line[source], ::task_irq_handler,
+                       reinterpret_cast<void *>(static_cast<uintptr_t>(source)));
+  ::task_irq_line[source] = 0;
+}
+[[gnu::noinline]] void task_irq_mask(uint32_t source) {
+  if (source >= c6::PERIPHERAL_SOURCES || ::task_irq_line[source] == 0) return;
+  ::task_mmio m;
+  task_port::plic_mask(m, ::task_irq_line[source]);
+}
+[[gnu::noinline]] void task_irq_unmask(uint32_t source) {
+  if (source >= c6::PERIPHERAL_SOURCES || ::task_irq_line[source] == 0) return;
+  ::task_mmio m;
+  task_port::plic_unmask(m, ::task_irq_line[source]);
+}
+void task_irq_clear_pending(uint32_t source) {
+  if (source >= c6::PERIPHERAL_SOURCES || ::task_irq_line[source] == 0) return;
+  ::plic_pulse_clear(1u << ::task_irq_line[source]);
+}
 size_t irq_snapshot(irq_dispatch_snapshot *out, size_t capacity) {
   size_t count = 0;
   for (size_t i = 0; i < 24; ++i) {
@@ -1306,10 +1391,9 @@ uint32_t plic_vector_mode::timer_remaining(bool &wrapped) {
   return c6::remaining_ticks(armed_target, systimer_now(), wrapped);
 }
 void plic_vector_mode::pend_context_switch() {
-  // Only kernel code inside a trap may pend; the flag is consumed at trap exit.
-  if (shizuku_c6_trap_depth == 0) stop(0xE00A);
+  // Inside a trap the flag is consumed at trap exit; thread mode raises the task software interrupt.
   shizuku_c6_timer_diag[6] = shizuku_c6_timer_diag[6] + 1;
-  pend_flag = 1;
+  shizuku::chips::esp32_c6::task_port::pend(shizuku_c6_trap_depth, pend_flag, raise_task_pend);
 }
 void plic_vector_mode::enter_thread_mode(uintptr_t top, uintptr_t limit, void (*entry)()) {
   auto *context = kernel_instance.current_context();

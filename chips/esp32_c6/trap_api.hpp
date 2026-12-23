@@ -9,6 +9,13 @@ void install_traps();                    // mtvec / mscratch を設定 (M-only v
 void interrupt_init();                   // SYSTIMER -> PLIC -> mie の初期化
 [[noreturn]] void stop(uint32_t status); // 診断ステータスを残して停止
 uint64_t systimer_now();                 // SYSTIMER の現在値 (tick)
+// task の口 (board が kernel へ見せる)。どれも割り込み禁止の区間か trap の中で呼ぶ。
+void task_alarm(uint64_t deadline_us);   // 0 は取り消し
+bool task_irq_attach(uint32_t source);   // CPU 線を割り当てて塞いだ状態にする
+void task_irq_detach(uint32_t source);
+void task_irq_mask(uint32_t source);
+void task_irq_unmask(uint32_t source);
+void task_irq_clear_pending(uint32_t source);
 using irq_handler_t = void (*)(void *);
 struct irq_dispatch_snapshot { uint32_t source; uint32_t dispatch_count; };
 size_t irq_snapshot(irq_dispatch_snapshot *out, size_t capacity);

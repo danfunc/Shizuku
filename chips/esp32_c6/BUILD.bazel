@@ -39,6 +39,7 @@ cc_library(
         "selftest_record.h",
         "stop_capture.hpp",
         "systimer.hpp",
+        "task_port.hpp",
         "trap_api.hpp",
     ],
     defines = select({
