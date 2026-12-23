@@ -1326,20 +1326,24 @@ void a_preempted_exiting_borrower_returns_to_its_lender() {
   std::printf("  a preempted exiting borrower returns to its lender: PASS\n");
 }
 
-// 代理の相手の根が fault しても、代理の印は残らない。
+// 代理で走っている借り手が fault しても代理は終わり、頼んだ側へ戻る (貸し手は代理を継がない)。
 void a_fault_ends_the_donation() {
   reset();
   create_task(1, 11);
   ready_task(1);
+  (void)run_for(12, 100000);
   create_task(5, 13);
   ready_task(5);
-  (void)primitive_from_current(primitive::DONATE, 11);
-  assert(current() == 11);
-  kernel_instance.fault_dispatch(context(11));
-  assert(current() == 13 && task_access::donations() == 0 && task_access::queue(5).donate == 0);
-  kernel_instance.terminate(13);
+  (void)primitive_from_current(primitive::DONATE, 12);
+  assert(current() == 12);
+  kernel_instance.fault_dispatch(context(12));
   pendsv();
-  assert(priority() == 0 && current() == 0);
+  assert(current() == 13 && task_access::donations() == 0 && task_access::queue(5).donate == 0);
+  assert(wait_irq() == NONE);
+  assert(current() == 11);
+  kernel_instance.terminate(11);
+  pendsv();
+  kernel_instance.terminate(13);
   std::printf("  a fault in the proxy ends the donation: PASS\n");
 }
 
