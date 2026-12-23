@@ -494,6 +494,7 @@ cc_library(
         "source/selftest/rp2350_svc_inline_cnt.cpp",
         "source/selftest/register_leak_test.cpp",
         "source/selftest/fpca_reset_test.cpp",
+        "source/selftest/window_switch_stress.cpp",
     ] + select({
         # mailbox_switch は DWT CYCCNT (cycle_counter_read) を使う。RP2040 (armv6m) には無いので入れない。
         "//configs:rp2040": [],
@@ -505,7 +506,18 @@ cc_library(
     visibility = ["//visibility:public"],
     # flash_stream はカーネルの stream と flash_ops / flash_map を直接試す (FlashFS は使わない)。
     # stress はオブジェクト (peripherals) を相手に試す。
-    deps = [
+    local_defines = select({
+        "//configs:window_switch_stress_enabled": ["SHIZUKU_WINDOW_SWITCH_STRESS=1"],
+        "//conditions:default": [],
+    }),
+    deps = select({
+        "//configs:window_switch_stress_enabled": [
+            "@pico-sdk//src/rp2_common/hardware_irq",
+            "@pico-sdk//src/rp2_common/hardware_pwm",
+            "@pico-sdk//src/rp2_common/pico_platform_sections",
+        ],
+        "//conditions:default": [],
+    }) + [
         ":kernel_object",
         "//modules/led_blink:led_blink",
         "//modules/pico_sdk_support/objects:flash_layout",

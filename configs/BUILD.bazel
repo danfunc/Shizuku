@@ -197,6 +197,21 @@ selects.config_setting_group(
     match_all = [":rp2350", ":rp2350_kernel_lto_flag_on"],
     visibility = ["//visibility:public"],
 )
+# 窓の切替えの実機負荷試験 (source/selftest/window_switch_stress.cpp)。既定は無し。RP2350 だけ。
+bool_flag(
+    name = "window_switch_stress",
+    build_setting_default = False,
+    visibility = ["//visibility:public"],
+)
+config_setting(
+    name = "window_switch_stress_flag_on",
+    flag_values = {":window_switch_stress": "True"},
+)
+selects.config_setting_group(
+    name = "window_switch_stress_enabled",
+    match_all = [":rp2350", ":window_switch_stress_flag_on"],
+    visibility = ["//visibility:public"],
+)
 # Diagnostic probes are independently opt-in, and only apply to RP2350.
 bool_flag(
     name = "rp2350_xip_cost_probe",

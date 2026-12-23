@@ -105,6 +105,9 @@ cc_binary(
         "//configs:flashfs_only_selftest": ["SHIZUKU_FLASHFS_ONLY=1"],
         "//conditions:default": [],
     }) + select({
+        "//configs:window_switch_stress_enabled": ["SHIZUKU_WINDOW_SWITCH_STRESS=1"],
+        "//conditions:default": [],
+    }) + select({
         ":skip_selftest": ["SHIZUKU_SKIP_SELFTEST=1"],
         "//conditions:default": [],
     }) + select({
