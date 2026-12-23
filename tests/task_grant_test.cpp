@@ -30,6 +30,19 @@ uint64_t g_alarm = 0;   // 載っているアラーム (0 = 無し)
 bool g_has_alarm = true;
 uint32_t g_alarm_writes = 0;  // アラームへ時刻を書いた回数
 uint32_t g_kicked = 0;        // 別コアへ知らせた先の bit
+void (*g_remaining_hook)() = nullptr;  // 残りを読んだ直後 (カーネルが使う前) に割り込みを入れる
+void (*g_oneshot_hook)() = nullptr;    // 装填する直前 (前の刻みがまだ動いている) に割り込みを入れる
+
+// 乱択試験の機械 (下の「割り込みの模型」)。nullptr なら上の単純な偽物を使う。
+struct machine;
+machine *g_machine = nullptr;
+void machine_point();
+void machine_oneshot(uint32_t cycles);
+void machine_cancel();
+uint32_t machine_remaining(bool &wrapped);
+void machine_pend();
+void machine_alarm(uint64_t deadline_us);
+uint64_t machine_time_us();
 }  // namespace
 uint32_t shizuku_test_core = 0;
 void (*shizuku_test_migrate)() = nullptr;
@@ -50,6 +63,7 @@ extern "C" void shizuku_rv32_return_stub() {}
 bool task_test_has_alarm() { return g_has_alarm; }
 void task_test_kick(uint32_t core) { g_kicked |= 1u << core; }
 void task_test_alarm(uint64_t deadline_us) {
+  if (g_machine) return machine_alarm(deadline_us);
   g_alarm = deadline_us;
   ++g_alarm_writes;
 }
@@ -74,7 +88,7 @@ int esp32_c6::dma_claim() { std::abort(); }
 void esp32_c6::dma_copy(int, const void *, void *, uint32_t) { std::abort(); }
 bool esp32_c6::dma_busy(int) { std::abort(); }
 void esp32_c6::dma_release(int) { std::abort(); }
-uint64_t esp32_c6::time_us() { return g_now; }
+uint64_t esp32_c6::time_us() { return g_machine ? machine_time_us() : g_now; }
 uint32_t esp32_c6::cycles_per_us() { return 1; }
 }  // namespace shizuku::boards
 
@@ -100,10 +114,25 @@ uint32_t plic_vector_mode::debug_reason_take() { return 0; }
 uint32_t plic_vector_mode::fault_status() { return 0; }
 void plic_vector_mode::fault_status_clear() {}
 uintptr_t plic_vector_mode::fault_address() { return 0; }
-void plic_vector_mode::timer_oneshot(unsigned int cycles) { g_armed = g_left = cycles; }
-uint32_t plic_vector_mode::timer_remaining(bool &) { return g_left; }
-void plic_vector_mode::timer_cancel() { g_armed = g_left = 0; }
-void plic_vector_mode::pend_context_switch() { ++g_pended; }
+void plic_vector_mode::timer_oneshot(unsigned int cycles) {
+  if (g_machine) return machine_oneshot(cycles);
+  if (g_oneshot_hook) g_oneshot_hook();
+  g_armed = g_left = cycles;
+}
+uint32_t plic_vector_mode::timer_remaining(bool &wrapped) {
+  if (g_machine) return machine_remaining(wrapped);
+  const uint32_t left = g_left;
+  if (g_remaining_hook) g_remaining_hook();
+  return left;
+}
+void plic_vector_mode::timer_cancel() {
+  if (g_machine) return machine_cancel();
+  g_armed = g_left = 0;
+}
+void plic_vector_mode::pend_context_switch() {
+  if (g_machine) return machine_pend();
+  ++g_pended;
+}
 template <>
 bool plic_vector_mode::faulted_in_thread_mode<shizuku::ARCH::context_t>(
     const shizuku::ARCH::context_t &) {
@@ -191,6 +220,9 @@ struct shizuku::selftest::task_test_access {
     return kernel_object_instance.create_receiver(priority, cap, period, error);
   }
   static uint32_t donations() { return kernel_instance.m_donations[0]; }
+  static uint32_t donor() { return kernel_instance.m_donor[0]; }
+  static uint32_t armed() { return kernel_instance.m_armed[0]; }
+  static bool requested() { return kernel_instance.m_task_requests[0] != 0; }
   static KERNEL::irq_source &source(uint32_t id) { return kernel_instance.m_sources[0][id]; }
   static KERNEL::task_queue &queue(uint32_t priority) { return kernel_instance.m_queue[0][priority]; }
   static bool create_receiver(uint32_t priority, object_error &error) {
@@ -1505,6 +1537,433 @@ void a_failed_creation_leaves_nothing() {
   std::printf("  a failed task creation leaves nothing behind: PASS\n");
 }
 
+// ---- 割り込みの重なり -----------------------------------------------------------
+// 上限を使い切った task の代理でも、今の task がそのまま最高なら、時計を引く側を移して止まる。
+// 移さないと、次の補充まで下限の刻み (100) で SysTick と PendSV が回り続ける。
+void an_exhausted_donor_hands_over_the_clock(uint32_t low) {
+  reset();
+  const uint32_t holder = 11;
+  if (low != 0) {
+    create_task(low, holder);
+    ready_task(low);
+  } else {
+    switch_to(holder);  // 優先度 0 の task の借り手
+  }
+  create_capped_task(5, 12, 1000, 1000000);
+  (void)primitive_from_current(primitive::DONATE, holder);
+  assert(current() == holder && task_access::donor() == 5);
+  run(1000);
+  assert(current() == holder && task_of(5).left == 0);
+  assert(task_access::donor() == low);
+  assert(g_armed == 0);  // 引く相手が居ないので刻まない
+  // 補充されたら、また頼んだ側の上限で走る。
+  alarm_at(g_alarm);
+  assert(current() == holder && task_access::donor() == 5 && g_armed == 1000);
+  yield();
+  assert(current() == 12 && task_access::donations() == 0);
+  kernel_instance.terminate(12);
+  pendsv();
+  assert(current() == holder);
+  if (low != 0) {
+    kernel_instance.terminate(holder);
+    pendsv();
+  } else {
+    yield();
+  }
+  std::printf("  an exhausted donor does not keep ticking (owner priority %u): PASS\n", low);
+}
+
+// 刻みを撃ち切る SysTick。割り込みを塞いでいる間は入らない。
+uint32_t g_hook_fired = 0;
+void expire_now() {
+  if (shizuku_test_masked || g_armed == 0) return;
+  g_remaining_hook = g_oneshot_hook = nullptr;
+  ++g_hook_fired;
+  g_left = 0;
+  kernel_instance.timer_expired();
+}
+// PendSV が残りを読んでから引くまでに SysTick が入っても、走った分だけをちょうど 1 度引く。
+void a_tick_inside_the_charge_is_charged_once() {
+  reset();
+  create_capped_task(3, 10, 30000, 1000);
+  g_left = 200;  // 29800 走った
+  g_hook_fired = 0;
+  g_remaining_hook = expire_now;
+  pendsv();
+  g_remaining_hook = nullptr;
+  // SysTick が入ったなら 30000 走り切っている。引いた分を戻していないこと。
+  assert(task_of(3).left == (g_hook_fired != 0 ? 0 : 200));
+  if (g_hook_fired == 0) run(200);
+  assert(current() == 0 && task_of(3).left == 0);
+  std::printf("  a tick inside the charge is charged once: PASS\n");
+}
+// 装填の途中 (大きさを書いた後、タイマを動かす前) に前の刻みが切れても、新しい刻みを丸ごと引かない。
+void a_tick_inside_the_arming_does_not_charge_the_new_chunk() {
+  reset();
+  create_capped_task(3, 10, 30000, 1000);
+  g_left = 20;
+  g_now = 2000;  // 周期の頭: 補充して 30000 を張り直す所
+  g_oneshot_hook = expire_now;
+  pendsv();
+  g_oneshot_hook = nullptr;
+  assert(current() == 10 && task_of(3).left == 30000);
+  assert(g_armed == 30000);
+  run(30000);
+  assert(current() == 0 && task_of(3).left == 0);
+  std::printf("  a tick inside the arming does not charge the new chunk: PASS\n");
+}
+
+// 切替えを見送って見直しの刻みを張った直後に、溜まっていた前の刻みの SysTick が入る。走っていない分は引かない。
+void a_late_tick_does_not_charge_the_time_not_run() {
+  reset();
+  create_capped_task(3, 10, 30000, 1000);
+  set_kind(10, object_kind::HANDLER);
+  run(30000);  // 使い切り。HANDLER の中なので見送る
+  assert(current() == 10 && task_of(3).left == 0 && g_armed != 0);
+  g_left -= 5;
+  kernel_instance.timer_expired();
+  pendsv();
+  assert(current() == 10 && task_of(3).left == -5);
+  set_kind(10, object_kind::PLAIN);
+  pendsv();
+  assert(current() == 0);
+  std::printf("  a late tick does not charge the time not run: PASS\n");
+}
+
+// ---- 割り込みの模型 (乱択) -------------------------------------------------------
+// RP2350 の優先度の順 (スレッド < PendSV < アラーム < SysTick < SVC) と時間を模し、カーネルが時計・タイマ・
+// アラーム・割り込み禁止に触るたびに時間を進めて、上の例外を割り込ませる。貸し借りの SVC は実機と同じく
+// PendSV の中で行う (だから SysTick が割り込める)。
+struct machine {
+  static constexpr uint32_t CYCLES_PER_US = 150;
+  enum level_t { THREAD, PENDSV, ALARM, SYSTICK, SVC };
+  uint64_t seed, rng, t = 1000 * CYCLES_PER_US;
+  uint32_t step = 0;
+  int level = THREAD;
+  bool tick_on = false, tick_flag = false, tick_pended = false;
+  uint32_t reload = 0;
+  uint64_t wrap_at = 0;
+  bool alarm_on = false, alarm_pended = false, pendsv_pended = false;
+  uint64_t alarm_us = 0;  // TIMER1 の時刻
+  uint32_t phase = 0;     // TIMER0 と TIMER1 の刻みのずれ [クロック]
+  void (*replay)() = nullptr;
+  uint32_t entries = 0, points = 0;  // スレッドへ戻らずに入った例外 / 1 つの例外の中の通過点
+  uint64_t handlers = 0;
+
+  explicit machine(uint64_t s) : seed(s), rng(s * 0x9E3779B97F4A7C15ull + 1) { phase = below(CYCLES_PER_US); }
+  uint32_t below(uint32_t n) {
+    rng ^= rng << 13, rng ^= rng >> 7, rng ^= rng << 17;
+    return (uint32_t)((rng >> 16) % n);
+  }
+  [[noreturn]] void fail(const char *what) {
+    std::printf("FAIL seed=%llu step=%u: %s\n  prio=%u donor=%u current=%u armed=%u entries=%u\n",
+                (unsigned long long)seed, step, what, priority(), task_access::donor(), current(),
+                task_access::armed(), entries);
+    for (uint32_t p = 1; p < 8; ++p)
+      std::printf("  task %u: flags=%u cap=%u left=%d donate=%u\n", p, task_of(p).flags, task_of(p).cap,
+                  task_of(p).left, task_access::queue(p).donate);
+    std::fflush(stdout);
+    std::abort();
+  }
+  void need(bool ok, const char *what) {
+    if (!ok) fail(what);
+  }
+  uint64_t timer1() const { return (t + phase) / CYCLES_PER_US; }
+  void advance(uint64_t cycles) {
+    t += cycles;
+    while (tick_on && t >= wrap_at) {
+      tick_flag = tick_pended = true;
+      wrap_at += reload + 1ull;
+    }
+    if (alarm_on && timer1() >= alarm_us) {
+      alarm_on = false;
+      alarm_pended = true;
+    }
+  }
+  bool deliverable(int l) const {
+    return !shizuku_test_masked &&
+           ((tick_pended && l < SYSTICK) || (alarm_pended && l < ALARM) || (pendsv_pended && l < PENDSV));
+  }
+  void take() {
+    while (deliverable(level)) {
+      const int was = level;
+      const uint32_t outer = points;
+      points = 0;
+      ++handlers;
+      if (was == THREAD) need(++entries < 40, "exceptions never return to the thread");
+      if (tick_pended && was < SYSTICK) {
+        level = SYSTICK, tick_pended = false;
+        advance(20 + below(60));
+        kernel_instance.timer_expired();
+      } else if (alarm_pended && was < ALARM) {
+        level = ALARM, alarm_pended = false;
+        advance(20 + below(60));
+        kernel_instance.task_alarm_fired();
+      } else {
+        level = PENDSV, pendsv_pended = false;
+        advance(40 + below(80));
+        point();
+        if (auto *const f = replay) {
+          replay = nullptr;
+          f();
+        }
+        pendsv();
+        point();
+      }
+      level = was, points = outer;
+    }
+  }
+  void point() {
+    need(++points < 5000, "a handler does not finish");
+    advance(1 + below(below(8) == 0 ? 120 : 12));
+    take();
+  }
+  // スレッドが cycles だけ走る。取り上げられたら戻る。
+  void compute(uint32_t cycles) {
+    const uint32_t self = current(), prio = priority();
+    const uint64_t end = t + cycles;
+    while (t < end && current() == self && priority() == prio) {
+      uint64_t next = end;
+      if (tick_on && wrap_at < next) next = wrap_at;
+      if (alarm_on && alarm_us * CYCLES_PER_US - phase < next) next = alarm_us * CYCLES_PER_US - phase;
+      advance(next > t ? next - t : 1);
+      settle();
+    }
+  }
+  void settle() {
+    entries = 0;
+    take();
+  }
+};
+void machine_point() {
+  if (g_machine->level != machine::THREAD) g_machine->point();
+}
+void machine_oneshot(uint32_t cycles) {
+  auto &m = *g_machine;
+  machine_point();
+  m.tick_on = true, m.tick_flag = false, m.reload = cycles, m.wrap_at = m.t + cycles + 1;
+  machine_point();
+}
+void machine_cancel() {
+  machine_point();
+  g_machine->tick_on = false;
+  machine_point();
+}
+uint32_t machine_remaining(bool &wrapped) {
+  auto &m = *g_machine;
+  machine_point();
+  const bool on = m.tick_on;
+  wrapped = on && m.tick_flag;
+  m.tick_flag = false;  // CSR を読むと落ちる
+  machine_point();
+  const uint32_t left = on ? (uint32_t)(m.wrap_at - m.t) % (m.reload + 1u) : 0;
+  machine_point();
+  return left;
+}
+void machine_pend() {
+  g_machine->pendsv_pended = true;
+  machine_point();
+}
+void machine_alarm(uint64_t deadline_us) {
+  auto &m = *g_machine;
+  machine_point();
+  if (deadline_us == 0) {
+    m.alarm_on = false;
+    return;
+  }
+  const uint64_t now = m.t / machine::CYCLES_PER_US;
+  m.alarm_us = m.timer1() + (deadline_us > now ? deadline_us - now : 0);
+  m.alarm_on = true;  // 書く間に通り過ぎた分は advance がその場で立てる
+  machine_point();
+}
+uint64_t machine_time_us() {
+  machine_point();
+  return g_machine->t / machine::CYCLES_PER_US;
+}
+
+// 乱択の動き。SVC の引数は大域で渡す。
+uint32_t g_svc_number, g_svc_a1, g_svc_a2;
+bool g_svc_primitive;
+void replay_svc() {
+  if (g_svc_primitive)
+    (void)primitive_from_current((primitive)g_svc_number, g_svc_a1, g_svc_a2);
+  else
+    trap(g_svc_number, g_svc_a1, g_svc_a2);
+}
+void model_svc(bool is_primitive, uint32_t number, uint32_t a1 = 0, uint32_t a2 = 0) {
+  auto &m = *g_machine;
+  g_svc_primitive = is_primitive, g_svc_number = number, g_svc_a1 = a1, g_svc_a2 = a2;
+  m.replay = replay_svc;
+  m.pendsv_pended = true;
+  m.settle();
+}
+void respawn(uint32_t index) {
+  kernel_instance.release(index);
+  KERNEL::spawn_request request{};
+  request.entry_pc = 0x42050000u;
+  request.stack_base = (uintptr_t)stacks[index];
+  request.stack_bytes = sizeof(stacks[index]);
+  request.object_id = APP;
+  request.parent_handler_object = KOBJ;
+  request.parent_handler_entry = HANDLER_ENTRY;
+  request.ledger = ledgers[index];
+  request.ledger_capacity = 8;
+  assert(kernel_instance.spawn(request).thread == index);
+}
+
+constexpr uint32_t ROOTS = 7;  // task p の根はスレッド p。8 以降は借り手
+int64_t effective_left(const machine &m, uint32_t prio) {  // まだ引いていない分も引いた残り
+  int64_t left = task_of(prio).left;
+  if (task_access::donor() == prio && task_access::armed() != 0) {
+    const int64_t rest = m.tick_on && !m.tick_flag ? (int64_t)(m.wrap_at - m.t) : 0;
+    const int64_t ran = (int64_t)task_access::armed() - rest;
+    left -= ran > 0 ? ran : 0;
+  }
+  return left;
+}
+void check_settled(machine &m) {
+  m.need(!m.deliverable(machine::THREAD), "an exception is left pending");
+  const auto runnable = [](uint32_t p) {
+    const auto &task = task_of(p);
+    const uint8_t want = KERNEL::TASK_CREATED | KERNEL::TASK_READY;
+    return (task.flags & (want | KERNEL::TASK_HELD)) == want && !KERNEL::task_throttled(task);
+  };
+  // 選んだ後の締めで使い切ることがある。下限の刻み 1 つで必ず取り上げる (それより長く続けば下で落ちる)。
+  if (KERNEL::task_throttled(task_of(task_access::donor()))) {
+    m.need(m.tick_on && task_access::armed() <= shizuku::ARCH::TIMER_MIN_CYCLES,
+           "an exhausted payer keeps the core");
+    m.compute(shizuku::ARCH::TIMER_MIN_CYCLES + 1);
+  }
+  uint32_t best = 7;
+  while (best != 0 && !runnable(best)) --best;
+  uint32_t donee = best;
+  for (uint32_t i = 0; i < 8 && task_access::queue(donee).donate != 0; ++i)
+    donee = task_access::queue(donee).donate - 1u;
+  m.need(priority() == donee, "the highest runnable task is not on the core");
+  m.need(task_access::donor() == best, "the wrong task pays for the time");
+  m.need(state(current()) == state_t::RUNNING, "the current thread is not running");
+  if (task_of(best).cap != 0) m.need(m.tick_on, "a capped payer runs without a timer");
+}
+
+uint64_t random_interrupts(uint64_t seed, uint32_t steps) {
+  reset();
+  machine m(seed);
+  g_machine = &m;
+  shizuku_test_unmasked = machine_point;
+  for (m.step = 0; m.step < steps; ++m.step) {
+    // 終わった根は作り直す。
+    for (uint32_t p = 1; p <= ROOTS; ++p)
+      if ((task_of(p).flags & KERNEL::TASK_CREATED) == 0 && m.below(4) == 0) {
+        if (state(p) == state_t::TERMINATED) {
+          m.need(kernel_instance.thread_off_cpu(p), "a finished root is still owned");
+          respawn(p);
+        }
+        m.need(kernel_instance.task_create(p, p) == kernel_error::OK, "task_create");
+        if (m.below(2) == 0)
+          m.need(kernel_instance.task_set_limit(p, 200 + m.below(60000), 50 + m.below(1000)) ==
+                     kernel_error::OK, "task_set_limit");
+        kernel_instance.task_ready(p);
+        m.settle();
+        check_settled(m);
+      }
+    int64_t before[8];
+    uint64_t refill[8];
+    uint32_t cap[8];
+    for (uint32_t p = 1; p < 8; ++p)
+      before[p] = effective_left(m, p), refill[p] = task_of(p).replenish_us, cap[p] = task_of(p).cap;
+    const uint64_t t0 = m.t;
+
+    const uint32_t self = current(), prio = priority();
+    const bool lent = kernel_instance.grant_active();
+    switch (m.below(12)) {
+    case 0: case 1:
+      if (prio != 0 && !lent) {
+        kernel_instance.task_sleep(m.t / machine::CYCLES_PER_US + m.below(400));
+        m.settle();
+      }
+      break;
+    case 2: {  // どれかを起こす (NOTIFY や別の task からの起こし)
+      kernel_instance.task_ready(1 + m.below(ROOTS));
+      m.settle();
+      break;
+    }
+    case 3: case 4:
+      model_svc(false, (uint32_t)object_api::RUN_FOR, 8 + m.below(24), 100 + m.below(40000));
+      break;
+    case 5:
+      model_svc(true, (uint32_t)primitive::SWITCH, 8 + m.below(24));
+      break;
+    case 6: case 7:
+      if (lent || prio != 0) model_svc(false, (uint32_t)object_api::YIELD);
+      break;
+    case 8:
+      model_svc(true, (uint32_t)primitive::DONATE, m.below(32));
+      break;
+    case 9:  // 共有表の錠
+      kernel_object_instance.table_lock();
+      m.compute(m.below(20000));
+      m.need(current() == self && priority() == prio, "switched while the table lock is held");
+      kernel_object_instance.table_unlock();
+      m.settle();
+      break;
+    case 10:  // HANDLER の中
+      set_kind(self, object_kind::HANDLER);
+      m.compute(m.below(20000));
+      m.need(current() == self && priority() == prio, "switched inside a handler");
+      set_kind(self, object_kind::PLAIN);
+      m.compute(20000);  // 見直しは 8192 クロックごと
+      break;
+    case 11:
+      if (prio != 0 && !lent && m.below(4) == 0) {  // 根が終わる (exit_thread と同じ順)
+        kernel_instance.terminate(self);
+        m.settle();
+        if (current() == self) model_svc(true, (uint32_t)primitive::YIELD);
+        if (current() == self && priority() == prio) {
+          m.pendsv_pended = true;
+          m.settle();
+        }
+        m.need(current() != self && state(self) == state_t::TERMINATED, "a finished root is still running");
+      }
+      break;
+    }
+    if (m.below(3) != 0) m.compute(m.below(m.below(4) == 0 ? 90000 : 3000));
+    check_settled(m);
+    // 引いた量は、経った時間を超えない (周期をまたいだら、またぐ前の超過だけを持ち越す)。
+    const int64_t spent = (int64_t)(m.t - t0) + 4;
+    for (uint32_t p = 1; p < 8; ++p) {
+      if (cap[p] == 0 || task_of(p).cap != cap[p]) continue;
+      const int64_t floor = task_of(p).replenish_us == refill[p]
+                                ? before[p] - spent
+                                : (int64_t)cap[p] + (before[p] - spent < 0 ? before[p] - spent : 0) - spent;
+      m.need(effective_left(m, p) >= floor, "a cap was charged for more than the time that passed");
+    }
+  }
+  g_machine = nullptr;
+  shizuku_test_unmasked = nullptr;
+  // 次の試験のために優先度 0 の起点へ戻す。
+  g_left = g_armed = 0;
+  for (uint32_t p = 1; p <= ROOTS; ++p) {
+    task_of(p).flags = 0;
+    task_access::queue(p).donate = 0;
+  }
+  task_access::queue(0).donate = 0;
+  while (priority() != 0) {
+    kernel_instance.task_alarm_fired();
+    pendsv();
+  }
+  while (kernel_instance.grant_active()) yield();
+  return m.handlers;
+}
+void random_interrupt_schedules() {
+  uint64_t handlers = 0;
+  const char *const one = std::getenv("TASK_SEED");
+  const uint64_t first = one ? std::strtoull(one, nullptr, 10) : 1, last = one ? first : 1500;
+  for (uint64_t seed = first; seed <= last; ++seed) handlers += random_interrupts(seed, 1000);
+  assert(handlers > 100000 || one);  // 割り込みが実際に入っている
+  std::printf("  random interrupt schedules (seeds %llu..%llu, %llu exceptions): PASS\n",
+              (unsigned long long)first, (unsigned long long)last, (unsigned long long)handlers);
+}
+
 #if defined(SHIZUKU_TASK_SMP)
 // 受付は task の根になるまで READY にならない (別のコアが走らせない)。
 bool g_receiver_was_ready = false;
@@ -1617,6 +2076,12 @@ int main() {
   a_proxy_that_exits_is_not_resumed(true);
   a_preempted_exiting_borrower_returns_to_its_lender();
   a_fault_ends_the_donation();
+  an_exhausted_donor_hands_over_the_clock(0);
+  an_exhausted_donor_hands_over_the_clock(1);
+  a_tick_inside_the_charge_is_charged_once();
+  a_tick_inside_the_arming_does_not_charge_the_new_chunk();
+  a_late_tick_does_not_charge_the_time_not_run();
+  random_interrupt_schedules();
 #if defined(SHIZUKU_TASK_SMP)
   notify_from_the_other_core_is_refused();
   per_core_reads_survive_migration();
