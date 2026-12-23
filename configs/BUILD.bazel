@@ -212,6 +212,21 @@ selects.config_setting_group(
     match_all = [":rp2350", ":window_switch_stress_flag_on"],
     visibility = ["//visibility:public"],
 )
+# task と横取りの実機試験 (source/selftest/task_stress.cpp)。既定は無し。RP2350 だけ。
+bool_flag(
+    name = "task_selftest",
+    build_setting_default = False,
+    visibility = ["//visibility:public"],
+)
+config_setting(
+    name = "task_selftest_flag_on",
+    flag_values = {":task_selftest": "True"},
+)
+selects.config_setting_group(
+    name = "task_selftest_enabled",
+    match_all = [":rp2350", ":task_selftest_flag_on"],
+    visibility = ["//visibility:public"],
+)
 # Diagnostic probes are independently opt-in, and only apply to RP2350.
 bool_flag(
     name = "rp2350_xip_cost_probe",

@@ -263,6 +263,9 @@ void shizuku::app_entry() {
 #if defined(SHIZUKU_WINDOW_SWITCH_STRESS) && SHIZUKU_WINDOW_SWITCH_STRESS
   shizuku::selftest::window_switch_stress();
 #endif
+#if defined(SHIZUKU_TASK_SELFTEST) && SHIZUKU_TASK_SELFTEST
+  shizuku::selftest::task_selftest();
+#endif
   const uint32_t blink_thread = shizuku::selftest::stress_launch();
   APP_PROG(64);
 #if defined(SHIZUKU_RP2040) && defined(SHIZUKU_BOOT_STAGE_TRACE) && SHIZUKU_BOOT_STAGE_TRACE > 0

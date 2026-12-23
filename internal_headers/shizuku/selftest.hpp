@@ -93,6 +93,8 @@ void debug_ladder();
 // 戻り = blink (LED を叩く周期スレッド) のスレッド番号。
 // //configs:window_switch_stress=true のときだけ定義がある (window_switch_stress.cpp)。
 void window_switch_stress();
+// //configs:task_selftest=true のときだけ定義がある (task_stress.cpp)。
+void task_selftest();
 uint32_t stress_launch();
 
 } // namespace selftest

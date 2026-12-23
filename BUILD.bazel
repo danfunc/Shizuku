@@ -507,6 +507,7 @@ cc_library(
         "source/selftest/register_leak_test.cpp",
         "source/selftest/fpca_reset_test.cpp",
         "source/selftest/window_switch_stress.cpp",
+        "source/selftest/task_stress.cpp",
     ] + select({
         # mailbox_switch は DWT CYCCNT (cycle_counter_read) を使う。RP2040 (armv6m) には無いので入れない。
         "//configs:rp2040": [],
@@ -520,6 +521,9 @@ cc_library(
     # stress はオブジェクト (peripherals) を相手に試す。
     local_defines = select({
         "//configs:window_switch_stress_enabled": ["SHIZUKU_WINDOW_SWITCH_STRESS=1"],
+        "//conditions:default": [],
+    }) + select({
+        "//configs:task_selftest_enabled": ["SHIZUKU_TASK_SELFTEST=1"],
         "//conditions:default": [],
     }),
     deps = select({
