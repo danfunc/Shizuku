@@ -4,6 +4,7 @@
 #include <cstdint>
 #include "shizuku/object_api.hpp"
 #include "arch/ppb.hpp"
+#include "arch/armv8m/mpu_switch_asm.hpp"
 #include "shizuku/concepts/arch.hpp"
 #include "shizuku/kernel_abi.hpp"
 #include "shizuku/hot.hpp"
@@ -1021,21 +1022,12 @@ private:
     if (region_matches(shadow, rbar, rlar)) return false;
     // Each MPU register store is counted where it is executed (not from a per-call constant).
     auto &pair = ppb::mpu->region_alias[index - DYNAMIC_REGION_BASE];
-    if (rlar != 0) {
-      pair.rbar = rbar;
+    armv8m_detail::write_region_pair(pair, rbar, rlar, [core] {
+      (void)core;
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
       svc_inline_cnt::count_mpu_writes(core, 1u);
 #endif
-      pair.rlar = rlar;
-#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
-      svc_inline_cnt::count_mpu_writes(core, 1u);
-#endif
-    } else {
-      pair.rlar = 0;
-#if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
-      svc_inline_cnt::count_mpu_writes(core, 1u);
-#endif
-    }
+    });
     const auto want = canonical_region(rbar, rlar);
     shadow.rbar = want.rbar;
     shadow.rlar = want.rlar;
@@ -1084,7 +1076,7 @@ public:
                           stack_rlar, image.data.rbar, image.data.rlar, image.mmio.rbar,
                           image.mmio.rlar, grant.rbar, grant.rlar, epoch);
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
-    svc_inline_cnt::count_mpu_writes(core_index, 8u);
+    svc_inline_cnt::count_mpu_writes(core_index, 12u);
 #endif
     asm volatile("dsb" ::: "memory");
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
@@ -1163,15 +1155,7 @@ public:
     register uint32_t w3 asm("r12");
     const uint32_t *words = &image.stack_rlar;
     volatile uint32_t *mpu = &ppb::mpu->region_alias[0].rbar;
-    asm volatile("ldm %[words]!, {r2, r3, r12}\n\t"
-                 "stm %[mpu]!, {r1, r2, r3, r12}\n\t"
-                 "stm %[shadow]!, {r1, r2, r3, r12}\n\t"
-                 "ldm %[words]!, {r1, r2, r3, r12}\n\t"
-                 "stm %[mpu], {r1, r2, r3, r12}\n\t"
-                 "stm %[shadow]!, {r1, r2, r3, r12}\n\t"
-                 "ldr r1, [%[words]]\n\t"
-                 "movs r2, #0\n\t"
-                 "stm %[shadow], {r1, r2}"
+    asm volatile(SHIZUKU_ARMV8M_RESTORE_WINDOWS_ASM
                  : "+r"(w0), "=&r"(w1), "=&r"(w2), "=&r"(w3), [words] "+&r"(words),
                    [mpu] "+&r"(mpu), [shadow] "+&r"(shadow)
                  :
@@ -1180,6 +1164,7 @@ public:
     const uint32_t words[10] = {stack_rbar,     image.stack_rlar, image.data_rbar, image.data_rlar,
                                 image.mmio_rbar, image.mmio_rlar, image.grant_rbar, image.grant_rlar,
                                 image.window_epoch, 0};
+    for (unsigned i = 0; i < 4; ++i) ppb::mpu->region_alias[i].rlar = 0;
     for (unsigned i = 0; i < 4; ++i) {
       ppb::mpu->region_alias[i].rbar = words[2 * i];
       ppb::mpu->region_alias[i].rlar = words[2 * i + 1];
@@ -1187,7 +1172,7 @@ public:
     for (unsigned i = 0; i < 10; ++i) shadow[i] = words[i];
 #endif
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
-    svc_inline_cnt::count_mpu_writes(core_index, 8u);
+    svc_inline_cnt::count_mpu_writes(core_index, 12u);
 #endif
     asm volatile("dsb" ::: "memory");
 #if SHIZUKU_RP2350_SVC_INLINE_CNT && defined(__ARM_ARCH_8M_MAIN__)
@@ -1214,17 +1199,15 @@ private:
     register uint32_t w7 asm("r12") = grant_rlar;
     register uint32_t w8 asm("lr") = epoch;
     // 影には 8 語に続けて resume_epoch と mpu_dirty = 0 も書く (DSB はこの後すぐ打つ)。
-    asm volatile("stm %[mpu], {r1-r7, r12}\n\t"
-                 "stm %[shadow]!, {r1-r7, r12, lr}\n\t"
-                 "movs r1, #0\n\t"
-                 "str r1, [%[shadow]]"
+    asm volatile(SHIZUKU_ARMV8M_WRITE_WINDOWS_ASM
                  : [shadow] "+&r"(shadow), "+r"(w0)
                  : [mpu] "r"(&ppb::mpu->region_alias[0]), "r"(w1), "r"(w2), "r"(w3), "r"(w4),
-                   "r"(w5), "r"(w6), "r"(w7), "r"(w8)
+                   "r"(w5), "r"(w6), "r"(w7), "r"(w8), [zero] "r"(0u)
                  : "memory");
 #else
     const uint32_t words[8] = {stack_rbar, stack_rlar, data_rbar, data_rlar,
                                mmio_rbar,  mmio_rlar,  grant_rbar, grant_rlar};
+    for (unsigned i = 0; i < 4; ++i) ppb::mpu->region_alias[i].rlar = 0;
     for (unsigned i = 0; i < 4; ++i) {
       ppb::mpu->region_alias[i].rbar = words[2 * i];
       ppb::mpu->region_alias[i].rlar = words[2 * i + 1];

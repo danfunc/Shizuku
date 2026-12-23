@@ -93,8 +93,9 @@ template <bool RefreshGrant = true, bool Measure = false, bool FromRecord = fals
              context->region_limit == 0) {
     sync = false;
   } else {
-    ARCH::apply_grant_window(context->region_base, context->region_limit, core);
+    // stack 窓を閉じてから貸与窓を開く (旧い stack 窓と新しい貸与窓を重ねない)。
     ARCH::apply_stack_window(ARCH::PRIVILEGED_STACK_RBAR, ARCH::PRIVILEGED_STACK_RLAR, core);
+    ARCH::apply_grant_window(context->region_base, context->region_limit, core);
   }
   // 入場・復帰で張った窓と、ここまでの貸与窓・stack 窓の書込みを、例外復帰の前に 1 度で待つ。
   if (sync)
