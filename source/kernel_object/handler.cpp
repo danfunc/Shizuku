@@ -179,6 +179,11 @@ static_assert(KERNEL::thread_record_bytes() * KERNEL_OBJECT::THREAD_COUNT +
 #if !defined(SHIZUKU_DESCRIPTOR_AUDIT)
 #define SHIZUKU_DESCRIPTOR_AUDIT 0
 #endif
+// 負荷試験の像だけの切り替え (監査は取消しを長くするので、切った像も流せるようにする)。
+#if SHIZUKU_REVOKE_STRESS && SHIZUKU_REVOKE_STRESS_NO_AUDIT
+#undef SHIZUKU_DESCRIPTOR_AUDIT
+#define SHIZUKU_DESCRIPTOR_AUDIT 0
+#endif
 template <> void KERNEL_OBJECT::audit_descriptors() const {
   if constexpr (DIRECT_DESCRIPTORS) {
 #if SHIZUKU_DESCRIPTOR_AUDIT
