@@ -86,7 +86,7 @@ void selftest_progress_panic_pump(uint32_t ms) {
   }
   printf("[SELFTEST_PROG] panic pump complete, resetting to BOOTSEL\n");
   fflush(stdout);
-  sleep_ms(100);
+  busy_wait_us_32(100000); // 例外の中の sleep は SDK が panic にする
   reset_usb_boot(0, 0);
 }
 } // namespace

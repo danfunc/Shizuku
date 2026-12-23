@@ -17,6 +17,7 @@
 #include "chips/rp2350/chip.hpp"
 #include "shizuku/kernel.hpp"
 #include "shizuku/objects/usb_cdc.hpp"
+#include "shizuku/panic_out.hpp"
 #include "tusb.h"
 
 // board は「どの ISA の上に居るか」を知っている層でもある (region を張る機構は
@@ -383,10 +384,12 @@ void rp2350_pico2::panic(const char *message) {
 //   バッファを溢れさせて先頭の行から捨てられる (実測で踏んだ: [PANIC] の
 //   ヘッダ行とメッセージが消え、後半のバックトレースだけ残った)。1 行ごとに
 //   吐き出させてから次を書く。
+//   sleep は使わない: 例外の中の sleep は SDK が panic にするので、panic が入れ子になる。
 void panic_diag_drain() {
   objects::usb_cdc_flush(0);
-  ::sleep_ms(2);
+  ::busy_wait_us_32(2000);
 }
+static panic_gate<ARCH_TYPE> g_panic_gate;
 
 // ★assert の本文を**必ず最後まで出す**。newlib の既定 __assert_func は
 //   fiprintf で一気に書いてから abort するので、CDC が満杯だと途中で捨てられ
@@ -441,6 +444,12 @@ extern "C" [[noreturn]] void shizuku_panic_dump(const char *fmt, ...) {
   asm volatile("mov %0, sp" : "=r"(entry_sp));
 
   const uint32_t core = shizuku::chips::rp2350::chip::core_id();
+  // 本文を出すのは最初の 1 回だけ。panic の中の panic と、後から panic したコアはここで止まる。
+  if (g_panic_gate.enter(core) != panic_gate<ARCH_TYPE>::entry::FIRST) {
+    ::save_and_disable_interrupts();
+    while (true) {
+    }
+  }
   // ★kernel_instance がまだ組み立てられていない起動の最初期でも呼ばれ得る。
   //   current_thread_id() は配列参照をしない (m_current[core] を読むだけ) ので、
   //   その段階で呼んでも安全。
@@ -491,7 +500,9 @@ extern "C" [[noreturn]] void shizuku_panic_dump(const char *fmt, ...) {
   //   のが筋 (I-9 / D12)。診断を出し切った**後で**試みる: 相手も一緒に壊れて
   //   応答が無ければここで戻ってこないが、それは「本当に相手も道連れで
   //   壊れている」という事実そのものなので、黙って動き続けるより正直。
-  rp2350_pico2::park_other_cores();
+  //   相手も panic して止まっているなら、止める依頼には永久に答えないので送らない。
+  if (!g_panic_gate.panicked(core ^ 1u))
+    rp2350_pico2::park_other_cores();
 
   rp2350_pico2::diag_printf(
       "[PANIC] halting (only USB-related IRQs stay enabled)\n");
