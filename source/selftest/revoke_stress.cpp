@@ -580,6 +580,13 @@ void stage(uint32_t id, const char *name) {
   g_stage = name;
   g_printed_at = 0;
   MAIL.stage = id;
+#if SHIZUKU_REVOKE_STRESS_MARKS
+  // 遅延を入れる段: 1 = 呼出しと取消しの競走 (A・B・書き手)、5 と 12 = 貸与窓と再開 (B・書き手)。
+  using namespace revoke_stress_marks;
+  delay_points = id == 1               ? DELAY_CALL | DELAY_RESUME | DELAY_WRITER
+                 : id == 5 || id == 12 ? DELAY_RESUME | DELAY_WRITER
+                                       : 0u;
+#endif
   step(0);
   mark(0);
 }
@@ -1385,6 +1392,7 @@ struct marks_t {
   uint32_t hit, miss, strict, skipped, shadow, expired, deferred;
   uint32_t restore_during, restore_stale_during, restore_stale_after, recompute_stale_during,
       recompute_stale_after;
+  uint32_t call_overlap, call_revoked_during, call_revoked_after, resume_overlap;
   uint32_t bad_core, bad_region, bad_rbar, bad_rlar, want_rbar, want_rlar;
 } g_marks;
 
@@ -1399,11 +1407,15 @@ void report_marks() {
         m.restore_stale_during += c.restore_stale_during,
         m.restore_stale_after += c.restore_stale_after,
         m.recompute_stale_during += c.recompute_stale_during,
-        m.recompute_stale_after += c.recompute_stale_after;
+        m.recompute_stale_after += c.recompute_stale_after,
+        m.resume_overlap += c.resume_overlap;
     if (c.shadow_mismatch)
       m.bad_core = core, m.bad_region = c.bad_region, m.bad_rbar = c.bad_rbar,
       m.bad_rlar = c.bad_rlar, m.want_rbar = c.want_rbar, m.want_rlar = c.want_rlar;
   }
+  for (const auto &c : revoke_stress_marks::calls)
+    m.call_overlap += c.call_overlap, m.call_revoked_during += c.call_revoked_during,
+        m.call_revoked_after += c.call_revoked_after;
   hit("marks: EXIT restored the saved image", m.hit);
   hit("marks: EXIT recomputed because the epoch moved", m.miss);
   hit("marks: MPU compared with published values", m.strict);
@@ -1413,6 +1425,10 @@ void report_marks() {
   zero("marks: EXIT restored a revoked window after the revoke returned", m.restore_stale_after);
   zero("marks: recompute programmed a revoked window after the revoke returned",
        m.recompute_stale_after);
+  zero("marks: call entered a callee revoked by a revoke that had returned", m.call_revoked_after);
+  // 遅延が狙った競合を一度も作っていなければ、上の判定は何も見ていない。
+  hit("marks: delayed call overlapped a revoke of what it had checked", m.call_overlap);
+  hit("marks: delayed resume overlapped a window change", m.resume_overlap);
   // 数が戻らないと以後は全部 during になり、上の 2 つが素通しになる。
   zero("marks: revoke in-flight count returned to zero", MAIL.inflight);
 #endif
@@ -1478,6 +1494,9 @@ void print_report() {
   REPORT("[STRESS] marks stale restore during=%lu after=%lu recompute during=%lu after=%lu\n",
          (ul)m.restore_stale_during, (ul)m.restore_stale_after, (ul)m.recompute_stale_during,
          (ul)m.recompute_stale_after);
+  REPORT("[STRESS] marks delayed call overlap=%lu during=%lu after=%lu resume overlap=%lu\n",
+         (ul)m.call_overlap, (ul)m.call_revoked_during, (ul)m.call_revoked_after,
+         (ul)m.resume_overlap);
   if (m.shadow)
     REPORT("[STRESS] marks core%lu region%lu hw=%08lx/%08lx shadow=%08lx/%08lx\n", (ul)m.bad_core,
            (ul)m.bad_region, (ul)m.bad_rbar, (ul)m.bad_rlar, (ul)m.want_rbar, (ul)m.want_rlar);

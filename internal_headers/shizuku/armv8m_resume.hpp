@@ -93,6 +93,9 @@ template <bool RefreshGrant = true, bool Measure = false, bool FromRecord = fals
     uint32_t stack_limit = thread.stack_rlar;
     if (thread.call_stack.depth != 0)
       stack_limit = ARCH::shrink_stack_limit(thread.stack_rlar, ARCH::record_return_sp(thread.call_stack.top));
+#if SHIZUKU_REVOKE_STRESS_MARKS
+    revoke_stress_marks::delay_resume(core.index()); // B 点
+#endif
     Arch::program_unprivileged_resume(core, thread.stack_rbar, stack_limit, object,
                                       context->region_base, context->region_limit);
 #if SHIZUKU_REVOKE_STRESS_MARKS

@@ -7,6 +7,9 @@
 #include "shizuku/object_api.hpp"
 #include "shizuku/sequence_snapshot.hpp"
 #include "shizuku/stream.hpp"
+#if SHIZUKU_REVOKE_STRESS_MARKS
+#include "shizuku/revoke_stress_delay.hpp"
+#endif
 
 namespace shizuku {
 namespace selftest {
@@ -381,6 +384,9 @@ public:
     // 状態を書いた後に呼ぶ。自分で何も取り消さなかった場合も呼ぶ (先に取り消した
     // 別の管理側の猶予期間が、まだ終わっていないかもしれない)。
     uint32_t arm() {
+#if SHIZUKU_REVOKE_STRESS_MARKS
+      shizuku::revoke_stress_marks::delay_writer(); // 公開の後、doorbell の前
+#endif
       ticket = shizuku::quiescence::request<typename KERNEL::BOARD>();
       armed = true;
       return ticket;
@@ -642,6 +648,10 @@ public:
   void revoke_descriptors_of(uint32_t callee) {
     if constexpr (DIRECT_DESCRIPTORS) {
       uint16_t &head = m_objects[callee].links.descriptors;
+#if SHIZUKU_REVOKE_STRESS_MARKS
+      if (head != NO_LINK)
+        shizuku::revoke_stress_marks::delay_writer(); // 状態を書く前
+#endif
       for (uint16_t link = head; link != NO_LINK;) {
         auto &desc = descriptor_at(link - 1u);
         link = desc.link.next;

@@ -18,6 +18,9 @@
 #include "shizuku/object_api.hpp"
 #include "shizuku/native_time.hpp"
 #include "shizuku/stack_window.hpp"
+#if SHIZUKU_REVOKE_STRESS_MARKS
+#include "shizuku/revoke_stress_delay.hpp"
+#endif
 #include "shizuku/svc_attributes.hpp"
 #include "shizuku/svc_inline_cnt.hpp"
 #include "shizuku/templates/thread.hpp"
@@ -644,6 +647,13 @@ template <class K, class KObj>
         return false;
       }
       const uintptr_t argument = A::arg(frame, 3);
+#if SHIZUKU_REVOKE_STRESS_MARKS
+      { // A 点 (名前): 差し替え・EXPORT は行の世代を進める。
+        const uint32_t seen = kobj.object_version(id);
+        revoke_stress_marks::delay_call(core.index(),
+                                        [&] { return kobj.object_version(id) == seen; });
+      }
+#endif
       const kernel_error entered = enter_in_place<K, KObj>(
           kernel, thread, context, view, (uintptr_t)entry,
           K::LEDGER_CALL, core);
@@ -720,6 +730,12 @@ template <class K, class KObj>
       // 状態語の構成: 項目を写さず、入場が使う所で直に読む。
       const auto lookup = kobj.find_descriptor(caller_id, index, caller_generation);
       found = lookup.error;
+#if SHIZUKU_REVOKE_STRESS_MARKS
+      if (found == object_error::OK) // A 点 (記述子): 取り消された項目は STALE になる。
+        revoke_stress_marks::delay_call(core.index(), [&] {
+          return kobj.find_descriptor(caller_id, index, caller_generation).error == object_error::OK;
+        });
+#endif
       if (found == object_error::OK)
         entered = enter(lookup.view, lookup.view.entry.target_entry);
     } else {

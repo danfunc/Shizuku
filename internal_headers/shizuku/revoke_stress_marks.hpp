@@ -4,6 +4,7 @@
 // 例外 (SVC / PendSV) の中で数えるだけで、MPU にも表にも書かない。
 #include <cstdint>
 #include "shizuku/kernel.hpp"
+#include "shizuku/revoke_stress_delay.hpp"
 
 namespace shizuku::revoke_stress_marks {
 
@@ -18,19 +19,12 @@ struct counters {
   // after = どの取消しも呼ばれていない (違反: 返った後に取り消した窓が張られた)。
   uint32_t restore_stale_during, restore_stale_after;     // 像の書き戻し
   uint32_t recompute_stale_during, recompute_stale_after; // 再計算
+  uint32_t resume_overlap;  // 再開の遅延の間に窓の世代が動いた回数
   uint32_t expired;         // PendSV: 期限切れで巻き取った
   uint32_t deferred;        // PendSV: kernel object / handler の中なので延期した
   uint32_t bad_rbar, bad_rlar, want_rbar, want_rlar, bad_region;
 };
 inline counters g[2];
-
-// 呼んでいる最中の取消し (GRANT / 差し替え / set_bounds・revoke / EXPORT) の数。試験は呼ぶ前に増やし、
-// 返った後で減らす。非特権の呼び先も EXPORT を出すので、語は U から書ける領域に置いてここから指す。
-// 読む順: 公開値と比べた後で読む。このコアは SVC / PendSV の中で doorbell を受けないので、この例外で
-// 古い窓を張った取消しはここを抜けるまで最後の待ちが終わらず、1 以上が読める。0 なら違いを作った取消しは
-// この例外より前に返っている。別の取消しが重なると during に数える (合否には取消しの無い時間が要る)。
-inline const volatile uint32_t *inflight = nullptr;
-inline bool revoking() { return inflight && __atomic_load_n(inflight, __ATOMIC_SEQ_CST) != 0; }
 
 // region 4..7 を読む。RNR は常に 4 (region_set も 4 へ戻す) なので別名で読める。
 inline void check_shadow(uint32_t core, counters &c) {
@@ -95,6 +89,20 @@ template <class Objects>
     else
       ++(during ? c.recompute_stale_during : c.recompute_stale_after);
   }
+}
+
+// B 点: 非特権の再開で貸与窓を読んだ後、窓の世代を読む前。1/8 の回だけ 0〜約 2000 cycle。
+// 判定は書き戻しの比較 (restore_stale_after) が持つ。
+[[gnu::noinline]] inline void delay_resume(uint32_t core) {
+  if (!(delay_points & DELAY_RESUME))
+    return;
+  const uint32_t r = delay_random();
+  if (r & 7u)
+    return;
+  const uint32_t epoch = ARCH::bounds_table::window_epoch();
+  delay_spin((r >> 3) % 667u);
+  if (ARCH::bounds_table::window_epoch() != epoch)
+    ++g[core].resume_overlap;
 }
 
 } // namespace shizuku::revoke_stress_marks
