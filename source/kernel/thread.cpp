@@ -520,6 +520,9 @@ template <> SHIZUKU_SVC_RAM void KERNEL::grant_charge() {
 }
 
 template <> SHIZUKU_SVC_RAM void KERNEL::grant_charge_on(uint32_t core) {
+  // ★PendSV からも呼ばれるので SysTick (timer_expired) を塞ぐ。残りを読んでから m_armed を書くまでに
+  //   入られると、同じ刻みを 2 度引くか、引いた分を戻してしまう。
+  irq_guard<BOARD, ARCH> guard;
   task_state &task = current_task(core);
   if (m_armed[core] == 0)
     return;
@@ -539,6 +542,8 @@ template <> SHIZUKU_SVC_RAM void KERNEL::grant_charge_on(uint32_t core) {
 // 数えているので、そのまま載る。µs で持っていたときは装填のたびに clk_sys で
 // 割り戻していて、その clk_sys が変わらない保証は無かった。
 template <> SHIZUKU_SVC_RAM void KERNEL::arm_timer() {
+  // ★m_armed を書いてからタイマを動かすまでに前の刻みの SysTick が入ると、新しい刻みを丸ごと引く。
+  irq_guard<BOARD, ARCH> guard;
   const uint32_t core = BOARD::core_num();
   const task_state &task = current_task(core);
   bool wanted = false;
@@ -1138,6 +1143,7 @@ template <> void KERNEL::timer_expired() {
   if (m_switch_pending[core] || task_throttled(payer) ||
       (task.lender != 0 && deadline_passed(m_lend[task.lender - 1u], task.used))) {
     ARCH::timer_cancel();
+    m_armed[core] = 0; // 溜まっていた前の刻みの発火なら残りがある。止めたタイマは 0 と読め、PendSV が全部引く
     ARCH::pend_context_switch();
   } else {
     arm_timer(); // 刻みの継ぎ足し

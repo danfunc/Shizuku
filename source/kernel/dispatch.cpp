@@ -1119,7 +1119,11 @@ template <> SHIZUKU_SVC_RAM void KERNEL::pendsv_dispatch(KERNEL::CONTEXT *contex
   task_service(core_idx);
   const bool expired =
       task.lender != 0 && deadline_passed(m_lend[task.lender - 1u], task.used);
-  const bool preempt = task_select(core_idx) != m_priority[core_idx];
+  // ★時計を引く側 (m_donor) のずれも乗り換えとして扱う。代理を頼んだ側が上限を使い切り、今の task が
+  //   そのまま最高になると m_priority は変わらない。放っておくと次の補充まで下限の刻みを張り続け、
+  //   SysTick とこの PendSV がコアの時間の大半を取る。
+  const uint32_t chosen = task_select(core_idx);
+  const bool preempt = chosen != m_priority[core_idx] || chosen != m_donor[core_idx];
   if (!expired && !preempt) {
     m_switch_pending[core_idx] = false;
     arm_timer();
