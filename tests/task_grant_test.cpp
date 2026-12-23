@@ -106,6 +106,13 @@ template void plic_vector_mode::enter_u_object<shizuku::ARCH::context_t, shizuku
 
 using namespace shizuku;
 
+// task 時計と貸し出しの記録を直接読み書きする口 (kernel.hpp の friend)。
+struct shizuku::selftest::task_test_access {
+  static KERNEL::task_state &task() { return kernel_instance.m_task[0]; }
+  static KERNEL::lend_record &record(uint32_t thread) { return kernel_instance.m_lend[thread]; }
+};
+using access = shizuku::selftest::task_test_access;
+
 namespace {
 using state_t = KERNEL::THREAD::state_t;
 
@@ -290,6 +297,41 @@ void same_deadline(uint32_t depth) {
   std::printf("  same deadline depth %u unwinds at once: PASS\n", depth);
 }
 
+// task 時計が 2^32 をまたいでも、期限の前後は変わらない。
+void clock_wraps() {
+  reset();
+  access::task().used = 0xFFFFF000u;  // あと 4096 で折り返す
+  run_for(1, 20000);
+  run(1000);
+  run_for(2, 10000);
+  assert(access::record(1).deadline < 0x80000000u);  // 期限は折り返した先
+  run(9999);
+  assert(current() == 2);
+  run(1);
+  assert(current() == 1 && reply_of(1).value == EXPIRED);
+  assert(access::task().used < 0x80000000u);  // 時計も折り返した
+  run(8999);
+  assert(current() == 1);
+  run(1);
+  assert_all_returned(2);
+  assert(reply_of(0).value == EXPIRED);
+  std::printf("  task clock wraps past 2^32: PASS\n");
+}
+
+// 2^31-1 を超える量は 2^31-1 に丸める (符号付きの差で比べるため)。
+void huge_amount_is_clamped() {
+  for (uint32_t asked : {0x7FFFFFFFu, 0x80000000u, 0xFFFFFFFFu}) {
+    reset();
+    assert(run_for(1, asked).error == (uint32_t)object_error::OK);
+    assert(current() == 1 && g_armed == 0x7FFFFFFFu);
+    run(0x7FFFFFFEu);
+    assert(current() == 1);
+    run(1);
+    assert_all_returned(1);
+  }
+  std::printf("  amounts above 2^31-1 are clamped: PASS\n");
+}
+
 // 祖先へ貸す = そこまで返す。渡した量は使わず、新しい段は積まない。
 void lend_to_ancestor() {
   reset();
@@ -329,18 +371,71 @@ void lend_to_expired_ancestor() {
   assert_all_returned(3);
   std::printf("  lend to an expired ancestor stops at the first level with time left: PASS\n");
 }
+
+// デバッガの resume は、鎖の中のスレッドを READY にしない (READY は誰でも claim できる)。
+void resume_in_chain() {
+  // 待っている貸し手を止めて再開する。
+  reset();
+  lend_chain(2, [](uint32_t) { return 100000u; });
+  kernel_instance.suspend(1);
+  assert(state(1) == state_t::SUSPENDED);
+  kernel_instance.resume(1);
+  assert(state(1) == state_t::WAIT_GRANT);
+  assert(!kernel_instance.terminate_if_idle(1));  // READY からの CAS (claim と同じ入口) が通らない
+  yield();
+  yield();
+  assert_all_returned(2);
+
+  // 走っている借り手を止めて再開する (止まるのは選ばれないことだけで、CPU は持ったまま)。
+  reset();
+  lend_chain(2, [](uint32_t) { return 100000u; });
+  kernel_instance.suspend(2);
+  kernel_instance.resume(2);
+  assert(state(2) == state_t::RUNNING);
+  yield();
+  assert(state(2) == state_t::READY);
+  yield();
+  assert_all_returned(2);
+
+  // 止められた貸し手へ戻ると、その場で走る (D54)。その後の resume も READY にしない。
+  reset();
+  lend_chain(2, [](uint32_t) { return 100000u; });
+  kernel_instance.suspend(1);
+  yield();
+  assert(current() == 1 && state(1) == state_t::SUSPENDED);
+  kernel_instance.resume(1);
+  assert(state(1) == state_t::RUNNING);
+  yield();
+  assert_all_returned(2);
+
+  // 鎖の外で止めたスレッドは、今までどおり READY に戻る。
+  reset();
+  kernel_instance.suspend(3);
+  kernel_instance.resume(3);
+  assert(state(3) == state_t::READY);
+  // 鎖から抜けた借り手も同じ。
+  run_for(3, 100000);
+  yield();
+  kernel_instance.suspend(3);
+  kernel_instance.resume(3);
+  assert(state(3) == state_t::READY);
+  std::printf("  resume never makes a thread in a lend chain claimable: PASS\n");
+}
 }  // namespace
 
 int main() {
   std::printf("[TEST] task grant host tests\n");
+  resume_in_chain();
   lend_to_ancestor();
   lend_to_expired_ancestor();
-  for (uint32_t depth : {1u, 8u}) {
+  for (uint32_t depth : {1u, 8u, 31u}) {
     nested_expiry(depth);
     nested_yield(depth);
   }
   inner_never_exceeds_outer();
-  same_deadline(8);
+  same_deadline(31);
+  clock_wraps();
+  huge_amount_is_clamped();
   std::printf("[TEST] PASS\n");
   return 0;
 }

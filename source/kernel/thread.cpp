@@ -65,7 +65,9 @@ template <> void KERNEL::set_thread_storage(void *memory, uintptr_t bytes) {
   if (base >= BOARD::unprivileged_floor())
     BOARD::panic("thread storage must be out of reach of unprivileged objects");
   m_threads = (thread_record *)base;
-  m_thread_count = (uint32_t)(bytes / sizeof(thread_record));
+  m_thread_count = (uint32_t)(bytes / thread_record_bytes());
+  if (m_thread_count >= 0xffffu)
+    BOARD::panic("thread storage too large"); // 貸し出しの記録は番号 + 1 を 16 bit で持つ
   if (m_thread_count == 0)
     BOARD::panic("thread storage too small");
   for (uint32_t index = 0; index < m_thread_count; ++index) {
@@ -79,6 +81,13 @@ template <> void KERNEL::set_thread_storage(void *memory, uintptr_t bytes) {
       }
     }
   }
+  // 貸し出しの記録の表はスレッド表の後ろ (thread_record_bytes がこの分を含む)。
+  m_lend = (lend_record *)(base + (uintptr_t)m_thread_count * sizeof(thread_record));
+  for (uint32_t index = 0; index < m_thread_count; ++index)
+    m_lend[index] = lend_record{};
+  for (uint32_t core = 0; core < CORE_COUNT; ++core)
+    m_task[core] = task_state{};
+
   // 現在のスレッドのキャッシュを新しい表に張り直す (m_current は init で 0)。
   for (uint32_t core = 0; core < CORE_COUNT; ++core)
     m_current_thread[core] = m_current[core] < m_thread_count ? &m_threads[m_current[core]].thread
@@ -238,6 +247,9 @@ template <> void KERNEL::release(uint32_t thread) {
   m_threads[thread].thread.ledger_capacity = 0;
   m_threads[thread].thread.call_stack = {};
   m_threads[thread].thread.native_route = false;
+  // 貸して待っている段の記録は鎖の一部なので消さない (巻き取りが読む)。
+  if ((m_lend[thread].flags & LEND_LENT) == 0)
+    m_lend[thread] = lend_record{};
   ARCH::store_release32(&m_threads[thread].thread.state,
                         (uint32_t)THREAD::state_t::UNINITIALIZED);
 }
@@ -258,6 +270,10 @@ template <> SHIZUKU_SVC_RAM bool KERNEL::claim(uint32_t thread, kernel_error &er
     error = kernel_error::NOT_READY;
     return false;
   }
+  // ★owner は claim の CAS の**後**で置く。前に置くと、CAS に負けたコアが他コアの鎖のスレッドの
+  //   owner を上書きする。CAS と owner の間に見えるのは「RUNNING で owner = 0」だけで、resume は
+  //   SUSPENDED しか動かさないので、この隙で READY が作られることは無い。
+  __atomic_store_n(&m_lend[thread].owner, (uint8_t)(BOARD::core_num() + 1u), __ATOMIC_RELEASE);
   return true;
 }
 
@@ -278,39 +294,57 @@ SHIZUKU_SVC_RAM kernel_error KERNEL::do_grant(uint32_t target, uint64_t cycles) 
   const uint32_t current = m_current[core];
   if (target == current)
     return kernel_error::OK; // 自分へ貸すのは何もしないのと同じ
-  grant_stack &grants = m_grants[core];
+  task_state &task = m_task[core];
   // ★祖先へ貸す = そこまで返す。祖先 (この鎖の貸し手) を指した貸付け (A → B → A など) は、祖先まで
   //   返却して終わる。新しい段は積まず、渡した量は使わない。途中の貸し手には YIELDED が返る。
   //   返した先の祖先が自分の持ち時間も使い切っていれば、巻き取りの通常の規則で更に外へ EXPIRED が
   //   連鎖する (grant_unwind の中)。ここで止めるのは「祖先の段を外したら」であって「走るのが祖先に
   //   なったら」ではない — 後者だと連鎖で祖先を通り越したあと、時間の残る段まで全部戻してしまう。
-  for (uint32_t index = 0; index < grants.depth; ++index) {
-    if (grants.frames[index].lender == target) {
-      while (grants.depth > index)
-        grant_unwind(grant_end::YIELDED);
-      return kernel_error::OK;
-    }
+  //   祖先かどうかは owner と LENT で分かる (探索しない)。
+  if (target < m_thread_count && m_lend[target].owner == core + 1u &&
+      (m_lend[target].flags & LEND_LENT) != 0) {
+    do
+      grant_unwind(grant_end::YIELDED);
+    while ((m_lend[target].flags & LEND_LENT) != 0);
+    return kernel_error::OK;
   }
-  if (grants.depth >= grant_stack::MAX_DEPTH)
-    return kernel_error::GRANT_DEPTH;
-  // ★外側の残りを読む前に、今の刻みで使ったぶんを引いておく。引かずに読むと
+  // ★外側の残りを読む前に、今の刻みで使ったぶんを時計へ足す。足さずに読むと
   //   「外側はまだ丸ごと残っている」ことになり、又貸しで実質延長できてしまう。
   grant_charge();
-  // ★残量は外側の残量でクランプする (I-7)。借りたものを又貸しで延長できない。
-  uint64_t budget = cycles;
-  if (grants.depth != 0 && grants.frames[grants.depth - 1].remaining < budget)
-    budget = grants.frames[grants.depth - 1].remaining;
+  // ★期限は外側の残りで丸める (I-7)。借りたものを又貸しで延長できない。
+  bool limited = false;
+  uint32_t left = 0;
+  if (task.lender != 0) {
+    const lend_record &outer = m_lend[task.lender - 1u];
+    if ((outer.flags & LEND_HAS_DEADLINE) != 0) {
+      const int32_t rest = (int32_t)(outer.deadline - task.used);
+      limited = true;
+      left = rest > 0 ? (uint32_t)rest : 0u;
+    }
+  }
+  if (cycles != GRANT_UNLIMITED) {
+    const uint32_t asked =
+        cycles > MAX_LEND_CYCLES ? MAX_LEND_CYCLES : (uint32_t)cycles;
+    if (!limited || asked < left)
+      left = asked;
+    limited = true;
+  }
   // ★タイマが正直に数えられる最小を下回るなら**貸さずに断る**。装填には下限が
   //   あり (装填直後の発火は取りこぼす)、下限へ丸め上げて貸すと借り手は
   //   **貸された以上に走れる** — 外側でクランプしている意味が消える。
   //   ★claim より前に判定する。先に claim すると、断るときに相手を READY へ
   //     戻す後始末が要る (戻し忘れると走れるスレッドが黙って消える)。
-  if (budget < ARCH::TIMER_MIN_CYCLES)
+  if (limited && left < ARCH::TIMER_MIN_CYCLES)
     return kernel_error::GRANT_TOO_SMALL;
   kernel_error error = kernel_error::OK;
   if (!claim(target, error))
     return error;
-  grants.frames[grants.depth++] = {current, budget};
+  lend_record &mine = m_lend[current];
+  mine.outer = task.lender;
+  mine.deadline = task.used + left;
+  mine.flags = (uint8_t)(LEND_LENT | (limited ? LEND_HAS_DEADLINE : 0u));
+  __atomic_store_n(&mine.owner, (uint8_t)(core + 1u), __ATOMIC_RELEASE);
+  task.lender = (uint16_t)(current + 1u);
   // 貸し手は WAIT_GRANT。READY ではないので他コアに拾われず、復帰はこのコアの
   // 巻き取り経路 (期限 or 早期復帰) だけになる。
   m_threads[current].thread.set_state(THREAD::state_t::WAIT_GRANT);
@@ -319,56 +353,72 @@ SHIZUKU_SVC_RAM kernel_error KERNEL::do_grant(uint32_t target, uint64_t cycles) 
   return kernel_error::OK;
 }
 
-// 貸した実行権を 1 段巻き取る。期限切れ (EXPIRED) と早期復帰 (YIELDED) の共通経路。
+// 貸した実行権を巻き取る。期限切れ (EXPIRED) と早期復帰 (YIELDED) の共通経路。
+// 1 段戻し、戻った先の持ち時間も尽きていれば続けて戻す (同じ期限の段が重なれば、その段数ぶん回る)。
 template <> SHIZUKU_SVC_RAM void KERNEL::grant_unwind(grant_end reason) {
   const uint32_t core = BOARD::core_num();
-  grant_stack &grants = m_grants[core];
-  if (grants.depth == 0)
+  task_state &task = m_task[core];
+  if (task.lender == 0)
     return;
-  grant_charge(); // 巻き取る前に、今の刻みで使ったぶんを外側にも負担させる
+  grant_charge(); // 巻き取る前に、今の刻みで使ったぶんを時計へ足す
   // ★再帰にしない: 段数の上限はスレッド数まで伸びるので、例外スタックが段数に比例してはいけない。
   while (true) {
     const uint32_t borrower = m_current[core];
-    const uint32_t lender = grants.frames[grants.depth - 1].lender;
-    grants.depth--;
+    const uint32_t lender = task.lender - 1u;
+    lend_record &record = m_lend[lender];
+    // 見送りで時計を巻き戻していた段を外すときは、時計をその段の期限 (= 使い切り) へ戻す。
+    if ((record.flags & LEND_GRACE) != 0)
+      task.used = record.deadline;
+    task.lender = record.outer;
+    record.flags = 0;
     // 貸し手が待っていた syscall の戻り値を書く (a0 は貸した時点で OK 済み)。
     ARCH::set_result(*m_threads[lender].thread.context->sp, (uintptr_t)kernel_error::OK,
                      (uintptr_t)reason);
     // ★★貸し手が**止められている**なら RUNNING へ戻さない (D54)。戻すと
     //   デバッガの停止が無かったことになる (「止めたのに走り続ける」の経路の
     //   1 つがこれだった)。状態を残しておけば、次に schedule() が候補を選ぶとき
-    //   READY でないので拾われない。
+    //   READY でないので拾われない。貸し手の owner は残す (ここで走り出すので、
+    //   resume が READY にしてはいけない)。
+    // ★current を移してから状態を読む (別コアの resume は状態を書いてから current を読み直す)。
+    set_current(core, lender);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     if (!m_threads[lender].thread.is_state(THREAD::state_t::SUSPENDED))
       m_threads[lender].thread.set_state(THREAD::state_t::RUNNING);
-    set_current(core, lender);
     // 借り手を返す。走り終えていたらそのまま (終了させたスレッドを生き返らせない)。
-    if (m_threads[borrower].thread.is_state(THREAD::state_t::RUNNING))
+    // ★順序: m_current を移す → owner を消す (release) → READY を release で公開する。
+    //   別コアが READY を claim した時点で owner = 0 と新しい m_current が見えているので、claim 側が
+    //   置く owner をここの 0 が後から潰すことは無い。resume は owner = 0 を見たら READY にしてよい。
+    //   WAIT_GRANT の借り手は、別コアの resume が古い m_current を読んで置いたもの (走っていた
+    //   スレッドは貸していない) なので、同じく READY にする。
+    __atomic_store_n(&m_lend[borrower].owner, (uint8_t)0, __ATOMIC_RELEASE);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST); // 同じく、owner を書いてから状態を読む
+    if (m_threads[borrower].thread.is_state(THREAD::state_t::RUNNING) ||
+        m_threads[borrower].thread.is_state(THREAD::state_t::WAIT_GRANT))
       ARCH::store_release32(&m_threads[borrower].thread.state,
                             (uint32_t)THREAD::state_t::READY);
-    // 外側の残量へ張り替える (空なら止める。使い切っていれば続けてもう一段巻き取る)。
-    if (grants.depth == 0) {
+    // 外側へ張り替える (空なら止める。使い切っていれば続けてもう一段巻き取る)。
+    if (task.lender == 0) {
       ARCH::timer_cancel();
       m_armed[core] = 0;
       return;
     }
-    if (grants.frames[grants.depth - 1].remaining != 0)
+    if (!deadline_passed(m_lend[task.lender - 1u], task.used))
       break;
     reason = grant_end::EXPIRED;
   }
   arm_timer();
 }
 
-// 今の刻みで使ったぶんを**全段から**引く。内側が走っている間は外側の時間も
-// 減っている (だから又貸しで延長できない) ので、一番内側だけ引くのでは足りない。
-// ★何度呼んでも壊れない: 引いたあと m_armed を「まだ引いていない残り」に
-//   更新するので、続けて呼べば 2 回目は 0 を引く。
+// 今の刻みで使ったぶんを task 時計へ足す (段数に依らない)。
+// ★何度呼んでも壊れない: 足したあと m_armed を「まだ足していない残り」に
+//   更新するので、続けて呼べば 2 回目は 0 を足す。
 template <> SHIZUKU_SVC_RAM void KERNEL::grant_charge() {
   grant_charge_on(BOARD::core_num());
 }
 
 template <> SHIZUKU_SVC_RAM void KERNEL::grant_charge_on(uint32_t core) {
-  grant_stack &grants = m_grants[core];
-  if (grants.depth == 0 || m_armed[core] == 0) {
+  task_state &task = m_task[core];
+  if (task.lender == 0 || m_armed[core] == 0) {
     m_armed[core] = 0;
     return;
   }
@@ -376,44 +426,33 @@ template <> SHIZUKU_SVC_RAM void KERNEL::grant_charge_on(uint32_t core) {
   const uint32_t left = ARCH::timer_remaining(wrapped);
   // 折り返していた = 刻みは撃ち切った。多めに数える側へ倒す (少なく数えると
   // 貸した実行権が予定より長く握られる)。
-  const uint64_t used =
-      (wrapped || left == 0) ? m_armed[core] : (uint64_t)(m_armed[core] - left);
-  for (uint32_t index = 0; index < grants.depth; ++index) {
-    grant_frame &frame = grants.frames[index];
-    if (frame.remaining == GRANT_UNLIMITED)
-      continue; // 無制限の段は減らない
-    frame.remaining = frame.remaining > used ? frame.remaining - used : 0;
-  }
+  task.used += (wrapped || left == 0) ? m_armed[core] : m_armed[core] - left;
   m_armed[core] = wrapped ? 0 : left;
 }
 
-// 一番内側の残量をタイマへ装填する。★換算が要らない — 残量もタイマもクロックで
+// 一番内側の残りをタイマへ装填する。★換算が要らない — 期限もタイマもクロックで
 // 数えているので、そのまま載る。µs で持っていたときは装填のたびに clk_sys で
 // 割り戻していて、その clk_sys が変わらない保証は無かった。
 template <> SHIZUKU_SVC_RAM void KERNEL::arm_timer() {
   const uint32_t core = BOARD::core_num();
-  grant_stack &grants = m_grants[core];
-  if (grants.depth == 0) {
+  const task_state &task = m_task[core];
+  if (task.lender == 0 || (m_lend[task.lender - 1u].flags & LEND_HAS_DEADLINE) == 0) {
+    // 貸し出し無し、または期限なし (SWITCH)。取り上げる相手が居ないのでタイマは要らない。
     ARCH::timer_cancel();
     m_armed[core] = 0;
     return;
   }
-  uint64_t chunk = grants.frames[grants.depth - 1].remaining;
-  if (chunk == GRANT_UNLIMITED) {
-    // 期限なし (SWITCH)。取り上げる相手が居ないのでタイマは要らない。
-    ARCH::timer_cancel();
-    m_armed[core] = 0;
-    return;
-  }
-  // タイマは幅が有限なので、長い貸しは刻んで継ぎ足す (残量自体は変わらない)。
+  const int32_t rest = (int32_t)(m_lend[task.lender - 1u].deadline - task.used);
+  uint32_t chunk = rest > 0 ? (uint32_t)rest : 0u;
+  // タイマは幅が有限なので、長い貸しは刻んで継ぎ足す (期限自体は変わらない)。
   if (chunk > ARCH::TIMER_MAX_CYCLES)
     chunk = ARCH::TIMER_MAX_CYCLES;
   // 装填直後に発火する設定は取りこぼすので下限がある。残りがこれ未満のときは
   // わずかに超過して返ることになる (下限ぶんの誤差は仕様として飲む)。
   if (chunk < ARCH::TIMER_MIN_CYCLES)
     chunk = ARCH::TIMER_MIN_CYCLES;
-  m_armed[core] = (uint32_t)chunk;
-  ARCH::timer_oneshot((uint32_t)chunk);
+  m_armed[core] = chunk;
+  ARCH::timer_oneshot(chunk);
 }
 
 // タイマ例外 (優先度は syscall より下、切替より上)。ここでは**切替を起票するだけ**で、
@@ -422,16 +461,16 @@ template <> SHIZUKU_SVC_RAM void KERNEL::arm_timer() {
 template <> void KERNEL::timer_expired() {
   const uint32_t core = BOARD::core_num();
   m_faults.systick = cost_probe::saturating_increment(m_faults.systick); // 診断: SysTick の回数 (全コア合算)
-  grant_stack &grants = m_grants[core];
-  if (grants.depth == 0) {
+  const task_state &task = m_task[core];
+  if (task.lender == 0) {
     ARCH::timer_cancel(); // 早期復帰と競合した後の遅れて来た発火
     m_armed[core] = 0;
     return;
   }
   // ここへ来た時点で刻みは撃ち切っている (COUNTFLAG が立つので grant_charge が
-  // 丸ごと引く)。使い切っていなければ次の刻みを装填するだけ。
+  // 丸ごと足す)。期限前なら次の刻みを装填するだけ。
   grant_charge();
-  if (grants.frames[grants.depth - 1].remaining == 0) {
+  if (deadline_passed(m_lend[task.lender - 1u], task.used)) {
     ARCH::timer_cancel();
     ARCH::pend_context_switch();
   } else {
@@ -460,12 +499,28 @@ template <> void KERNEL::suspend(uint32_t thread) {
 
 // 止めたスレッドを走れる状態へ戻す。★SUSPENDED のものだけ — 終わったスレッドを
 //   生き返らせない。
+// ★貸し出しの鎖の中 (owner が非 0) のスレッドは READY にしない。READY は誰でも claim できるので、
+//   待っている貸し手が二重に走る。走っている (そのコアの current) なら RUNNING、待っているなら
+//   WAIT_GRANT へ戻す。別コアの巻き取りと重なったときのために、書いた後で owner と current を
+//   読み直して合わせる (巻き取り側は「書いてから状態を読む」。両側の fence で取りこぼしが無い)。
 template <> void KERNEL::resume(uint32_t thread) {
   if (thread >= m_thread_count)
     return;
-  ARCH::cas32(&m_threads[thread].thread.state,
-              (uint32_t)THREAD::state_t::SUSPENDED,
-              (uint32_t)THREAD::state_t::READY);
+  uint32_t *state = &m_threads[thread].thread.state;
+  uint32_t from = (uint32_t)THREAD::state_t::SUSPENDED;
+  while (true) {
+    const uint32_t owner = __atomic_load_n(&m_lend[thread].owner, __ATOMIC_ACQUIRE);
+    auto next = THREAD::state_t::READY;
+    if (owner != 0)
+      next = __atomic_load_n(&m_current[owner - 1u], __ATOMIC_ACQUIRE) == thread
+                 ? THREAD::state_t::RUNNING
+                 : THREAD::state_t::WAIT_GRANT;
+    if ((uint32_t)next == from || !ARCH::cas32(state, from, (uint32_t)next) ||
+        next == THREAD::state_t::READY)
+      return;
+    from = (uint32_t)next;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  }
 }
 
 // ---- 自己ホスト型デバッグの受け口 ------------------------------------------
@@ -500,13 +555,14 @@ template <> void KERNEL::debug_dispatch(KERNEL::CONTEXT *context) {
 
   // 借り手として走っていたなら貸し手へ返す。そうでなければ復帰先へ渡す。
   // ★フォールトと同じ判断 — 「このコアで次に誰を走らせるか」は 1 か所で決める。
-  if (m_grants[core].depth != 0) {
+  if (m_task[core].lender != 0) {
     grant_unwind(grant_end::EXPIRED);
     return;
   }
   kernel_error error = kernel_error::OK;
   if (m_recovery_thread < m_thread_count && claim(m_recovery_thread, error)) {
     set_current(core, m_recovery_thread);
+    __atomic_store_n(&m_lend[thread].owner, (uint8_t)0, __ATOMIC_RELEASE); // 止めた側はもうこのコアに居ない
     return;
   }
   // ★渡す先が無いなら**止めるのをやめる**。フォールトと違ってデバッグ事象は
@@ -573,7 +629,7 @@ template <> void KERNEL::fault_dispatch(KERNEL::CONTEXT *context) {
   }
   ARCH::fault_status_clear();
 #if defined(SHIZUKU_RP2040) && defined(SHIZUKU_SELFTEST_PROGRESS) && SHIZUKU_SELFTEST_PROGRESS > 0
-  shizuku_selftest_fault_phase(11, m_grants[core].depth);
+  shizuku_selftest_fault_phase(11, m_task[core].lender);
 #endif
 
 
@@ -608,7 +664,7 @@ template <> void KERNEL::fault_dispatch(KERNEL::CONTEXT *context) {
 
   // 借り手として走っていたなら、貸し手へ返すのが自然な復帰先 (貸した側は
   // 「期限が来た」のと同じ形で戻ってくる)。
-  if (m_grants[core].depth != 0) {
+  if (m_task[core].lender != 0) {
 #if defined(SHIZUKU_RP2040) && defined(SHIZUKU_SELFTEST_PROGRESS) && SHIZUKU_SELFTEST_PROGRESS > 0
     shizuku_selftest_fault_phase(15, 0);
 #endif
@@ -623,6 +679,7 @@ template <> void KERNEL::fault_dispatch(KERNEL::CONTEXT *context) {
 #endif
   if (m_recovery_thread < m_thread_count && claim(m_recovery_thread, error)) {
     set_current(core, m_recovery_thread);
+    __atomic_store_n(&m_lend[thread].owner, (uint8_t)0, __ATOMIC_RELEASE); // 止めた側はもうこのコアに居ない
     return;
   }
 #if defined(SHIZUKU_RP2040) && defined(SHIZUKU_SELFTEST_PROGRESS) && SHIZUKU_SELFTEST_PROGRESS > 0

@@ -1047,11 +1047,12 @@ template <> SHIZUKU_SVC_RAM void KERNEL::pendsv_dispatch(KERNEL::CONTEXT *contex
     svc_dispatch(context, core);
   }
   const uint32_t core_idx = dispatch_core_index<ARCH, BOARD>(core);
-  grant_stack &grants = m_grants[core_idx];
-  if (grants.depth == 0)
+  task_state &task = m_task[core_idx];
+  if (task.lender == 0)
     return;
   grant_charge_on(core_idx);
-  if (grants.frames[grants.depth - 1].remaining != 0) {
+  lend_record &innermost = m_lend[task.lender - 1u];
+  if (!deadline_passed(innermost, task.used)) {
     arm_timer();
     return;
   }
@@ -1059,7 +1060,10 @@ template <> SHIZUKU_SVC_RAM void KERNEL::pendsv_dispatch(KERNEL::CONTEXT *contex
   //   共有台帳等の同期保護のため取り上げを見送る (指摘3: execution role)。
   if (current_thread_for(*this, core).current_kind() == (uint32_t)object_kind::HANDLER ||
       current_thread_for(*this, core).current_kind() == (uint32_t)object_kind::KERNEL_OBJECT) {
-    grants.frames[grants.depth - 1].remaining = GRANT_RETRY_CYCLES;
+    // 時計を期限の少し手前へ戻し、一番内側だけに次の見回りまでの時間を与える。外側と同じ期限なら
+    // この段を外すときに時計を期限へ戻すので (LEND_GRACE)、外側も続けて切れる。
+    innermost.flags |= LEND_GRACE;
+    task.used = innermost.deadline - GRANT_RETRY_CYCLES;
     arm_timer();
     return;
   }

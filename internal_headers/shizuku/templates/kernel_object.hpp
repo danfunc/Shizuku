@@ -56,7 +56,7 @@ public:
   // 1 スレッドあたりのスタック。深さの上限も方針。
   static constexpr uintptr_t THREAD_STACK_BYTES = 4096;
   // スレッドへ CPU を渡すときの既定の量 [クロック]。★時間ではなく仕事量で書く
-  //   (kernel.hpp の grant_frame を参照)。目安として 150MHz なら約 2ms だが、
+  //   (kernel.hpp の「実行権の貸し出し」を参照)。目安として 150MHz なら約 2ms だが、
   //   **その換算はここの意味ではない** — クロックを上げれば同じ数字がより短い
   //   時間になる。それでよい: 縛りたいのは仕事量のほう。
   static constexpr uint32_t DEFAULT_BUDGET_CYCLES = 300000;

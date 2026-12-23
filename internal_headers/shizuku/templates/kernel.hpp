@@ -6,6 +6,11 @@
 #include "shizuku/core_num.hpp"
 #include "shizuku/templates/thread.hpp"
 
+namespace shizuku::selftest {
+// host 試験が task 時計と貸し出しの記録を直接読み書きするための口 (tests/task_grant_test.cpp)。
+struct task_test_access;
+}  // namespace shizuku::selftest
+
 namespace shizuku {
 namespace templates {
 
@@ -61,8 +66,29 @@ public:
     THREAD thread;
     CONTEXT context;
   };
+
+  // 貸し出しの記録。スレッドごとに 1 つ (添字はスレッド番号)。thread には入れない (寸法を変えると
+  // 添字の計算が変わり IPC の命令列が動く)。スレッドは貸すと返るまで起きず、同時に貸せる相手は
+  // 1 つなので、貸し手につき 1 つで足りる。段数の上限はスレッド数になる。
+  struct lend_record {
+    uint16_t outer;    // 1 つ外の貸し手 (番号 + 1。0 = 無し)。LENT のときだけ有効
+    uint8_t owner;     // このスレッドが鎖に入っている task (コア番号 + 1。0 = どこにも無い)
+    uint8_t flags;     // LEND_*
+    uint32_t deadline; // このスレッドが貸した相手の期限 (task 時計)。LEND_HAS_DEADLINE のときだけ有効
+  };
+  static_assert(sizeof(lend_record) == 8);
+  static constexpr uint8_t LEND_LENT = 1u;          // 貸して待っている (= この鎖の祖先)
+  static constexpr uint8_t LEND_HAS_DEADLINE = 2u;  // 落ちていれば無制限
+  static constexpr uint8_t LEND_GRACE = 4u;         // 期限切れの取り上げを見送り中
+
+  // task (優先度を持つ実行の単位)。段 1 ではコアに 1 個 (優先度 0、上限なし) だけ。
+  struct task_state {
+    uint32_t used;   // task 時計: タイマを装填して走った分の累計 [クロック]。折り返す
+    uint16_t lender; // 一番内側の貸し手 (番号 + 1。0 = 貸し出し無し)
+  };
+  // スレッド 1 本ぶんに貸してもらうバイト数。記録の表は、貸してもらった領域のスレッド表の後ろに置く。
   static constexpr uintptr_t thread_record_bytes() {
-    return sizeof(thread_record);
+    return sizeof(thread_record) + sizeof(lend_record);
   }
   void set_thread_storage(void *memory, uintptr_t bytes);
   uint32_t thread_count() const { return m_thread_count; }
@@ -413,20 +439,18 @@ public:
     return (typename THREAD::state_t)m_threads[thread].thread.state;
   }
   // 今このコアで実行権を借りて走っているか (借り手の yield は貸し手への早期復帰)。
-  bool grant_active() const { return m_grants[BOARD::core_num()].depth != 0; }
-  bool grant_active_on(uint32_t core) const { return m_grants[core].depth != 0; }
-  // いま借り手として走っているときの、直近の貸し手 (grant_active() が真のときだけ有効)。
+  bool grant_active() const { return m_task[BOARD::core_num()].lender != 0; }
+  bool grant_active_on(uint32_t core) const { return m_task[core].lender != 0; }
+  // いま借り手として走っているときの、直近の貸し手。借り手でなければどのスレッドでもない番号を返す。
   // 貸し手へ返すには SWITCH(grant_lender()) を撃つ (SWITCH は GRANT(無制限) なので、
   // 貸し手に当たれば祖先返却として 1 段巻き取られる)。
-  uint32_t grant_lender() const {
-    const grant_stack &grants = m_grants[BOARD::core_num()];
-    return grants.frames[grants.depth - 1].lender;
-  }
+  uint32_t grant_lender() const { return (uint32_t)m_task[BOARD::core_num()].lender - 1u; }
 
   // タイマ例外から呼ばれる (期限の監視。切替そのものは最低優先度の遅延例外で行う)。
   void timer_expired();
 
 private:
+  friend struct ::shizuku::selftest::task_test_access;
   bool call_frame_push(THREAD &thread, CONTEXT *context, FRAME **frame);
   // restore == false は「caller の再開フレームを作る」を省く (複数段を落とすとき、途中の段は
   // 再開しないので最後の 1 段だけ true にする。ARM のコピー式は常に文脈を戻す)。
@@ -459,8 +483,9 @@ private:
   void arm_timer();
   bool claim(uint32_t thread, kernel_error &error);
 
-  // 実行権の貸し出しスタック (per-core)。ネストできるが、内側の残量は外側の残量で
-  // クランプされるので借りた以上は又貸しできない (I-7)。
+  // 実行権の貸し出し。貸し手の鎖は task の lender から lend_record::outer をたどる。期限は task 時計の値で、
+  // 内側の期限は外側の期限を超えない (min) ので借りた以上は又貸しできない (I-7)。一番内側が必ず最初に
+  // 切れるので、タイマは一番内側だけを張り、引くのは task 時計 1 語で済む (段数に依らない)。
   // ★単位は**クロック** (µs ではない)。理由:
   //   (1) SysTick が数えているのはクロックなので、µs で持つと装填のたびに
   //       clk_sys で割り戻すことになる。**その clk_sys が変わらない保証がない**
@@ -471,18 +496,14 @@ private:
   //       黙って倍の仕事を意味するようになる。クロックで書けば意味が動かない
   //   ★対して SLEEP は µs のまま。あちらは壁時計の話 (「20ms 後に起こして」) で、
   //     仕事量ではない。**別の量なので単位を揃えてはいけない**。
-  // 期限なしの貸し出し (SWITCH = GRANT(無制限))。remaining がこの値の段はタイマを装填せず、
-  // 使ったぶんも引かない。外側が有限ならクランプされるので、有限の段の内側に無制限は現れない。
+  // 期限なしの貸し出し (SWITCH = GRANT(無制限))。外側に期限があればそれを継ぐので、有限の段の内側に
+  // 無制限は現れない。期限が 1 つも無い間はタイマを止め、task 時計も進まない (期限を持つ段が無い)。
   static constexpr uint64_t GRANT_UNLIMITED = ~(uint64_t)0;
-  struct grant_frame {
-    uint32_t lender;    // 貸し手 (WAIT_GRANT で待っている)
-    uint64_t remaining; // 残りクロック数 (外側でクランプ済み。GRANT_UNLIMITED = 無制限)
-  };
-  struct grant_stack {
-    static constexpr uint32_t MAX_DEPTH = 8;
-    grant_frame frames[MAX_DEPTH];
-    uint32_t depth;
-  };
+  // 貸せる量の上限。折り返す 32 bit の時計を符号付きの差で比べるので、これを超える量はここへ丸める。
+  static constexpr uint32_t MAX_LEND_CYCLES = 0x7fffffffu;
+  static bool deadline_passed(const lend_record &record, uint32_t used) {
+    return (record.flags & LEND_HAS_DEADLINE) != 0 && (int32_t)(record.deadline - used) <= 0;
+  }
 
   // 貸してもらった記憶。カーネルはここを所有しない。
   thread_record *m_threads;
@@ -501,7 +522,9 @@ private:
   //   なくコア非依存で持つ — どのコアが対象を復帰させるかは分からない
   //   (対象スレッドはどのコアでも走れるのが既定)。
   uint32_t m_step_target;
-  grant_stack m_grants[CORE_COUNT];
+  // 貸し出しの記録の表 (スレッド番号で引く)。貸してもらった領域のスレッド表の後ろ。
+  lend_record *m_lend;
+  task_state m_task[CORE_COUNT];
   // 今タイマへ装填した刻みの大きさ [クロック]。残りから引くために覚えておく。
   uint32_t m_armed[CORE_COUNT];
   // ★取り上げを見送ったときに、次に見に来るまでの間隔 [クロック]。
