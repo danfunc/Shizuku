@@ -38,15 +38,28 @@ shizuku_armv6m_context *shizuku_current_context();
 extern "C" char shizuku_v2_service_resume;
 
 namespace shizuku::archs {
+namespace armv6m_detail {
+// 1 region を (rbar, rasr) にする。regs は MPU_TYPE を 0 とする語の並び ([2] = RNR、[3] = RBAR、[4] = RASR)。
+// ★有効な region は直接上書きしない。RBAR → RASR の順の store では途中で「新しい始点 + 古い大きさ」の
+//   有効な窓ができる。PMSAv6 は重なりでは fault しないが、番号の大きい region が勝つので、その窓が
+//   特権の実行中 code (窓は XN) や書込み先 (貸与窓は RO) にかかると HardFault になる。先に RASR を 0 にする。
+//   DSB / ISB は挟まない。PPB への store はプログラム順に効く。
+// host 試験 (tests/task_port_test.cpp) は同じ関数を偽の regs で実行し、store ごとの状態を検査する。
+template <class Regs>
+[[gnu::always_inline]] inline void write_region(Regs &&regs, uint32_t index, uint32_t rbar,
+                                                uint32_t rasr) {
+  regs[2] = index;
+  regs[4] = 0;
+  regs[3] = rbar;
+  regs[4] = rasr;
+}
+} // namespace armv6m_detail
 // RP2040 / ARMv6-M の既定ハードウェア操作。host 試験が偽の Port を差し込めるよう
 // template 引数に括り出す (全メソッドを always_inline にして生成物を変えない)。
 struct armv6m_hw_port {
   [[gnu::always_inline]] static inline void mpu_write(uint32_t index, const uint32_t &rbar,
                                                       const uint32_t &rasr) {
-    volatile uint32_t *m = (volatile uint32_t *)0xE000ED90u;
-    m[2] = index;
-    m[3] = rbar;
-    m[4] = rasr;
+    armv6m_detail::write_region((volatile uint32_t *)0xE000ED90u, index, rbar, rasr);
   }
   [[gnu::always_inline]] static inline void mpu_disable(uint32_t index) {
     volatile uint32_t *m = (volatile uint32_t *)0xE000ED90u;
