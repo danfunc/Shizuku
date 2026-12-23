@@ -273,6 +273,16 @@ template <> SHIZUKU_SVC_RAM bool KERNEL::claim(uint32_t thread, kernel_error &er
   // ★owner は claim の CAS の**後**で置く。前に置くと、CAS に負けたコアが他コアの鎖のスレッドの
   //   owner を上書きする。CAS と owner の間に見えるのは「RUNNING で owner = 0」だけで、resume は
   //   SUSPENDED しか動かさないので、この隙で READY が作られることは無い。
+  // ★固定 (kobj の実行中に取り上げたスレッド)。印は READY の公開より前に書かれるので、CAS の後で読む。
+  const uint32_t pin = (uint32_t)m_lend[thread].flags >> LEND_PIN_SHIFT;
+  if (pin != 0) {
+    if (pin != BOARD::core_num() + 1u) {
+      ARCH::store_release32(&m_threads[thread].thread.state, (uint32_t)THREAD::state_t::READY);
+      error = kernel_error::BAD_AFFINITY;
+      return false;
+    }
+    m_lend[thread].flags = 0; // 固定は 1 回の再開まで
+  }
   __atomic_store_n(&m_lend[thread].owner, (uint8_t)(BOARD::core_num() + 1u), __ATOMIC_RELEASE);
   return true;
 }
@@ -390,6 +400,10 @@ template <> SHIZUKU_SVC_RAM void KERNEL::grant_unwind(grant_end reason) {
     //   置く owner をここの 0 が後から潰すことは無い。resume は owner = 0 を見たら READY にしてよい。
     //   WAIT_GRANT の借り手は、別コアの resume が古い m_current を読んで置いたもの (走っていた
     //   スレッドは貸していない) なので、同じく READY にする。
+    // kobj の実行中に**取り上げた** (本人が返したのではない) スレッドは、このコアに固定する。
+    if (reason == grant_end::EXPIRED &&
+        m_threads[borrower].thread.current_kind() == (uint32_t)object_kind::KERNEL_OBJECT)
+      m_lend[borrower].flags |= (uint8_t)((core + 1u) << LEND_PIN_SHIFT);
     __atomic_store_n(&m_lend[borrower].owner, (uint8_t)0, __ATOMIC_RELEASE);
     __atomic_thread_fence(__ATOMIC_SEQ_CST); // 同じく、owner を書いてから状態を読む
     if (m_threads[borrower].thread.is_state(THREAD::state_t::RUNNING) ||

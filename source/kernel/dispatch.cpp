@@ -1056,10 +1056,11 @@ template <> SHIZUKU_SVC_RAM void KERNEL::pendsv_dispatch(KERNEL::CONTEXT *contex
     arm_timer();
     return;
   }
-  // ★借り手がオブジェクトランドのハンドラまたはカーネルオブジェクトの中に居るなら、
-  //   共有台帳等の同期保護のため取り上げを見送る (指摘3: execution role)。
+  // ★借り手がオブジェクトランドのハンドラの中に居るか、このコアが共有表の錠を持っているなら、
+  //   取り上げを見送る。kernel object の実行中でも錠の外なら取り上げる (sleep_us や schedule() の
+  //   空回りに期限が効くように)。取り上げた kobj のスレッドはこのコアに固定する (grant_unwind)。
   if (current_thread_for(*this, core).current_kind() == (uint32_t)object_kind::HANDLER ||
-      current_thread_for(*this, core).current_kind() == (uint32_t)object_kind::KERNEL_OBJECT) {
+      m_table_held[core_idx]) {
     // 時計を期限の少し手前へ戻し、一番内側だけに次の見回りまでの時間を与える。外側と同じ期限なら
     // この段を外すときに時計を期限へ戻すので (LEND_GRACE)、外側も続けて切れる。
     innermost.flags |= LEND_GRACE;

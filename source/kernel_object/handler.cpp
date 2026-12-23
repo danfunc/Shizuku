@@ -1238,6 +1238,8 @@ template <> void KERNEL_OBJECT::set_native_handler_denial(uint32_t id, bool regi
 }
 
 template <> SHIZUKU_HOT void KERNEL_OBJECT::table_lock() {
+  // ★錠を取りに行く前に印を立てる。取った直後に取り上げられる隙を作らない。
+  kernel_instance.set_table_held(true);
   while (true) {
     if (ARCH::cas32(&m_table_lock, 0u, 1u)) {
 #if defined(SHIZUKU_CRASH_RECORD)
@@ -1256,6 +1258,7 @@ template <> SHIZUKU_HOT void KERNEL_OBJECT::table_lock() {
 
 template <> SHIZUKU_HOT void KERNEL_OBJECT::table_unlock() {
   ARCH::store_release32(&m_table_lock, 0u);
+  kernel_instance.set_table_held(false);
 #if defined(SHIZUKU_CRASH_RECORD)
   kobj_diag_mark(objects::boot_diag_breadcrumb::KOBJ_TABLE_UNLOCK);
 #endif

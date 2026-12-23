@@ -80,6 +80,9 @@ public:
   static constexpr uint8_t LEND_LENT = 1u;          // 貸して待っている (= この鎖の祖先)
   static constexpr uint8_t LEND_HAS_DEADLINE = 2u;  // 落ちていれば無制限
   static constexpr uint8_t LEND_GRACE = 4u;         // 期限切れの取り上げを見送り中
+  // kernel object の実行中に取り上げたスレッドは、そのコアでしか claim できない (コア番号 + 1)。
+  // kobj はコア番号とコアごとの状態 (m_rotor など) を持ったまま走るので、移ると他コアの状態を触る。
+  static constexpr uint8_t LEND_PIN_SHIFT = 4u;
 
   // task (優先度を持つ実行の単位)。段 1 ではコアに 1 個 (優先度 0、上限なし) だけ。
   struct task_state {
@@ -449,6 +452,15 @@ public:
   // タイマ例外から呼ばれる (期限の監視。切替そのものは最低優先度の遅延例外で行う)。
   void timer_expired();
 
+  // このコアで走っているコードが共有表の錠を持っている (取りに行っている) 間は、期限が来ても
+  // 乗り換えない。kobj の table_lock / table_unlock が、錠の取得の前と解放の後に呼ぶ。
+  // ★乗り換えはこのコアの例外なので、順序はコンパイラの並べ替えを止めれば足りる。
+  void set_table_held(bool held) {
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    m_table_held[BOARD::core_num()] = held;
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+  }
+
 private:
   friend struct ::shizuku::selftest::task_test_access;
   bool call_frame_push(THREAD &thread, CONTEXT *context, FRAME **frame);
@@ -527,6 +539,7 @@ private:
   task_state m_task[CORE_COUNT];
   // 今タイマへ装填した刻みの大きさ [クロック]。残りから引くために覚えておく。
   uint32_t m_armed[CORE_COUNT];
+  volatile bool m_table_held[CORE_COUNT];
   // ★取り上げを見送ったときに、次に見に来るまでの間隔 [クロック]。
   //   借り手がオブジェクトランドのハンドラの中に居る間は切り替えてはいけない
   //   (下の pendsv_dispatch を参照)。短すぎると見送りの割り込みだけが増え、

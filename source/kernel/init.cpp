@@ -16,6 +16,7 @@ template <> void KERNEL::init() {
     m_current[core] = 0;
     m_current_thread[core] = nullptr; // set_thread_storage が渡されたら張る
     m_armed[core] = 0;
+    m_table_held[core] = false;
   }
   m_step_target = NO_STEP_TARGET;
   m_object_svc_handler = 0;

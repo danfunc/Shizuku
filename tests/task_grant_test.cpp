@@ -421,6 +421,65 @@ void resume_in_chain() {
   assert(state(3) == state_t::READY);
   std::printf("  resume never makes a thread in a lend chain claimable: PASS\n");
 }
+
+// 走っているスレッドに kind を名乗らせる。
+void set_kind(uint32_t self, object_kind kind) {
+  kernel_instance.set_thread_ledger(self, ledgers[self], 8, APP, (uint32_t)kind, KOBJ, HANDLER_ENTRY);
+}
+
+// 共有表の錠を持つ間は期限が来ても乗り換えず、外した後の見回りで乗り換える。
+// 錠は実物の KERNEL_OBJECT::table_lock を取る。
+void table_lock_defers_preemption() {
+  reset();
+  run_for(1, 5000);
+  kernel_object_instance.table_lock();
+  run(5000);
+  assert(g_pended == 1 && current() == 1 && kernel_instance.grant_active());
+  run(100000);  // 持っている間は何度来ても見送る
+  assert(current() == 1 && state(1) == state_t::RUNNING && state(0) == state_t::WAIT_GRANT);
+  kernel_object_instance.table_unlock();
+  run(8192);
+  assert_all_returned(1);
+  assert(reply_of(0).value == EXPIRED);
+  std::printf("  held table lock defers, then switches after unlock: PASS\n");
+}
+
+// kernel object の実行中でも錠の外なら期限で取り上げる。取り上げたスレッドはそのコアに固定する。
+void kernel_object_is_preemptible_and_pinned() {
+  reset();
+  run_for(1, 5000);
+  set_kind(1, object_kind::KERNEL_OBJECT);
+  run(5000);
+  assert_all_returned(1);
+  assert((access::record(1).flags >> KERNEL::LEND_PIN_SHIFT) == 1u);  // コア 0 に固定
+  // 同じコアからは取り直せて、固定は外れる。
+  assert(run_for(1, 5000).error == (uint32_t)object_error::OK && current() == 1);
+  assert(access::record(1).flags == 0);
+  yield();
+  assert(access::record(1).flags == 0);  // 自分で返した分は固定しない
+  // 他コアに固定されたものは claim できず、READY のまま残る。
+  access::record(1).flags = (uint8_t)(2u << KERNEL::LEND_PIN_SHIFT);
+  assert(run_for(1, 5000).error != (uint32_t)object_error::OK && current() == 0);
+  assert(state(1) == state_t::READY);
+  std::printf("  kernel object thread is preempted and pinned to its core: PASS\n");
+}
+
+// HANDLER の実行中は見送る。内側だけに短い猶予が付き、外側が同じ期限なら外すときに続けて切れる。
+void handler_defers_then_cascades() {
+  reset();
+  run_for(1, 5000);
+  run_for(2, 1000000);  // 外側と同じ期限
+  set_kind(2, object_kind::HANDLER);
+  run(5000);
+  assert(current() == 2 && g_armed == 8192);
+  run(8192);
+  assert(current() == 2 && g_armed == 8192);
+  set_kind(2, object_kind::PLAIN);
+  run(8192);
+  assert_all_returned(2);
+  assert(reply_of(0).value == EXPIRED && reply_of(1).value == EXPIRED);
+  std::printf("  handler defers, then all expired levels unwind: PASS\n");
+}
 }  // namespace
 
 int main() {
@@ -434,6 +493,9 @@ int main() {
   }
   inner_never_exceeds_outer();
   same_deadline(31);
+  table_lock_defers_preemption();
+  kernel_object_is_preemptible_and_pinned();
+  handler_defers_then_cascades();
   clock_wraps();
   huge_amount_is_clamped();
   std::printf("[TEST] PASS\n");
