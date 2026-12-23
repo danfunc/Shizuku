@@ -4,7 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 cc_library(
     name = "headers",
-    hdrs = ["armv8m.hpp"],
+    hdrs = ["armv8m.hpp", "mpu_switch_asm.hpp"],
     includes = ["."],
     deps = [
         "//arch:ppb",
@@ -36,6 +36,13 @@ cc_test(
         ":headers",
         "//:internal_headers",
     ],
+)
+
+# 窓の書換えの途中状態を全部並べる。実機の asm の文字列と 1 region の書込み関数をそのまま実行する。
+cc_test(
+    name = "window_switch_test",
+    srcs = ["window_switch_test.cpp"],
+    deps = [":headers"],
 )
 
 cc_test(
