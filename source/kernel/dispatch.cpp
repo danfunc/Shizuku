@@ -1064,6 +1064,10 @@ template <> SHIZUKU_SVC_RAM void KERNEL::pendsv_dispatch(KERNEL::CONTEXT *contex
   if (m_priority[core_idx] != 0 && task.lender == 0 &&
       current_thread_for(*this, core).is_state(THREAD::state_t::TERMINATED))
     task.flags = 0;
+  // 走っている間に (別コアから) 止められた高い task の根。締切を過ぎた眠りを回し続けさせない。
+  if (m_priority[core_idx] != 0 && task.lender == 0 &&
+      current_thread_for(*this, core).is_state(THREAD::state_t::SUSPENDED))
+    task.flags = (uint8_t)(task.flags | TASK_HELD);
   task_service(core_idx);
   const bool expired =
       task.lender != 0 && deadline_passed(m_lend[task.lender - 1u], task.used);

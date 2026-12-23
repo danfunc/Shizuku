@@ -105,6 +105,9 @@ public:
     while (!done(ticket)) {
       const uint64_t now = PORT::now_us();
       if (now - start >= kTimeoutUs) {
+        // done() を読んでから時刻を読むまでに長く横取りされ得る。諦める前に読み直す。
+        if (done(ticket))
+          return true;
         PORT::fail("quiescence: a core did not acknowledge in time");
         return false;
       }

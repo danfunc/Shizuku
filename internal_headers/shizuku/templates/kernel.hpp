@@ -116,6 +116,7 @@ public:
   struct task_request {
     volatile uint8_t wake;
     volatile uint8_t wait;
+    volatile uint8_t unhold; // HELD を解く (ready は変えない)
     uint64_t until_us; // wait と一緒に渡す締切 (0 = 起こされるまで)。wait より先に書く
   };
   // このコアの今の task の優先度。
@@ -133,6 +134,8 @@ public:
   bool task_sleep(uint64_t until_us);
   // 板のアラーム割り込みから呼ぶ。起票するだけで、時刻の判断は PendSV がする。
   void task_alarm_fired();
+  // 板が別コアからの知らせ (doorbell) を受けたときに呼ぶ。依頼があれば PendSV を起票する。
+  void task_kicked();
   static constexpr uint8_t owner_code(uint32_t core, uint32_t priority) {
     return (uint8_t)(((core << 3) | priority) + 1u);
   }
@@ -550,6 +553,7 @@ private:
   const task_state &current_task(uint32_t core) const { return m_tasks[core][m_priority[core]]; }
   // 依頼の旗を task の状態へ移す (PendSV)。
   void task_take_requests(uint32_t core);
+  void task_unhold(uint32_t core, uint32_t priority);
   // 次に走るべき task の優先度 (走れる中で一番高いもの。0 は常に走れる)。
   uint32_t task_select(uint32_t core) const;
   // 今の task を降ろし (鎖と時計はそのまま)、priority の task を載せる。例外の中でだけ呼ぶ。

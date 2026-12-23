@@ -51,6 +51,8 @@ static void (*g_usb_irq_poll)() = nullptr;
 namespace shizuku {
 namespace boards {
 
+extern "C" void shizuku_kernel_task_kicked();
+
 // ---- 猶予期間 (shizuku/quiescence.hpp) の機械語部分 ------------------------
 // ★doorbell は 1 本だけ claim する。SIO_IRQ_BELL は全 doorbell 共通の 1 本の
 //   IRQ なので exclusive で登録する (他の利用者が現れたら起動時に panic して分かる。
@@ -102,6 +104,9 @@ quiescence::domain<rp2350_pico2::QUIESCE_MODE, rp2350_pico2::CORE_COUNT, quiesce
 
 void quiesce_bell_irq() {
   g_quiescence.on_doorbell(shizuku::chips::rp2350::chip::core_id());
+  // 同じ doorbell を task の依頼の知らせにも使う。余分に鳴っても応答が 1 回増えるだけで
+  // (wait() の鳴らし直しと同じ)、猶予期間の論証は変わらない。
+  shizuku_kernel_task_kicked();
 }
 
 // このコアを参加させる。版を読む最初の SVC より前 (init の中) で呼ぶこと。
@@ -140,6 +145,12 @@ bool rp2350_pico2::quiesce_priority_ok() {
 // task の眠りと補充のアラーム。TIMER1 をコアごとに 1 本使う (TIMER0 は pico-sdk の既定の alarm pool と
 // cyw43 が使う)。割り込みは張ったコアの NVIC だけで有効にする。
 extern "C" void shizuku_kernel_task_alarm_fired();
+extern "C" bool shizuku_board_has_task_alarm() { return true; }
+// quiescence と同じ doorbell (相手コアだけに鳴らす)。
+extern "C" void shizuku_board_task_kick(uint32_t) {
+  __dsb();
+  sio_hw->doorbell_out_set = g_quiesce_bell_bit;
+}
 namespace {
 void task_alarm_irq() {
   const uint32_t core = shizuku::chips::rp2350::chip::core_id();

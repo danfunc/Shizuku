@@ -57,7 +57,11 @@ template <> void KERNEL::arm_step(uint32_t);
 template <> void KERNEL::consume_pending_step_slow(core_arg_t<ARCH>);
 template <> void KERNEL::task_alarm_fired();
 template <> void KERNEL::task_program_alarm(uint32_t);
+template <> void KERNEL::task_unhold(uint32_t, uint32_t);
+template <> void KERNEL::task_kicked();
 extern "C" bool shizuku_board_task_alarm(uint64_t deadline_us);
+extern "C" bool shizuku_board_has_task_alarm();
+extern "C" void shizuku_board_task_kick(uint32_t core);
 
 // ---- 貸してもらった記憶をスレッド表として据える ----------------------------
 // ★所有はオブジェクトランド、保護はここで検査する。カーネルの簿記が非特権から
@@ -94,6 +98,7 @@ template <> void KERNEL::set_thread_storage(void *memory, uintptr_t bytes) {
       m_task_request[core][priority].wake = 0;
       m_task_request[core][priority].wait = 0;
       m_task_request[core][priority].until_us = 0;
+      m_task_request[core][priority].unhold = 0;
     }
     m_alarm[core] = 0;
     m_tasks[core][0].flags = TASK_CREATED | TASK_READY;
@@ -540,6 +545,21 @@ template <> kernel_error KERNEL::task_ready(uint32_t priority) {
   return kernel_error::OK;
 }
 
+template <> void KERNEL::task_unhold(uint32_t core, uint32_t priority) {
+  m_task_request[core][priority].unhold = 1;
+  __atomic_thread_fence(__ATOMIC_SEQ_CST); // 状態語 → 個別の旗 → まとめの旗
+  m_task_requests[core] = 1;
+  if (core == BOARD::core_num())
+    ARCH::pend_context_switch();
+  else
+    shizuku_board_task_kick(core);
+}
+extern "C" void shizuku_kernel_task_kicked() { kernel_instance.task_kicked(); }
+template <> void KERNEL::task_kicked() {
+  if (m_task_requests[BOARD::core_num()] != 0)
+    ARCH::pend_context_switch();
+}
+
 template <> void KERNEL::task_take_requests(uint32_t core) {
   if (m_task_requests[core] == 0)
     return;
@@ -564,11 +584,15 @@ template <> void KERNEL::task_take_requests(uint32_t core) {
       if ((task.flags & TASK_CREATED) == 0)
         continue;
       task.wake_us = 0;
-      if ((task.flags & TASK_HELD) != 0)
-        task.flags = (uint8_t)(task.flags & ~TASK_HELD);
-      else if ((task.flags & TASK_READY) != 0)
+      // 止まっている task への起こしは ready にするだけで、止まりは解かない。
+      if ((task.flags & (TASK_HELD | TASK_READY)) == TASK_READY)
         task.flags = (uint8_t)(task.flags | TASK_WAKE_PENDING);
       task.flags = (uint8_t)(task.flags | TASK_READY);
+    }
+    // 起こしの後に解く (同じ回の起こしが「止まっていた間の分」のまま扱われるように)。
+    if (request.unhold != 0) {
+      request.unhold = 0;
+      task.flags = (uint8_t)(task.flags & ~TASK_HELD);
     }
   }
 }
@@ -622,6 +646,10 @@ template <> void KERNEL::task_reschedule(uint32_t core) {
   task_program_alarm(core);
 }
 
+// アラームの有無。時刻を載せる口とは分ける: スレッド側は有無を訊くだけで、アラームを書くのは PendSV だけ。
+extern "C" [[gnu::weak]] bool shizuku_board_has_task_alarm() { return false; }
+// core の PendSV を起こす (別コアからの依頼)。口の無い板では、そのコアの次の PendSV まで遅れる。
+extern "C" [[gnu::weak]] void shizuku_board_task_kick(uint32_t core) { (void)core; }
 // 板がアラームを持たなければ false。持つ板はこの名前を強いシンボルで置き換える。
 // deadline_us は BOARD::time_us の時刻 (0 = 取り消し)。
 extern "C" [[gnu::weak]] bool shizuku_board_task_alarm(uint64_t deadline_us) {
@@ -641,7 +669,7 @@ template <> kernel_error KERNEL::task_set_limit(uint32_t priority, uint32_t cap,
     return kernel_error::BAD_REQUEST;
   task_state &task = m_tasks[core][priority];
   if ((task.flags & (TASK_CREATED | TASK_READY)) != TASK_CREATED ||
-      (cap != 0 && !shizuku_board_task_alarm(m_alarm[core])))
+      (cap != 0 && !shizuku_board_has_task_alarm()))
     return kernel_error::BAD_REQUEST;
   task.period_us = period_us;
   task.left = (int32_t)cap;
@@ -654,7 +682,7 @@ template <> kernel_error KERNEL::task_set_limit(uint32_t priority, uint32_t cap,
 template <> bool KERNEL::task_sleep(uint64_t until_us) {
   const uint32_t core = BOARD::core_num();
   const uint32_t priority = m_priority[core];
-  if (priority == 0 || !shizuku_board_task_alarm(m_alarm[core]))
+  if (priority == 0 || !shizuku_board_has_task_alarm())
     return false;
   task_request &request = m_task_request[core][priority];
   request.until_us = until_us;
@@ -781,10 +809,10 @@ template <> void KERNEL::resume(uint32_t thread) {
     }
     if ((uint32_t)next == from || !ARCH::cas32(state, from, (uint32_t)next) ||
         next == THREAD::state_t::READY) {
-      // 止まりになっていた task は起こし直す。別コアの task はそのコアの次の PendSV で拾われる。
-      if (owner != 0 && (owner - 1u) >> 3 == BOARD::core_num() &&
-          (m_tasks[BOARD::core_num()][(owner - 1u) & 7u].flags & TASK_HELD) != 0)
-        task_ready((owner - 1u) & 7u);
+      // 止まりになっていた task は、持ち主のコアに依頼して解く (flags を書くのはそのコアだけ)。
+      // HELD かどうかはここでは読まない: 相手のコアがこれから立てるところかもしれない。
+      if (owner != 0 && ((owner - 1u) & 7u) != 0)
+        task_unhold((owner - 1u) >> 3, (owner - 1u) & 7u);
       return;
     }
     from = (uint32_t)next;

@@ -28,13 +28,21 @@ uint32_t g_pended = 0;  // pend_context_switch の回数
 uint64_t g_now = 1000;  // 板の時刻
 uint64_t g_alarm = 0;   // 載っているアラーム (0 = 無し)
 bool g_has_alarm = true;
+uint32_t g_alarm_writes = 0;  // アラームへ時刻を書いた回数
+uint32_t g_kicked = 0;        // 別コアへ知らせた先の bit
 }  // namespace
+#if defined(SHIZUKU_TASK_SMP)
+uint32_t shizuku_test_core = 0;
+#endif
 
 extern "C" void shizuku_rv32_return_stub() {}
+extern "C" bool shizuku_board_has_task_alarm() { return g_has_alarm; }
+extern "C" void shizuku_board_task_kick(uint32_t core) { g_kicked |= 1u << core; }
 extern "C" bool shizuku_board_task_alarm(uint64_t deadline_us) {
   if (!g_has_alarm)
     return false;
   g_alarm = deadline_us;
+  ++g_alarm_writes;
   return true;
 }
 
@@ -170,6 +178,8 @@ void reset() {
   g_now = 1000;
   g_alarm = 0;
   g_has_alarm = true;
+  g_alarm_writes = 0;
+  g_kicked = 0;
 }
 
 uint32_t current() { return kernel_instance.current_thread_id(); }
@@ -842,6 +852,87 @@ void boards_without_an_alarm_keep_the_old_behaviour() {
   assert(kernel_instance.task_set_limit(0, 1000, 1000) == kernel_error::BAD_REQUEST);
   std::printf("  without a board alarm nothing changes: PASS\n");
 }
+// スレッド側の口はアラームへ時刻を書かない (PendSV の載せた時刻を古い値で上書きしない)。
+void thread_side_never_writes_the_alarm() {
+  reset();
+  create_task(3, 10);
+  assert(kernel_instance.task_set_limit(3, 30000, 1000) == kernel_error::OK && g_alarm_writes == 0);
+  ready_task(3);
+  g_alarm_writes = 0;
+  assert(kernel_instance.task_sleep(5000) && g_alarm_writes == 0);
+  pendsv();
+  assert(priority() == 0 && g_alarm == 5000);
+  alarm_at(5000);
+  wait_task();
+  assert(priority() == 0);
+  std::printf("  thread-side calls never write the alarm: PASS\n");
+}
+
+// 走っている間に止められた高い task の根が眠りの口を回しても、下の task へ譲る。
+void suspended_root_yields_the_core() {
+  reset();
+  create_task(3, 10);
+  ready_task(3);
+  kernel_instance.suspend(10);  // 別コアからの停止は状態語を書くだけ
+  assert(kernel_instance.task_sleep(500));  // 締切は過ぎている
+  pendsv();
+  assert(priority() == 0 && current() == 0 && state(10) == state_t::SUSPENDED);
+  kernel_instance.resume(10);
+  pendsv();
+  assert(priority() == 3 && current() == 10 && state(10) == state_t::RUNNING);
+  wait_task();
+  assert(priority() == 0);
+  std::printf("  a suspended task root does not keep the core: PASS\n");
+}
+
+// デバッガが高い task を止める経路でも、そこまで走った分を上限から引く。
+void debug_stop_charges_the_cap() {
+  reset();
+  create_capped_task(3, 10, 30000, 1000);
+  run(10000);
+  kernel_instance.debug_dispatch(context(current()));
+  assert(priority() == 0 && task_of(3).left == 20000);
+  kernel_instance.resume(10);
+  pendsv();
+  assert(priority() == 3 && g_armed == 20000);
+  wait_task();
+  assert(priority() == 0);
+  std::printf("  a debug stop charges the capped task: PASS\n");
+}
+
+#if defined(SHIZUKU_TASK_SMP)
+}  // namespace
+namespace shizuku::boards {
+void esp32_c6::launch_core(void (*)()) { std::abort(); }
+}
+// 2 コア目は起こさない (handler.cpp が参照するだけ)。
+namespace shizuku {
+template <>
+void KERNEL::bootstrap_secondary(uint32_t, void (*)(), uintptr_t, uintptr_t, KERNEL::THREAD::stack_call_record *,
+                                 uint32_t) {
+  std::abort();
+}
+}
+namespace {
+// 別コアからの resume は依頼の旗を書いて持ち主のコアへ知らせる。
+void remote_resume_wakes_a_held_task() {
+  reset();
+  create_task(3, 10);
+  ready_task(3);
+  kernel_instance.debug_dispatch(context(current()));
+  assert(priority() == 0 && state(10) == state_t::SUSPENDED);
+  const uint32_t pended = g_pended;
+  shizuku_test_core = 1;
+  kernel_instance.resume(10);
+  shizuku_test_core = 0;
+  assert(g_kicked == 1u << 0 && g_pended == pended && state(10) == state_t::PREEMPTED);
+  pendsv();  // 知らせを受けたコアの PendSV
+  assert(priority() == 3 && current() == 10 && state(10) == state_t::RUNNING);
+  wait_task();
+  assert(priority() == 0);
+  std::printf("  a resume from another core wakes the held task: PASS\n");
+}
+#endif
 }  // namespace
 
 int main() {
@@ -858,6 +949,12 @@ int main() {
   cap_covers_the_whole_chain();
   sleeping_root_wakes_on_the_alarm();
   boards_without_an_alarm_keep_the_old_behaviour();
+  thread_side_never_writes_the_alarm();
+  suspended_root_yields_the_core();
+  debug_stop_charges_the_cap();
+#if defined(SHIZUKU_TASK_SMP)
+  remote_resume_wakes_a_held_task();
+#endif
   resume_in_chain();
   lend_to_ancestor();
   lend_to_expired_ancestor();

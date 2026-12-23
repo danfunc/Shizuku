@@ -49,7 +49,12 @@ struct FakePort {
   }
   static void clear() { pending &= ~(1u << current); } // 実行中コアの bell だけ消す
   static bool can_wait() { return can_wait_flag; }
-  static uint64_t now_us() { return clock_us; }
+  static inline std::function<void()> on_now; // done() を読んだ後に時刻を読む所で割り込む
+  static uint64_t now_us() {
+    if (on_now)
+      on_now();
+    return clock_us;
+  }
   static void relax() {
     clock_us += 10;
     ++relax_steps;
@@ -87,6 +92,7 @@ static void reset_all() {
   FakePort::current = 0;
   FakePort::fail_count = 0;
   FakePort::last_msg = "";
+  FakePort::on_now = nullptr;
   FakePort::remote = nullptr;
   FakeShadow::calls.clear();
   FakeShadow::probe = nullptr;
@@ -123,6 +129,26 @@ static void t01_ack_delay() {
   CHECK(d.wait(t));
   CHECK(FakePort::relax_steps >= 5);
   CHECK(d.done(t));
+  CHECK(FakePort::fail_count == 0);
+}
+
+// 1b. 「まだ」と読んだ直後に長く横取りされ、その間に応答が済んでいたら時間切れにしない。
+static void t01b_preempted_after_done_check() {
+  reset_all();
+  Dom d;
+  d.join(0);
+  d.join(1);
+  const uint32_t t = d.request();
+  int calls = 0;
+  FakePort::on_now = [&] {
+    if (++calls != 2) // 1 回目は開始時刻、2 回目はループの中 (done() が偽だった後)
+      return;
+    service(d, 0);
+    service(d, 1);
+    FakePort::clock_us += 3000000;
+  };
+  CHECK(d.wait(t));
+  CHECK(calls >= 2);
   CHECK(FakePort::fail_count == 0);
 }
 
@@ -376,6 +402,7 @@ static void t12b_board_synchronize_calls_quiesce() {
 
 int main() {
   t01_ack_delay();
+  t01b_preempted_after_done_check();
   t02_non_joined_not_waited();
   t03_two_requests_one_run();
   t04_timeout();
