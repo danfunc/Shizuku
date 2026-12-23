@@ -143,6 +143,8 @@ struct shizuku::selftest::task_test_access {
   // arena を試験の記憶に張り、オブジェクト APP にメソッド 0 を 1 つ持たせる。
   static void kobj_arenas(void *stack, uintptr_t stack_bytes, void *book, uintptr_t book_bytes) {
     auto &k = kernel_object_instance;
+    for (auto &held : k.m_thread_stack) held = 0;  // 前の場面の arena は使わない
+    for (auto &held : k.m_thread_ledger) held = 0;
     k.arena_init(k.m_objects_arena, (uintptr_t)stack, stack_bytes);
     k.arena_init(k.m_bookkeeping, (uintptr_t)book, book_bytes);
     k.m_objects[KERNEL_OBJECT::ROOT_OBJECT].created = true;
@@ -159,12 +161,35 @@ struct shizuku::selftest::task_test_access {
     while (k.arena_allocate(k.m_objects_arena, STACK_BYTES, KERNEL_OBJECT::ROOT_OBJECT) != 0) {
     }
   }
+  // 2 つの arena に、あと何個ずつ取れるか (数えたら返す)。
+  static uint32_t free_blocks(bool stack) {
+    auto &k = kernel_object_instance;
+    auto &arena = stack ? k.m_objects_arena : k.m_bookkeeping;
+    const uintptr_t bytes = stack ? STACK_BYTES : 256;
+    uintptr_t taken[128];
+    uint32_t n = 0;
+    while (n < 128 && (taken[n] = k.arena_allocate(arena, bytes, KERNEL_OBJECT::ROOT_OBJECT)) != 0)
+      ++n;
+    for (uint32_t i = n; i != 0; --i) assert(k.arena_release(arena, taken[i - 1]));
+    return n;
+  }
   static uintptr_t stack_of(uint32_t thread) { return kernel_object_instance.m_thread_stack[thread]; }
   static uintptr_t spawn(object_error &error) {
     return kernel_object_instance.spawn_method(KERNEL_OBJECT::ROOT_OBJECT, 0, 0, error);
   }
   static constexpr uintptr_t STACK_BYTES = KERNEL_OBJECT::THREAD_STACK_BYTES;
   static void irq_reset() { shizuku_test_unmasked = nullptr; }
+  // request は呼び手の stack (give_stack した領域) に置いて渡す。
+  static uintptr_t register_irq(uintptr_t request, object_error &error) {
+    return kernel_object_instance.register_irq(request, error);
+  }
+  static uintptr_t create_task_call(uintptr_t request, object_error &error) {
+    return kernel_object_instance.create_task(request, error);
+  }
+  static bool create_receiver_capped(uint32_t priority, uint32_t cap, uint32_t period,
+                                     object_error &error) {
+    return kernel_object_instance.create_receiver(priority, cap, period, error);
+  }
   static uint32_t donations() { return kernel_instance.m_donations[0]; }
   static KERNEL::irq_source &source(uint32_t id) { return kernel_instance.m_sources[0][id]; }
   static KERNEL::task_queue &queue(uint32_t priority) { return kernel_instance.m_queue[0][priority]; }
@@ -1410,7 +1435,102 @@ void receivers_are_spawned_parked() {
   std::printf("  the receiver is created parked and runs as the task root: PASS\n");
 }
 
+// 作成に失敗したら、スレッドの枠・stack・台帳・task の印は元の数に戻る。
+uint32_t free_threads() {
+  uint32_t n = 0;
+  for (uint32_t i = 1; i < THREADS; ++i)
+    n += state(i) == state_t::UNINITIALIZED;
+  return n;
+}
+void a_failed_creation_leaves_nothing() {
+  reset();
+  alignas(16) static uint8_t stack_arena[task_access::STACK_BYTES * 6];
+  alignas(16) static uint8_t book_arena[16384];
+  task_access::kobj_arenas(stack_arena, sizeof(stack_arena), book_arena, sizeof(book_arena));
+  assert(task_access::give_stack(0, task_access::STACK_BYTES));  // 呼び手の stack
+  assert(kernel_instance.terminate_if_idle(31));
+  kernel_instance.release(31);
+  const uint32_t threads = free_threads();
+  const uint32_t stacks_free = task_access::free_blocks(true), books_free = task_access::free_blocks(false);
+  const auto unchanged = [&] {
+    return free_threads() == threads && task_access::free_blocks(true) == stacks_free &&
+           task_access::free_blocks(false) == books_free;
+  };
+  assert(stacks_free != 0 && stacks_free < 128 && books_free < 128);
+  object_error error = object_error::OK;
+  for (int i = 0; i < 4; ++i) {
+    error = object_error::OK;
+    assert(!task_access::create_receiver_capped(3, 100, 0, error));
+    assert(error == object_error::NOT_RUNNABLE);
+    assert(kernel_instance.task_kind(3) == 0 && unchanged());
+  }
+  // 同じ優先度に task がある: スレッドを作った後で失敗する道。
+  create_task(3, 10);
+  for (int i = 0; i < 4; ++i) {
+    error = object_error::OK;
+    assert(!task_access::create_receiver_capped(3, 0, 0, error));
+    assert(error == object_error::NOT_RUNNABLE);
+    assert(unchanged() && task_access::task(3).running == 10);
+  }
+  // create_task: 上限の指定がおかしいと task は作られない。
+  auto &create = *reinterpret_cast<task_create_request *>(task_access::stack_of(0));
+  create = task_create_request{};
+  create.priority = 4;
+  create.thread = 11;
+  create.cap_cycles = 100;
+  create.period_us = 0;
+  error = object_error::OK;
+  task_access::create_task_call((uintptr_t)&create, error);
+  assert(error == object_error::NOT_RUNNABLE);
+  assert(kernel_instance.task_kind(4) == 0 && state(11) == state_t::READY &&
+         task_access::record(11).owner == 0);
+  // register_irq: 源を足せなければ、作った受付も残らない。
+  auto &irq = *reinterpret_cast<irq_request *>(task_access::stack_of(0));
+  irq = irq_request{};
+  irq.object = KERNEL_OBJECT::ROOT_OBJECT;
+  irq.method = 0;
+  irq.irq = 7;  // board_irq_attach が断る番号
+  irq.priority = 2;
+  for (int i = 0; i < 4; ++i) {
+    error = object_error::OK;
+    task_access::register_irq((uintptr_t)&irq, error);
+    assert(error == object_error::NOT_RUNNABLE);
+    assert(kernel_instance.task_kind(2) == 0 && unchanged());
+  }
+  irq.irq = 1;
+  error = object_error::OK;
+  task_access::register_irq((uintptr_t)&irq, error);
+  assert(error == object_error::OK && kernel_instance.task_kind(2) == 2);
+  assert(free_threads() == threads - 1 && task_access::free_blocks(true) < stacks_free);
+  std::printf("  a failed task creation leaves nothing behind: PASS\n");
+}
+
 #if defined(SHIZUKU_TASK_SMP)
+// 受付は task の根になるまで READY にならない (別のコアが走らせない)。
+bool g_receiver_was_ready = false;
+void watch_receiver() {
+  for (uint32_t i = 1; i < THREADS; ++i)
+    if (task_access::stack_of(i) != 0 && state(i) == state_t::READY)
+      g_receiver_was_ready = true;
+}
+void a_receiver_is_never_ready_before_it_is_a_root() {
+  reset();
+  alignas(16) static uint8_t stack_arena[task_access::STACK_BYTES * 3];
+  alignas(16) static uint8_t book_arena[16384];
+  task_access::kobj_arenas(stack_arena, sizeof(stack_arena), book_arena, sizeof(book_arena));
+  assert(kernel_instance.terminate_if_idle(31));
+  kernel_instance.release(31);
+  object_error error = object_error::OK;
+  shizuku_test_unmasked = watch_receiver;
+  assert(task_access::create_receiver(3, error));
+  shizuku_test_unmasked = nullptr;
+  assert(!g_receiver_was_ready);
+  const uint32_t thread = task_access::task(3).running;
+  ready_task(3);
+  retire(thread);
+  std::printf("  a receiver is never ready before it is the task root: PASS\n");
+}
+
 void migrate_to_core1() {
   const uint32_t self = task_access::current_of(0);
   task_access::current_of(1) = self;
@@ -1488,6 +1608,10 @@ int main() {
   higher_receiver_preempts_and_the_cap_holds_it();
   donation_runs_the_owner_until_it_yields();
   receivers_are_spawned_parked();
+  a_failed_creation_leaves_nothing();
+#if defined(SHIZUKU_TASK_SMP)
+  a_receiver_is_never_ready_before_it_is_a_root();
+#endif
   a_yield_that_ends_no_donation_keeps_its_number();
   a_proxy_that_exits_is_not_resumed(false);
   a_proxy_that_exits_is_not_resumed(true);

@@ -199,6 +199,11 @@ public:
   // 上限 cap [クロック] と周期を決める (cap = 0 は上限なし)。task が走れる状態になる前にだけ呼べる。
   // アラームの無い板では断る。
   kernel_error task_set_limit(uint32_t priority, uint32_t cap, uint32_t period_us);
+  // 上限と周期がこの板で通るか。何かを作る前に調べる。
+  bool task_limit_ok(uint32_t cap, uint32_t period_us) const;
+  // まだ走らせていない task を取り消し、根のスレッド番号を返す (始末は呼び手)。
+  // 走らせた後か、源が付いていれば取り消さず 0。
+  uint32_t task_abandon(uint32_t priority);
   // このコアの今の task (優先度 1..7) の根のスレッドを until_us (BOARD::time_us の時刻) まで眠らせる。
   // アラームの無い板では false (呼び手は今までどおり回って待つ)。
   bool task_sleep(uint64_t until_us);

@@ -67,6 +67,7 @@ template <> kernel_error KERNEL::task_donate(uint32_t, uint32_t);
 template <> bool KERNEL::task_end_donation(uint32_t);
 template <> void KERNEL::task_set_donate(uint32_t, uint32_t, uint32_t);
 template <> bool KERNEL::task_drop_donations(uint32_t, uint32_t);
+template <> bool KERNEL::task_limit_ok(uint32_t, uint32_t) const;
 template <> void KERNEL::receiver_restart(uint32_t, const KERNEL::task_queue &);
 template <> void KERNEL::task_reschedule(uint32_t);
 template <> void KERNEL::set_thread_ledger(uint32_t, KERNEL::call_ledger_entry *, uint32_t,
@@ -1026,11 +1027,10 @@ template <> void KERNEL::task_alarm_fired() {
 template <> kernel_error KERNEL::task_set_limit(uint32_t priority, uint32_t cap, uint32_t period_us) {
   irq_guard<BOARD, ARCH> guard;
   const uint32_t core = BOARD::core_num();
-  if (priority == 0 || priority >= TASK_COUNT || cap > MAX_LEND_CYCLES || (cap != 0 && period_us == 0))
+  if (priority == 0 || priority >= TASK_COUNT || !task_limit_ok(cap, period_us))
     return kernel_error::BAD_REQUEST;
   task_state &task = m_tasks[core][priority];
-  if ((task.flags & (TASK_CREATED | TASK_READY)) != TASK_CREATED ||
-      (cap != 0 && !board_has_task_alarm<BOARD>()))
+  if ((task.flags & (TASK_CREATED | TASK_READY)) != TASK_CREATED)
     return kernel_error::BAD_REQUEST;
   task.period_us = period_us;
   task.left = (int32_t)cap;
@@ -1038,6 +1038,26 @@ template <> kernel_error KERNEL::task_set_limit(uint32_t priority, uint32_t cap,
   __atomic_thread_fence(__ATOMIC_RELEASE);
   task.cap = cap;
   return kernel_error::OK;
+}
+
+template <> bool KERNEL::task_limit_ok(uint32_t cap, uint32_t period_us) const {
+  return cap == 0 || (cap <= MAX_LEND_CYCLES && period_us != 0 && board_has_task_alarm<BOARD>());
+}
+
+template <> uint32_t KERNEL::task_abandon(uint32_t priority) {
+  irq_guard<BOARD, ARCH> guard;
+  const uint32_t core = BOARD::core_num();
+  if (priority == 0 || priority >= TASK_COUNT ||
+      (m_tasks[core][priority].flags & (TASK_CREATED | TASK_READY)) != TASK_CREATED)
+    return 0;
+  for (uint32_t index = 0; index < SOURCE_COUNT; ++index)
+    if (m_sources[core][index].flags != 0 && m_sources[core][index].task == priority)
+      return 0;
+  const uint32_t thread = m_tasks[core][priority].running;
+  m_tasks[core][priority].flags = 0;
+  m_queue[core][priority].entry = 0;
+  __atomic_store_n(&m_lend[thread].owner, (uint8_t)0, __ATOMIC_RELEASE);
+  return thread;
 }
 
 template <> bool KERNEL::task_sleep(uint64_t until_us) {

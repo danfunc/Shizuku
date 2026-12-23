@@ -1925,6 +1925,11 @@ bool KERNEL_OBJECT::create_receiver(uint32_t priority, uint32_t cap_cycles, uint
                                     object_error &error) {
   constexpr uintptr_t kStackAlign = ARCH::STACK_WINDOW_ALIGN;
   constexpr uintptr_t kStackSlack = kStackAlign > BLOCK_ALIGN ? kStackAlign : 0;
+  // ★上限の指定がおかしければ何も作らない (受付でない task や止まったままの受付を残さない)。
+  if (!kernel_instance.task_limit_ok(cap_cycles, period_us)) {
+    error = object_error::NOT_RUNNABLE;
+    return false;
+  }
   table_lock();
   const uintptr_t stack =
       arena_allocate(m_objects_arena, THREAD_STACK_BYTES + kStackSlack, KERNEL_OBJECT_ID);
@@ -1968,6 +1973,9 @@ bool KERNEL_OBJECT::create_receiver(uint32_t priority, uint32_t cap_cycles, uint
       kernel_instance.task_receiver(priority, (uintptr_t)&KERNEL_OBJECT::receiver_entry, base,
                                     THREAD_STACK_BYTES) != kernel_error::OK ||
       kernel_instance.task_set_limit(priority, cap_cycles, period_us) != kernel_error::OK) {
+    // 同じ優先度を先に作られた場合など。根にできなかったスレッドは全部返す。
+    kernel_instance.terminate(spawned.thread);
+    reclaim(spawned.thread);
     error = object_error::NOT_RUNNABLE;
     return false;
   }
@@ -2022,6 +2030,13 @@ uintptr_t KERNEL_OBJECT::register_irq(uintptr_t request_ptr, object_error &error
       value = (uintptr_t)source;
     }
   }
+  // ★源を足せなかったら、この呼出しで作った受付も消す (残すと同じ指定でやり直せない)。
+  if (kind == 0 && ready && error != object_error::OK)
+    if (const uint32_t receiver = kernel_instance.task_abandon(request.priority)) {
+      kernel_instance.terminate(receiver);
+      reclaim(receiver);
+      ready = false;
+    }
   if (kind == 0 && ready)
     (void)kernel_instance.task_ready(request.priority);
   kernel_instance.unpin_current(affinity);
@@ -2066,6 +2081,11 @@ uintptr_t KERNEL_OBJECT::create_task(uintptr_t request_ptr, object_error &error)
     return 0;
   }
   const task_create_request request = *(const task_create_request *)request_ptr;
+  // ★先に上限を調べる。task_create の後で断ると、走れない task が残る。
+  if (!kernel_instance.task_limit_ok(request.cap_cycles, request.period_us)) {
+    error = object_error::NOT_RUNNABLE;
+    return 0;
+  }
   const uint32_t affinity = kernel_instance.pin_current();
   if (kernel_instance.task_create(request.priority, request.thread) != kernel_error::OK ||
       kernel_instance.task_set_limit(request.priority, request.cap_cycles, request.period_us) !=
