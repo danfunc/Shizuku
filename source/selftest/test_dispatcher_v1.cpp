@@ -192,6 +192,9 @@ struct dispatcher_test_access {
         (parent_handler_entry == 0 ||
          parent_handler_object == kernel_instance.svc_handler_object());
     object.methods[method] = entry;
+    // 本物の表はハンドラの登録で印を付ける (set_native_handler_denial)。行を直接組むここでも同じ印を付ける。
+    if (id == kernel_instance.svc_handler_object())
+      object.native_call_flags |= KERNEL_OBJECT::ROW_FLAG_NATIVE_CALL_DENIED;
   }
   static void set_creator(uint32_t id, uint32_t creator) {
     kernel_object_instance.m_objects[id].creator_object = creator;
@@ -248,9 +251,10 @@ int esp32_c6::dma_claim() { std::abort(); }
 void esp32_c6::dma_copy(int, const void *, void *, uint32_t) { std::abort(); }
 bool esp32_c6::dma_busy(int) { std::abort(); }
 void esp32_c6::dma_release(int) { std::abort(); }
-uint64_t esp32_c6::time_us() { std::abort(); }
 uint32_t esp32_c6::cycles_per_us() { std::abort(); }
 #endif
+// thread.cpp の task の上限が参照する。この試験は task を使わないので、呼ばれたら落とす。
+uint64_t esp32_c6::time_us() { std::abort(); }
 }
 
 #if defined(SHIZUKU_TEST_REAL_KERNEL_OBJECT)
@@ -294,6 +298,14 @@ uintptr_t plic_vector_mode::kstack_top() { return 0x40812000u; }
 void plic_vector_mode::switch_object_pmp(uint32_t) {}
 bool plic_vector_mode::is_kstack_address(uintptr_t) { return false; }
 uintptr_t plic_vector_mode::kstack_limit() { return 0; }
+// 呼出しの記録の検査 (U caller) が見る thread の stack 範囲。模擬の範囲を返し、試験が stack_limit を上げて
+// 「余地が尽きた」状況を据えたら下限もそこまで上げる (M caller の検査と同じ状況になる)。
+bool plic_vector_mode::thread_stack_bounds(uintptr_t &base, uintptr_t &limit) {
+  const uintptr_t raised = shizuku::kernel_instance.current_context()->stack_limit;
+  base = raised > g_simulated_stack_base ? raised : g_simulated_stack_base;
+  limit = g_simulated_stack_limit;
+  return base != 0 && limit > base;
+}
 bool plic_vector_mode::user_stack_bounds(uint32_t, uintptr_t &base, uintptr_t &limit) {
   base = g_simulated_stack_base;
   limit = g_simulated_stack_limit;
