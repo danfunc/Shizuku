@@ -140,6 +140,12 @@ cc_test(
     ],
     defines = ["SHIZUKU_TEST_REAL_KERNEL_OBJECT=1"],
     local_defines = ["SHIZUKU_C6_SKELETON_PERMITTED=1"],
+    # 本物の kobj は確保した番地を RV32 の 32 bit レジスタで受け渡すので、4GiB 未満の確保が要る。
+    # arm64 macOS は 4GiB 未満が __PAGEZERO で、縮めた実行ファイルは起動できないので作らない。
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     deps = [
         ":internal_headers",
         ":object_ids",
