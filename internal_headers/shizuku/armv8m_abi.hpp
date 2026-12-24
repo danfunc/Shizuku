@@ -6,6 +6,12 @@
 #include <type_traits>
 #include <utility>
 
+// clang の host build (Apple Silicon の試験) は、naked 関数の中の C++ の文と、ARM の clobber 名 "vfpcc" を
+// 未実体化の template でも拒む。ARM 向けと GCC の host build では何も変わらない。
+#if defined(__clang__) && !defined(__arm__)
+#define SHIZUKU_ARMV8M_CLANG_HOST 1
+#endif
+
 namespace shizuku::armv8m_abi {
 
 // The converter owns this area; the kernel must never use it as return authority.
@@ -96,6 +102,13 @@ fp_body(uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
 
 // call_entry has already placed argument five at [sp]. This leaf changes no
 // arguments or callee-saved registers and passes control to a normal body.
+#if defined(SHIZUKU_ARMV8M_CLANG_HOST)
+// host では呼ばれない (address を取るだけ)。
+template <auto F> __attribute__((used)) void fp_entry() {
+  static_assert(fp_entry_traits<decltype(F)>::supported);
+  __builtin_trap();
+}
+#else
 template <auto F>
 __attribute__((naked, used)) void fp_entry() {
   using R = typename fp_entry_traits<decltype(F)>::result_type;
@@ -110,6 +123,7 @@ __attribute__((naked, used)) void fp_entry() {
                  "bx r12\n" : : "i" (&fp_body<F>));
   }
 }
+#endif
 
 template <auto F> inline uintptr_t entry_address() {
   if constexpr (fp_entry_traits<decltype(F)>::supported)
@@ -246,7 +260,10 @@ template <bool Service = false, bool ObserveScratch = false, bool ObserveFP = fa
       : "r4", "r5", "r6", "r8", "r9", "r10", "r11", "lr",
         "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7",
         "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15",
-        "vfpcc", "cc", "memory");
+#if !defined(SHIZUKU_ARMV8M_CLANG_HOST)
+        "vfpcc",
+#endif
+        "cc", "memory");
   if constexpr (TimeReply) return {r0, r1, r2};
   else return {r0, r1};
 }
