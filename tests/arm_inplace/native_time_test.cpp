@@ -25,6 +25,8 @@ struct Mode {
   static constexpr bool GRANT_ROUNDS_OUTWARD = false;
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
   static constexpr uint32_t CALL_HEADROOM = 0;
   static constexpr bool HAS_CYCLE_COUNTER = false;
   static constexpr uint32_t TIMER_MAX_CYCLES = UINT32_MAX;

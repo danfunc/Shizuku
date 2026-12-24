@@ -41,6 +41,8 @@ struct ok_unprot {
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 8u;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
 };
 struct ok_prot {
   using context_t = cf;
@@ -57,6 +59,8 @@ struct ok_prot {
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr uintptr_t STACK_WINDOW_ALIGN = 32u;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
   static w encode_stack_window(uintptr_t, uintptr_t) { return {}; }
   using protection_image = int;
   static constexpr int EMPTY_IMAGE = 0;
@@ -111,6 +115,10 @@ expect_fail required_mismatch \
 expect_fail stack_without_prot \
   'struct bad : ok_unprot { using context_t = ct; static constexpr bool HAS_STACK_WINDOW = true; }; template struct shizuku::protection_check<bad, false>;' \
   'HAS_STACK_WINDOW は HAS_OBJECT_PROTECTION が必要'
+
+expect_fail window_without_shape \
+  'struct bad : ok_prot { using context_t = ct; static constexpr bool HAS_STACK_WINDOW = true; static void switch_callee_protection(context_t &, exception_frame_t &, uint32_t, bool) {} }; template struct shizuku::protection_check<bad, true>;' \
+  'STACK_WINDOW_FIXED_BOTTOM を宣言すること'
 
 expect_fail grant_none_with_prot \
   'struct bad : ok_prot { static constexpr shizuku::grant_access GRANT_ACCESS = shizuku::grant_access::NONE; }; template struct shizuku::protection_check<bad, true>;' \

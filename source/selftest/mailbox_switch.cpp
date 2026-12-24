@@ -114,16 +114,20 @@ struct api_result {
 }
 
 template <typename A> [[gnu::always_inline]] inline uint32_t cycles_now() {
+  if constexpr (requires { A::cycle_counter_read_serialized(); }) {
+    return A::cycle_counter_read_serialized();
+  } else {
 #if defined(__riscv)
-  __asm__ volatile("fence" ::: "memory");
-  const uint32_t cycles = A::cycle_counter_read();
-  __asm__ volatile("fence" ::: "memory");
+    __asm__ volatile("fence" ::: "memory");
+    const uint32_t cycles = A::cycle_counter_read();
+    __asm__ volatile("fence" ::: "memory");
 #else
-  __asm__ volatile("isb" ::: "memory");
-  const uint32_t cycles = A::cycle_counter_read();
-  __asm__ volatile("isb" ::: "memory");
+    __asm__ volatile("isb" ::: "memory");
+    const uint32_t cycles = A::cycle_counter_read();
+    __asm__ volatile("isb" ::: "memory");
 #endif
-  return cycles;
+    return cycles;
+  }
 }
 
 void check(const char *name, bool ok, unsigned long got, unsigned long want) {

@@ -164,6 +164,12 @@ cc_test(
 )
 
 cc_test(
+    name = "x86_64_trap_policy_test",
+    srcs = ["tests/x86_64_trap_policy_test.cpp"],
+    deps = ["//arch/x86_64:trap_policy"],
+)
+
+cc_test(
     name = "stack_window_test",
     srcs = ["tests/stack_window_test.cpp"],
     deps = [
@@ -281,6 +287,7 @@ cc_test(
 NATIVE_ROUTE_TEST_SRCS = [
     "tests/native_route_test.cpp",
     "tests/native_route_config/shizuku/config.hpp",
+    "//boards/x86_64_qemu:selftest_setup.hpp",
     "source/kernel/dispatch.cpp",
     "source/kernel/thread.cpp",
     "source/kernel_object/handler.cpp",
@@ -307,6 +314,15 @@ cc_test(
     name = "native_handler_switch_test",
     srcs = NATIVE_ROUTE_TEST_SRCS,
     args = ["--handler-switch"],
+    copts = NATIVE_ROUTE_TEST_COPTS,
+    local_defines = ["SHIZUKU_C6_SKELETON_PERMITTED=1"],
+    deps = NATIVE_ROUTE_TEST_DEPS,
+)
+
+cc_test(
+    name = "x86_64_setup_authority_test",
+    srcs = NATIVE_ROUTE_TEST_SRCS,
+    args = ["--x86-setup"],
     copts = NATIVE_ROUTE_TEST_COPTS,
     local_defines = ["SHIZUKU_C6_SKELETON_PERMITTED=1"],
     deps = NATIVE_ROUTE_TEST_DEPS,
@@ -444,10 +460,13 @@ cc_library(
     copts = RV_KERNEL_COPTS + RP2350_KERNEL_LTO_COPTS,
     # cc_library の linkopts は依存するバイナリのリンクへ伝わる (RP2350 の最終リンクで -flto)。
     linkopts = RP2350_KERNEL_LTO_LINKOPTS,
-    srcs = KERNEL_SRCS + [
-        "source/kernel/services.cpp",
-        "source/kernel/service_profile.cpp",
-    ],
+    srcs = KERNEL_SRCS + select({
+        "//configs:x86_64_qemu": [],
+        "//conditions:default": [
+            "source/kernel/services.cpp",
+            "source/kernel/service_profile.cpp",
+        ],
+    }),
     visibility = ["//visibility:public"],
     # ★ポート (//modules/pico_sdk_support) を名指ししない。arch / board は
     #   //configs:config が型として注入する (configs/kit.bzl)。
@@ -675,4 +694,52 @@ cc_test(
     name = "armv8m_fp_frame_test",
     srcs = ["tests/armv8m_fp_frame_test.cpp"],
     deps = [":internal_headers"],
+)
+
+# x86_64 / UEFI (QEMU) 向けカーネルライブラリ (Stage C).
+cc_library(
+    name = "shizuku_kernel_x86_64",
+    srcs = KERNEL_SRCS + KERNEL_OBJECT_SRCS + [
+        "source/selftest/call_ladder.cpp",
+        "source/selftest/handler_binding.cpp",
+        "source/selftest/memory_ladder.cpp",
+        "source/selftest/stream_ladder.cpp",
+        "source/selftest/thread_ladder.cpp",
+        "source/selftest/mailbox_switch.cpp",
+        "source/selftest/unprivileged.cpp",
+        "//arch/x86_64:protection.cpp",
+        "//arch/x86_64:trap.cpp",
+        "//arch/x86_64:trap.S",
+        "//boards/x86_64_qemu:board.cpp",
+        "//boards/x86_64_qemu:early_boot.cpp",
+        "//boards/x86_64_qemu:freestanding_heap.cpp",
+        "//boards/x86_64_qemu:selftest_d1.cpp",
+        "//boards/x86_64_qemu:selftest_d2.cpp",
+        "//boards/x86_64_qemu:selftest_d3.cpp",
+        "//boards/x86_64_qemu:selftest_d4.cpp",
+        "//boards/x86_64_qemu:selftest_d5.cpp",
+        "//boards/x86_64_qemu:selftest_setup.hpp",
+        "//boards/x86_64_qemu:selftest_runner.cpp",
+    ],
+    # This image carries the selftests; only then does the syscall trap call the
+    # probe hook (trap.cpp).
+    local_defines = ["SHIZUKU_X86_64_SELFTEST=1"],
+    alwayslink = True,
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":internal_headers",
+        "//configs:config",
+        "//arch/x86_64:arch_headers",
+        "//arch/x86_64:cpu",
+        "//arch/x86_64:gdt",
+        "//arch/x86_64:idt",
+        "//arch/x86_64:lapic",
+        "//arch/x86_64:paging",
+        "//arch/x86_64:serial_com1",
+        "//arch/x86_64:trap_frame",
+        "//arch/x86_64:trap_policy",
+        "//boards/x86_64_qemu:headers",
+        "//boards/x86_64_qemu:isa_debug_exit",
+    ],
 )

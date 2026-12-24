@@ -42,13 +42,16 @@ constexpr uintptr_t METHOD_MAIN = 0;
 
 // 非特権 probe に貸す data 窓。RP2040 (PMSAv6) は 2 の冪の大きさ・揃えでしか窓にできないので、
 // 256B ちょうど・256B 境界に置く (RP2350 も同じ置き方で通る)。
-alignas(256) uint8_t s_unpriv_probe_data[256] = {};
+// 保護の粒度が 256B より粗い arch (ページ) は、その大きさ・揃えにする。
+constexpr uintptr_t kWindowBytes =
+    ARCH::PROTECTION_GRANULE_BYTES > 256u ? ARCH::PROTECTION_GRANULE_BYTES : 256u;
+alignas(kWindowBytes) uint8_t s_unpriv_probe_data[kWindowBytes] = {};
 
 // 保護窓を持つ arch だけ、オブジェクトの data 窓を登録する。窓を持たない arch (RISC-V は chip 側)
 // では何もしない。表現できない窓は登録されず false (= 非特権オブジェクトは data に触れない)。
 // アプリ⇄ドライバの窓分離の試験用: 2 つの非特権オブジェクトが、それぞれ自分だけの data 窓を持つ。
-alignas(256) uint8_t s_win_a_data[256] = {};
-alignas(256) uint8_t s_win_b_data[256] = {};
+alignas(kWindowBytes) uint8_t s_win_a_data[kWindowBytes] = {};
+alignas(kWindowBytes) uint8_t s_win_b_data[kWindowBytes] = {};
 
 // 自分の窓に書いて読み戻す。selector==1 は**相手の窓**を読む (窓の外なので落ちるのが正しい)。
 uintptr_t win_a(uintptr_t selector, uintptr_t, uintptr_t, uintptr_t) {
@@ -151,8 +154,16 @@ uintptr_t krole_probe(uintptr_t arg, uintptr_t, uintptr_t, uintptr_t) {
 //   (a) 落ちること (b) 落ちるのはこのスレッドだけで系は続くこと、を確かめる。
 //   触る先は region の外にあり、かつ読んでも副作用の無い場所を選ぶ:
 //   SIO の CPUID レジスタ (読み出し専用) — 万一通っても何も壊さない。
+// HAS_SUPERVISOR_PROBE_ADDRESS の arch は自分の「必ず特権のみ」の番地、ほかは SIO CPUID。
+template <class A> [[gnu::always_inline]] inline uintptr_t forbidden_address() {
+  if constexpr (A::HAS_SUPERVISOR_PROBE_ADDRESS)
+    return A::forbidden_probe_address();
+  else
+    return 0xD0000000u;
+}
+
 uintptr_t trespass(uintptr_t, uintptr_t, uintptr_t, uintptr_t) {
-  const volatile uint32_t *forbidden = (const volatile uint32_t *)0xD0000000u;
+  const volatile uint32_t *forbidden = (const volatile uint32_t *)forbidden_address<ARCH>();
   return *forbidden; // ここで落ちるのが正しい
 }
 

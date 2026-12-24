@@ -532,9 +532,13 @@ SHIZUKU_SVC_RAM kernel_error KERNEL::do_call(KERNEL::THREAD &thread, KERNEL::CON
 #if defined(SHIZUKU_DEEP_DIAG)
   shizuku_push_diag_kind = 1; // do_call 経由の push
 #endif
+  const bool callee_privileged = (request.protection & PROTECTION_UNPRIVILEGED) == 0;
+  if (!native::fixed_window_callee_fits<ARCH>(thread, *context, callee_privileged))
+    return kernel_error::NO_STACK;
   const kernel_error error = enter_call(thread, context, frame, request, LEDGER_CALL, core);
   if (error != kernel_error::OK)
     return error;
+  native::enter_fixed_window<ARCH>(thread, *context, **frame, callee_privileged);
   // 戻り口は常にカーネルの 1 本。撃つ svc は同じでも、そこから出たときの**種別**で
   // 「プリミティブとしての巻き戻し」か「メソッドが戻った知らせ」かが決まる
   // (発行側が戻り口を選ぶ必要は無い)。
@@ -555,6 +559,17 @@ SHIZUKU_SVC_RAM kernel_error KERNEL::do_call(KERNEL::THREAD &thread, KERNEL::CON
 
 // 呼び出し元が root KernelObject 宛ての native API を撃てる立場か (svc_native_route) は
 //   kernel.hpp に inline で置く: kobj 本人を除き、未登録または root 宛てを native とする。
+
+// CHECKS_USER_POINTERS の arch は、非特権の呼び手が渡した範囲を読む前に判定へ通す。
+namespace {
+template <class A, class Context>
+[[gnu::always_inline]] inline bool caller_may_read(const Context &context, uintptr_t address, uintptr_t bytes) {
+  if constexpr (A::CHECKS_USER_POINTERS)
+    return A::caller_may_access(context, address, bytes, false);
+  else
+    return true;
+}
+} // namespace
 
 // 呼び出し元が登録済み kernel object 本人のとき: 番号は primitive の番号空間 (CALL / RETURN /
 // SWITCH / GRANT)。
@@ -577,6 +592,12 @@ template <> SHIZUKU_HOT SHIZUKU_SVC_RAM void KERNEL::svc_primitive(KERNEL::CONTE
     if (pointer == nullptr) {
       ARCH::set_result(*frame, (uintptr_t)kernel_error::BAD_REQUEST, 0);
       break;
+    }
+    if constexpr (ARCH::CHECKS_USER_POINTERS) {
+      if (!caller_may_read<ARCH>(*context, (uintptr_t)pointer, sizeof(call_request))) {
+        ARCH::set_result(*frame, (uintptr_t)kernel_error::BAD_REQUEST, 0);
+        break;
+      }
     }
     const call_request request = *pointer;
     const kernel_error error = do_call(thread, context, &frame, request, core);

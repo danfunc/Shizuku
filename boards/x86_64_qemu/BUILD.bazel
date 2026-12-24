@@ -1,0 +1,80 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "board.cpp",
+    "early_boot.cpp",
+    "freestanding_heap.cpp",
+    "selftest_d1.cpp",
+    "selftest_d2.cpp",
+    "selftest_d3.cpp",
+    "selftest_d4.cpp",
+    "selftest_d5.cpp",
+    "selftest_setup.hpp",
+    "selftest_runner.cpp",
+])
+
+cc_library(
+    name = "headers",
+    hdrs = [
+        "chip.hpp",
+        "x86_64_qemu.hpp",
+    ],
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+    deps = [
+        "//:internal_headers",
+        "//arch/x86_64:arch_headers",
+    ],
+)
+
+cc_library(
+    name = "isa_debug_exit",
+    hdrs = ["isa_debug_exit.hpp"],
+    deps = ["//arch/x86_64:port_io"],
+)
+
+cc_binary(
+    name = "kernel.elf",
+    srcs = [
+        "kmain.cpp",
+        "selftest.cpp",
+        "selftest.hpp",
+        "selftest_probes.S",
+    ],
+    additional_linker_inputs = ["kernel.ld"],
+    linkopts = [
+        "-T",
+        "$(location kernel.ld)",
+    ],
+    deps = [
+        ":headers",
+        ":isa_debug_exit",
+        "//:shizuku_kernel_x86_64",
+        "//arch/x86_64:boot_info",
+        "//arch/x86_64:cpu",
+        "//arch/x86_64:entry",
+        "//arch/x86_64:frame_allocator",
+        "//arch/x86_64:freestanding_rt",
+        "//arch/x86_64:gdt",
+        "//arch/x86_64:idt",
+        "//arch/x86_64:lapic",
+        "//arch/x86_64:paging",
+        "//arch/x86_64:pic8259",
+        "//arch/x86_64:serial_com1",
+        "//arch/x86_64:softfp",
+    ],
+)
+
+alias(
+    name = "kernel",
+    actual = ":kernel.elf",
+)
+
+filegroup(
+    name = "images",
+    srcs = [
+        ":kernel.elf",
+        "//boards/x86_64_qemu/uefi:bootx64_efi",
+    ],
+)

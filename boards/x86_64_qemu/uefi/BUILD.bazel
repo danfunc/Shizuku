@@ -1,0 +1,17 @@
+load("//toolchains/x86_64:uefi_binary.bzl", "uefi_efi_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+uefi_efi_binary(
+    name = "bootx64_efi",
+    srcs = ["boot_loader.c"],
+    hdrs = [
+        "//arch/x86_64:boot_info.h",
+    ] + glob(["edk2/**/*.h"]),
+    entry = "EfiMain",
+    includes = [
+        "boards/x86_64_qemu/uefi/edk2",
+        "boards/x86_64_qemu/uefi/edk2/X64",
+    ],
+    out = "BOOTX64.EFI",
+)

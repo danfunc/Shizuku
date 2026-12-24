@@ -1,0 +1,12 @@
+#ifndef SHIZUKU_X86_64_FREESTANDING_CSTDARG_
+#define SHIZUKU_X86_64_FREESTANDING_CSTDARG_
+
+#include <stdarg.h>
+
+namespace std {
+
+using ::va_list;
+
+}  // namespace std
+
+#endif  // SHIZUKU_X86_64_FREESTANDING_CSTDARG_

@@ -25,6 +25,7 @@ string_flag(
         "rp2350_pico2_w",
         "esp32_c6",
         "esp32_c5",
+        "x86_64_qemu",
     ],
     visibility = ["//visibility:public"],
 )
@@ -167,6 +168,13 @@ config_setting(
     name = "esp32_c6",
     flag_values = {
         ":board": "esp32_c6",
+    },
+    visibility = ["//visibility:public"],
+)
+config_setting(
+    name = "x86_64_qemu",
+    flag_values = {
+        ":board": "x86_64_qemu",
     },
     visibility = ["//visibility:public"],
 )
@@ -330,6 +338,7 @@ cost_probe_config(
         # ESP32-C5 BLE controller-init memory profile; app/selftest profile remains unchanged.
         ":esp32_c5_ble": config_substitutions("rv32_c5", "esp32_c5", "esp32_c5", ble = True),
         ":esp32_c6_ble": config_substitutions("rv32_c6", "esp32_c6", "esp32_c6", ble = True),
+        ":x86_64_qemu": config_substitutions("x86_64", "x86_64_qemu", "x86_64_qemu"),
     }),
     template = "config_template.hpp.in",
 )
@@ -346,6 +355,7 @@ cc_library(
         ":esp32_c5": ["//chips/esp32_c5:headers", "//boards/esp32_c5:headers"],
         ":esp32_c5_ble": ["//chips/esp32_c5:headers", "//boards/esp32_c5:headers"],
         ":esp32_c6_ble": ["//chips/esp32_c6:headers", "//boards/esp32_c6:headers"],
+        ":x86_64_qemu": ["//arch/x86_64:arch_headers", "//boards/x86_64_qemu:headers"],
         ":rp2040": ["//chips/rp2040:headers", "//modules/pico_sdk_support:headers"],
         ":rp2350": ["//chips/rp2350:headers", "//modules/pico_sdk_support:headers"],
         "//conditions:default": ["//modules/pico_sdk_support:headers"],

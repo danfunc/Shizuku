@@ -206,7 +206,7 @@ struct shizuku::selftest::task_test_access {
   static uintptr_t spawn(object_error &error) {
     return kernel_object_instance.spawn_method(KERNEL_OBJECT::ROOT_OBJECT, 0, 0, error);
   }
-  static constexpr uintptr_t STACK_BYTES = KERNEL_OBJECT::THREAD_STACK_BYTES;
+  static constexpr uintptr_t STACK_BYTES = shizuku::THREAD_STACK_BYTES;
   static void irq_reset() { shizuku_test_unmasked = nullptr; }
   // request は呼び手の stack (give_stack した領域) に置いて渡す。
   static uintptr_t register_irq(uintptr_t request, object_error &error) {

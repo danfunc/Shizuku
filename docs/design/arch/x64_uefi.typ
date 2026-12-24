@@ -46,3 +46,9 @@
   - 後続・未決: 1. 具体entry命令（`SYSCALL` vs `INT`）の選定、2. スタック切替え手法（`SWAPGS` 利用の有無）、3. calleeに見せるcontext配置幾何、4. MMU hybrid詳細配置・ページテーブル階層、5. UEFIハンドオフ後のフレームアロケータとRuntime Services連携、6. x64実機実測値と遅延調査（現状保留）。
 - *由来 / 根拠*: 確定方針（全決定、未決事項一覧）; `docs/design/kernel_v3_arch.typ`: L325–346, L350–369, L524–537。
 - *未決*: 上記項目 1–6 の後続設計および具象実装。
+
+== 8. 実装メモ: メモリの取っ手の検査 (stage D)
+- *現状*: 非特権の番地を検査する arch (`CHECKS_USER_POINTERS`、いまは x64 だけ) では、`owner_of` が取っ手の直前をヘッダとして読む前に、arena を先頭から塊の大きさで辿って塊の先頭であることを確かめる (`source/kernel_object/handler.cpp`)。
+- *制限*: 手間は arena 内の塊の数に比例する。表の錠を持ったまま辿る。
+- *代案*: arena の揃え (`BLOCK_ALIGN`) ごとに 1 bit の「塊の先頭」bitmap をカーネル専用領域に置く。割当て・分割・結合で更新すれば検査は O(1)。大きさは arena のバイト数 / `BLOCK_ALIGN` / 8 バイト。
+- *判断*: x64 だけの間は線形走査を受け入れる。他の arch へ広げるか、塊の数が多い用途が出た時点で bitmap を入れる。

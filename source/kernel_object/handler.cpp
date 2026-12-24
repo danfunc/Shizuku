@@ -84,6 +84,13 @@ template <> void KERNEL_OBJECT::table_unlock();
 template <> uintptr_t KERNEL_OBJECT::owner_of(uintptr_t, object_error &) const;
 
 namespace {
+template <class A>
+[[gnu::always_inline]] inline bool user_name_readable(uintptr_t name) {
+  if constexpr (A::CHECKS_USER_POINTERS)
+    return A::user_string_allowed(name, 256);
+  else
+    return true;
+}
 // 錠の取り忘れ・放し忘れを型で防ぐ。この層は早期 return が多いので、手で放す形は
 // いつか必ず 1 本落とす (落とすと系全体が止まるので、静かに壊れるより悪い)。
 struct table_guard {
@@ -163,7 +170,10 @@ static_assert(KERNEL_OBJECT::MAX_DEPTH <= KERNEL::THREAD::CALL_IDENTITY_CAPACITY
 #if defined(SHIZUKU_C5_BLE)
 static_assert(BOOKKEEPING_BYTES == 16 * 1024 && OBJECT_ARENA_BYTES == 56 * 1024, "C5 BLE capacities");
 #else
-static_assert(BOOKKEEPING_BYTES == 64 * 1024 && OBJECT_ARENA_BYTES == 128 * 1024, "default capacities");
+static_assert(BOOKKEEPING_BYTES == 64 * 1024 &&
+                  (OBJECT_ARENA_BYTES == 128 * 1024 ||
+                   (sizeof(void *) > 4 && OBJECT_ARENA_BYTES == 3 * 1024 * 1024)),
+              "default capacities");
 #endif
 inline constexpr size_t kBookkeepingStorageBytes =
     sizeof(void *) > 4 ? BOOKKEEPING_BYTES / 2 * 3 : BOOKKEEPING_BYTES;
@@ -289,11 +299,15 @@ template <> void KERNEL_OBJECT::init() {
 //   malloc していると「スレッドの記憶は誰のものか」が二枚舌になる。
 //   ブートスレッドは組み立てと自己テストを走らせるので少し厚めに取る。
 template <> KERNEL_OBJECT::lent_stack KERNEL_OBJECT::lend_boot_stack() {
-  constexpr uintptr_t BOOT_STACK_BYTES = 8192;
-  const uintptr_t base =
-      arena_allocate(m_objects_arena, BOOT_STACK_BYTES, ROOT_OBJECT);
+  // arena の揃えより大きい揃えは、余分に取って内側で切り上げる (返さないので取っ手は要らない)。
+  constexpr uintptr_t kBootSlack =
+      BOOT_STACK_ALIGN > BLOCK_ALIGN ? BOOT_STACK_ALIGN : 0;
+  uintptr_t base = arena_allocate(m_objects_arena,
+                                  BOOT_STACK_BYTES + kBootSlack, ROOT_OBJECT);
   if (base == 0)
     KERNEL::BOARD::panic("no room for the boot stack");
+  if constexpr (kBootSlack != 0)
+    base = (base + kBootSlack - 1) & ~(kBootSlack - 1);
   m_thread_stack[0] = base; // 記録はするが、スレッド 0 は終わらないので返らない
   const uintptr_t ledger = arena_allocate(
       m_bookkeeping, LEDGER_CAPACITY * sizeof(KERNEL::call_ledger_entry), ROOT_OBJECT);
@@ -1315,6 +1329,14 @@ uintptr_t KERNEL_OBJECT::declare_name(uintptr_t name, object_error &error) {
     error = object_error::BAD_OBJECT;
     return 0;
   }
+  // 非特権が渡す名前は後でカーネルが読む。検査できる arch では、読めない番地を断る。
+  if constexpr (ARCH::CHECKS_USER_POINTERS) {
+    if (object_protection(self) == PROTECTION_UNPRIVILEGED &&
+        !user_name_readable<ARCH>(name)) {
+      error = object_error::BAD_OBJECT;
+      return 0;
+    }
+  }
   // 付け直しは断る。控えた名が別物を指すようになると、名前を頼りにした側が
   // 静かに間違った相手を掴む。
   table_guard guard;
@@ -1390,7 +1412,7 @@ template <> bool KERNEL_OBJECT::stream_stack_range(uint32_t thread,
   // spawn は stack 窓の揃えのぶん余分に取って揃える (確保した範囲の内側に収まる)。
   constexpr uintptr_t kStackSlack =
       ARCH::STACK_WINDOW_ALIGN > BLOCK_ALIGN ? ARCH::STACK_WINDOW_ALIGN : 0;
-  const uintptr_t size = thread == 0 ? 8192u : THREAD_STACK_BYTES + kStackSlack;
+  const uintptr_t size = thread == 0 ? BOOT_STACK_BYTES : THREAD_STACK_BYTES + kStackSlack;
   return base <= UINTPTR_MAX - size && address >= base &&
          address + bytes <= base + size;
 }
@@ -1875,6 +1897,19 @@ uintptr_t KERNEL_OBJECT::owner_of(uintptr_t handle, object_error &error) const {
       handle >= m_objects_arena.base + m_objects_arena.bytes) {
     error = object_error::BAD_MEMORY;
     return NO_OBJECT;
+  }
+  // 非特権の番地を検査する arch では、ヘッダとして読む前にカーネルが切った塊の先頭かを
+  // 確かめる (arena を先頭から辿る。取っ手の手前に偽のヘッダを作っても通らない)。
+  if constexpr (ARCH::CHECKS_USER_POINTERS) {
+    const uintptr_t wanted = handle - sizeof(block);
+    const uintptr_t end = m_objects_arena.base + m_objects_arena.bytes;
+    uintptr_t at = m_objects_arena.base;
+    while (at < wanted && at < end && ((const block *)at)->bytes != 0)
+      at += ((const block *)at)->bytes;
+    if (at != wanted) {
+      error = object_error::BAD_MEMORY;
+      return NO_OBJECT;
+    }
   }
   const block *header = (const block *)(handle - sizeof(block));
   if (!header->used) {

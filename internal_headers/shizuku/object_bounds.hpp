@@ -27,6 +27,13 @@ struct object_bounds {
 };
 enum class bounds_error : uint8_t { OK, BAD_ID, BUSY, EXHAUSTED, NOT_REPRESENTABLE, NOT_PERMITTED };
 
+// stack 窓を持つ arch は窓の形を宣言する。true: 下端は stack の底に固定し、上端を入場の記録から引く
+// (fault で伸ばさない)。false: caller SP の下の刻みで開き、fault で下へ伸ばす。
+template <class A>
+concept stack_window_shape_declared = !A::HAS_STACK_WINDOW || requires {
+  requires std::same_as<decltype(A::STACK_WINDOW_FIXED_BOTTOM), const bool>;
+};
+
 template <class A>
 concept protection_capabilities_declared = requires {
   requires std::same_as<decltype(A::HAS_OBJECT_PROTECTION), const bool>;
@@ -43,6 +50,8 @@ concept protection_capabilities_declared = requires {
   requires A::HAS_STACK_WINDOW == A::context_t::HAS_STACK_WINDOW;
   requires std::same_as<decltype(A::STACK_WINDOW_ALIGN), const uintptr_t>;
   requires std::same_as<decltype(A::RESTRICT_UNPRIVILEGED_CREATE), const bool>;
+  // 非特権が渡した番地をカーネルが読み書きする前に arch の判定へ通すか。
+  requires std::same_as<decltype(A::CHECKS_USER_POINTERS), const bool>;
 };
 
 template <class A>
@@ -68,6 +77,11 @@ template <class A>
 concept protection_backend =
     protection_capabilities_declared<A> &&
     (!A::HAS_OBJECT_PROTECTION || protection_switch_ops<A>) &&
+    (!A::CHECKS_USER_POINTERS ||
+     requires(const typename A::context_t &context, uintptr_t address) {
+       { A::caller_may_access(context, address, address, false) } -> std::same_as<bool>;
+       { A::user_string_allowed(address, address) } -> std::same_as<bool>;
+     }) &&
     // 共通の表が呼ぶ口: 範囲をレジスタ値へ変える、レジスタへ書く、何も許さない値。
     (!A::HAS_OBJECT_PROTECTION ||
      requires(const object_bounds &bounds, typename A::protection_image &image, uint32_t core) {
@@ -166,6 +180,8 @@ struct protection_check {
                 "HAS_OBJECT_CODE_RANGE は HAS_OBJECT_PROTECTION が必要");
   static_assert(protection_detail::stack_window_valid<A>(),
                 "HAS_STACK_WINDOW は HAS_OBJECT_PROTECTION が必要");
+  static_assert(stack_window_shape_declared<A>,
+                "stack 窓を持つ arch は STACK_WINDOW_FIXED_BOTTOM を宣言すること");
   static_assert(protection_detail::window_at_resume_valid<A>(),
                 "OBJECT_WINDOW_AT_RESUME は HAS_OBJECT_PROTECTION が必要");
   static_assert(protection_detail::grant_access_valid<A>(),

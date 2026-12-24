@@ -30,6 +30,8 @@ struct mock_int_mode {
   static constexpr bool GRANT_ROUNDS_OUTWARD = false;
   static constexpr bool HAS_STACK_WINDOW = false;
   static constexpr bool RESTRICT_UNPRIVILEGED_CREATE = false;
+  static constexpr bool CHECKS_USER_POINTERS = false;
+  static constexpr bool HAS_SUPERVISOR_PROBE_ADDRESS = false;
   static bool in_interrupt() { return false; }
   static bool current_priv() { return true; }
 };

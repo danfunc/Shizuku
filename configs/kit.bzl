@@ -13,6 +13,9 @@ _CONFIG_COMMON = {
     # kernel object の静的な簿記領域 (32bit の値。64bit host は 1.5 倍) と、heap から取る object 用 arena。
     "${SHIZUKU_BOOKKEEPING_BYTES}": "65536",
     "${SHIZUKU_OBJECT_ARENA_BYTES}": "131072",
+    "${SHIZUKU_THREAD_STACK_BYTES}": "4096",
+    "${SHIZUKU_BOOT_STACK_BYTES}": "8192",
+    "${SHIZUKU_BOOT_STACK_ALIGN}": "8",
     "${SHIZUKU_METHOD_COUNT}": "16",
     "${SHIZUKU_CALL_DEPTH}": "32",
     "${SHIZUKU_MEMORY_MANAGER}": "shizuku::memory_managers::pico_sdk",
@@ -24,6 +27,27 @@ def config_substitutions(arch, chip, board, ble = False):
     ARCH (ISA), CHIP (SoC の定義), BOARD (ボード実装) はそれぞれ別の軸で、
     呼び出し側 (configs/BUILD.bazel) が組み合わせを決める。
     """
+    if arch == "x86_64":
+        return _CONFIG_COMMON | {
+            "${SHIZUKU_CPU_COUNT}": "1",
+            "${SHIZUKU_MEMORY_MANAGER}": "shizuku::memory_managers::freestanding",
+            "${SHIZUKU_OBJECT_ARENA_BYTES}": "3145728",
+            "${SHIZUKU_THREAD_STACK_BYTES}": "65536",
+            "${SHIZUKU_BOOT_STACK_BYTES}": "65536",
+            "${SHIZUKU_BOOT_STACK_ALIGN}": "4096",
+            "${SHIZUKU_OBJECT_PROTECTION_REQUIRED}": "true",
+            "${INCLUDE_HEADERS_INSTRUCTION}": "\n".join([
+                '#include "arch/x86_64/x86_64.hpp"',
+                '#include "boards/x86_64_qemu/chip.hpp"',
+                '#include "boards/x86_64_qemu/x86_64_qemu.hpp"',
+                '#include "shizuku/memory_managers/freestanding.hpp"',
+                '#include "shizuku/app_entry.hpp"',
+            ]),
+            "${SHIZUKU_ARCH}": arch,
+            "${SHIZUKU_ARCH_TYPE}": "shizuku::archs::x86_64",
+            "${SHIZUKU_CHIP}": chip,
+            "${SHIZUKU_BOARD}": board,
+        }
     if arch == "rv32_c5":
         c5_config = _CONFIG_COMMON | {
             "${SHIZUKU_CPU_COUNT}": "1",

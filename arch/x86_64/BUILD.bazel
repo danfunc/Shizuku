@@ -1,0 +1,148 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "boot_info.h",
+    "trap.S",
+    "protection.cpp",
+    "trap.cpp",
+])
+
+cc_library(
+    name = "boot_info",
+    hdrs = ["boot_info.h"],
+)
+
+cc_library(
+    name = "port_io",
+    hdrs = ["port_io.hpp"],
+)
+
+cc_library(
+    name = "serial_com1",
+    srcs = ["serial_com1.cpp"],
+    hdrs = ["serial_com1.hpp"],
+    deps = [":port_io"],
+)
+
+cc_library(
+    name = "entry",
+    srcs = ["entry.S"],
+    alwayslink = True,
+)
+
+cc_library(
+    name = "trap_policy",
+    hdrs = ["trap_policy.hpp"],
+    deps = [
+        ":trap_frame",
+        "//:arch_headers",
+    ],
+)
+
+cc_library(
+    name = "gdt",
+    srcs = [
+        "gdt.cpp",
+        "gdt_reload.S",
+    ],
+    hdrs = ["gdt.hpp"],
+)
+
+cc_library(
+    name = "trap_frame",
+    hdrs = ["trap_frame.hpp"],
+)
+
+cc_library(
+    name = "idt",
+    srcs = [
+        "idt.cpp",
+        "isr_stubs.S",
+    ],
+    hdrs = ["idt.hpp"],
+    deps = [
+        ":gdt",
+        ":serial_com1",
+        ":trap_frame",
+    ],
+)
+
+cc_library(
+    name = "cpu",
+    hdrs = ["cpu.hpp"],
+    deps = [":trap_policy"],
+)
+
+cc_library(
+    name = "frame_allocator",
+    srcs = ["frame_allocator.cpp"],
+    hdrs = ["frame_allocator.hpp"],
+    deps = [":boot_info"],
+)
+
+cc_library(
+    name = "paging",
+    srcs = ["paging.cpp"],
+    hdrs = ["paging.hpp"],
+    deps = [
+        ":boot_info",
+        ":cpu",
+        ":frame_allocator",
+    ],
+)
+
+cc_library(
+    name = "pic8259",
+    hdrs = ["pic8259.hpp"],
+    deps = [":port_io"],
+)
+
+cc_library(
+    name = "lapic",
+    srcs = ["lapic.cpp"],
+    hdrs = ["lapic.hpp"],
+    deps = [
+        ":cpu",
+        ":idt",
+        ":port_io",
+        ":trap_frame",
+    ],
+)
+
+cc_library(
+    name = "cxx_headers_check",
+    srcs = ["cxx_headers_check.cpp"],
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+)
+
+cc_library(
+    name = "arch_headers",
+    hdrs = [
+        "x86_64.hpp",
+        "x86_64_abi.hpp",
+    ],
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+    deps = [
+        ":cpu",
+        ":gdt",
+        ":trap_frame",
+        ":trap_policy",
+        "//:arch_headers",
+    ],
+)
+
+cc_library(
+    name = "freestanding_rt",
+    srcs = ["freestanding_rt.cpp"],
+    alwayslink = True,
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+)
+
+cc_library(
+    name = "softfp",
+    srcs = ["softfp.cpp"],
+    alwayslink = True,
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+)
