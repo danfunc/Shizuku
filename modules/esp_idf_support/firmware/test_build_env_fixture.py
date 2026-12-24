@@ -136,6 +136,13 @@ export IDF_PYTHON_ENV_PATH="$IDF_TOOLS_PATH/python_env"
 ''')
             executable(tools_bin / "riscv32-esp-elf-gcc", "#!/bin/sh\necho 'riscv32-esp-elf-gcc esp-15.2.0_20251204'\n")
             executable(python_bin / "python", "#!/bin/sh\nexec python3 \"$@\"\n")
+            # build.sh checks the C6 U-mode image (default on) with nm: emit the symbols it looks for, per ELF.
+            executable(tools_bin / "riscv32-esp-elf-nm", '''#!/bin/sh
+case "$1" in
+  */bootloader.elf) echo "40000000 T shizuku_c6_bootloader_branch" ;;
+  *) echo "40000000 T shizuku_c6_app_branch"; echo "40800000 T shizuku_c6_vectors" ;;
+esac
+''')
             executable(idf_bin / "idf.py", '''#!/usr/bin/env python3
 import json
 import os
@@ -173,6 +180,7 @@ if "build" in args:
     (build_dir / "shizuku_esp32c6.elf").write_bytes(b"elf fixture")
     (build_dir / "shizuku_esp32c6.map").write_bytes(b"map fixture")
     (build_dir / "bootloader" / "bootloader.bin").write_bytes(b"boot fixture")
+    (build_dir / "bootloader" / "bootloader.elf").write_bytes(b"boot elf fixture")
     (build_dir / "partition_table" / "partition-table.bin").write_bytes(b"partition fixture")
 ''')
             source_dir = root / "xno" / "objects" / "ota"
@@ -227,6 +235,7 @@ if "build" in args:
                        "--ota-include-dir", str(include_dir.relative_to(root))]
             success, artifacts = run_profile("success", options)
             self.assertEqual(success.returncode, 0, success.stderr + success.stdout)
+            self.assertIn("[CHECK] Verification PASSED", success.stdout)
             calls = [json.loads(line) for line in log_path.read_text().splitlines()]
             build_calls = [args for args in calls if "set-target" in args or "build" in args]
             self.assertEqual(len(build_calls), 2)

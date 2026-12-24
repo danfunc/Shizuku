@@ -31,6 +31,9 @@ sh_test(
         "build.sh",
         "build_ota_profile.sh",
         "collect_ota_artifacts.py",
+        "esp32c6_ota_defaults.conf",
+        "partitions_esp32c6_ota.csv",
+        "sdkconfig.defaults.esp32c6.ble",
         "//modules/esp_idf_support/ble_ota:esp_component_sources",
     ],
 )
