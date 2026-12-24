@@ -18,6 +18,16 @@ cc_library(
 
 exports_files(["compat_test.cpp", "compat_header_c_test.c"])
 
+# compat.cpp が weak で参照する診断フック。host の試験は定義を持たず、null になることを前提にする。
+# ELF はそのままリンクできるが、Mach-O は名前を -U で挙げないと未定義として拒む。
+COMPAT_WEAK_HOOKS = [
+    "shizuku_esp_ble_note_compat_progress",
+    "shizuku_esp_ble_note_queue_receive",
+    "shizuku_esp_ble_note_queue_send",
+    "shizuku_esp_ble_note_sync_object",
+    "shizuku_esp_ble_note_task_scheduled",
+]
+
 # Compile the domain with each firmware profile's actual table layout.
 [
     cc_test(
@@ -25,6 +35,10 @@ exports_files(["compat_test.cpp", "compat_header_c_test.c"])
         srcs = ["compat.cpp", "compat.hpp", "queue_storage_test.cpp"],
         local_defines = defines,
         copts = ["-std=c++20"],
+        linkopts = select({
+            "@platforms//os:macos": ["-Wl,-U,_" + hook for hook in COMPAT_WEAK_HOOKS],
+            "//conditions:default": [],
+        }),
     )
     for name, defines in [
         ("queue_storage_c6_test", ["SHIZUKU_FREERTOS_COMPAT_TINY=1", "SHIZUKU_ESP32_C6=1"]),
