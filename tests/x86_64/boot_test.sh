@@ -10,8 +10,8 @@ Usage: boot_test.sh [options]
   --cpu <model>             QEMU CPU model (default: qemu64)
   --icount <spec>           QEMU -icount spec (default: shift=0)
   --expect-st-total <N>     Expected self-test count in [ST] summary (default: 11)
-  --expect-kst-passed <N>   Expected kernel self-test count in [KST] summary (default: 243)
-  --expect-kst-skipped <N>  Expected skipped kernel self-test count in [KST] summary (default: 11)
+  --expect-kst-passed <N>   Expected kernel self-test count in [KST] summary (default: 282)
+  --expect-kst-skipped <N>  Expected skipped kernel self-test count in [KST] summary (default: 9)
   --omit-kernel             Do not copy kernel.elf into the ESP (negative test)
   --log-file <path>         Write QEMU serial output to this path
 EOF
@@ -23,12 +23,13 @@ EXPECTED_PASS_LINE="${EXPECTED_PASS_LINE:-SHIZUKU_STAGE_A_PASS}"
 EXPECTED_EXIT_CODE="${EXPECTED_EXIT_CODE:-33}"
 EXPECTED_ST_TOTAL="${EXPECTED_ST_TOTAL:-11}"
 EXPECTED_KST_PASSED="${EXPECTED_KST_PASSED:-282}"
-EXPECTED_KST_SKIPPED="${EXPECTED_KST_SKIPPED:-11}"
+EXPECTED_KST_SKIPPED="${EXPECTED_KST_SKIPPED:-9}"
 EXPECTED_D1_PASSED="${EXPECTED_D1_PASSED:-22}"
 EXPECTED_D2_PASSED="${EXPECTED_D2_PASSED:-20}"
 EXPECTED_D3_PASSED="${EXPECTED_D3_PASSED:-41}"
 EXPECTED_D4_PASSED="${EXPECTED_D4_PASSED:-19}"
 EXPECTED_D5_PASSED="${EXPECTED_D5_PASSED:-20}"
+EXPECTED_D6_PASSED="${EXPECTED_D6_PASSED:-9}"
 QEMU_CPU="${QEMU_CPU:-qemu64}"
 QEMU_ICOUNT="${QEMU_ICOUNT:-shift=0}"
 OMIT_KERNEL="${OMIT_KERNEL:-0}"
@@ -351,6 +352,20 @@ if [[ -f "${SERIAL_LOG}" ]]; then
 fi
 if [[ "${D5_PASS_COUNT}" -ne "${EXPECTED_D5_PASSED}" ]]; then
     echo "FAIL: [D5] PASS count mismatch (got ${D5_PASS_COUNT}, expected ${EXPECTED_D5_PASSED})" >&2
+    FAILED=1
+fi
+
+if [[ -f "${SERIAL_LOG}" ]] && grep -Fq -- "[D6] FAIL " "${SERIAL_LOG}"; then
+    echo "FAIL: found [D6] FAIL line in serial log" >&2
+    FAILED=1
+fi
+
+D6_PASS_COUNT=0
+if [[ -f "${SERIAL_LOG}" ]]; then
+    D6_PASS_COUNT="$(grep -Fc -- "[D6] PASS " "${SERIAL_LOG}" || true)"
+fi
+if [[ "${D6_PASS_COUNT}" -ne "${EXPECTED_D6_PASSED}" ]]; then
+    echo "FAIL: [D6] PASS count mismatch (got ${D6_PASS_COUNT}, expected ${EXPECTED_D6_PASSED})" >&2
     FAILED=1
 fi
 

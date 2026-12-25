@@ -718,6 +718,7 @@ cc_library(
         "//boards/x86_64_qemu:selftest_d3.cpp",
         "//boards/x86_64_qemu:selftest_d4.cpp",
         "//boards/x86_64_qemu:selftest_d5.cpp",
+        "//boards/x86_64_qemu:selftest_d6.cpp",
         "//boards/x86_64_qemu:selftest_setup.hpp",
         "//boards/x86_64_qemu:selftest_runner.cpp",
     ],

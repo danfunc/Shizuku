@@ -19,6 +19,7 @@ bool shizuku_x86_64_run_d2_selftests();
 bool shizuku_x86_64_run_d3_selftests();
 bool shizuku_x86_64_run_d4_selftests();
 bool shizuku_x86_64_run_d5_selftests();
+bool shizuku_x86_64_run_d6_selftests();
 }
 
 namespace shizuku::selftest {
@@ -42,9 +43,7 @@ constexpr const char* kSkippedArmMpuChecks[] = {
     "stack ledger: record names the callee",
     "stack ledger: chain is consistent before tampering",
     "stack ledger: the window a U callee gets ends at ret_sp, 32 bytes below the record",
-    "stack ledger: a privileged callee leaves the stack window (region 2) unprogrammed",
-    "stack ledger: a rewritten depth is detected by the kernel's head/depth check",
-    "stack ledger: chain is consistent again after the record is restored",
+    "stack ledger: a privileged callee leaves the stack window unprogrammed",
 };
 
 volatile uint32_t g_preempt_state[2] = {};
@@ -140,6 +139,7 @@ extern "C" bool shizuku_x86_64_run_kernel_selftests() {
   const bool d3_ok = shizuku_x86_64_run_d3_selftests();
   const bool d4_ok = shizuku_x86_64_run_d4_selftests();
   const bool d5_ok = shizuku_x86_64_run_d5_selftests();
+  const bool d6_ok = shizuku_x86_64_run_d6_selftests();
 
   uint32_t skipped = 0;
   for (const char* name : kSkippedArmMpuChecks) {
@@ -167,5 +167,6 @@ extern "C" bool shizuku_x86_64_run_kernel_selftests() {
                      static_cast<unsigned long>(skipped));
 
   return shizuku::selftest::passed > 0 && shizuku::selftest::failed == 0 &&
-         desc_ok && preempt_ok && d1_ok && d2_ok && d3_ok && d4_ok && d5_ok;
+         desc_ok && preempt_ok && d1_ok && d2_ok && d3_ok && d4_ok && d5_ok &&
+         d6_ok;
 }
