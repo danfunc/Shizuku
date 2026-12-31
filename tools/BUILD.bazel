@@ -8,6 +8,21 @@ exports_files(["make_rp_linker.py"])
 
 exports_files(["check_elf_symbols.py"])
 
+exports_files(["check_exception_fp.py"])
+
+py_library(
+    name = "check_exception_fp_lib",
+    srcs = ["check_exception_fp.py"],
+    imports = ["."],
+)
+
+py_test(
+    name = "check_exception_fp_test",
+    size = "small",
+    srcs = ["check_exception_fp_test.py"],
+    deps = [":check_exception_fp_lib"],
+)
+
 exports_files(["compare_rp2350_ipc.py"])
 
 py_library(

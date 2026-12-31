@@ -70,6 +70,24 @@ genrule(
     }),
 )
 
+# Run independently of UF2 conversion so a finding does not hide the ELF or
+# prevent inspecting the image. Requires GNU arm-none-eabi-objdump on PATH.
+genrule(
+    name = "shizuku_exception_fp_check",
+    srcs = [":shizuku"],
+    outs = ["shizuku_exception_fp_check.stamp"],
+    cmd = "python3 -I $(location //tools:check_exception_fp.py) $(location :shizuku) " +
+          select({
+              "//configs:window_switch_stress_enabled": "--require-window-switch-irq ",
+              "//conditions:default": "",
+          }) + select({
+              "//configs:rp2350_pico2_w": "--root cyw43_gpio_irq_handler --root async_context_poll_requires_update ",
+              "//conditions:default": "",
+          }) + "&& touch $@",
+    target_compatible_with = ["@pico-sdk//bazel/constraint:rp2350"],
+    tools = ["//tools:check_exception_fp.py"],
+)
+
 genrule(
     name = "shizuku_uf2",
     srcs = [
