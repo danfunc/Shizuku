@@ -43,13 +43,25 @@
 .equ CTX_CONTROL,    108  // armv8m.hpp context_t::control と一致
 
 #if defined(__ARM_FP)
-// コア別の「FP レジスタに前のスレッドの値が残っている」印 (CTX_SAVE が立て、CTX_RESTORE が下ろす)。
+// コア別の「FP レジスタに以前の値が残っている」印。
 .section .bss.shizuku_armv8m_fp_dirty, "aw", %nobits
 .global shizuku_armv8m_fp_dirty
 shizuku_armv8m_fp_dirty:
     .space 2
 .text
 #endif
+
+// r0 (保存した context) はそのまま dispatch へ渡す。
+.macro MARK_FP_DIRTY
+#if defined(__ARM_FP)
+    movw r1, #:lower16:shizuku_armv8m_fp_dirty
+    movt r1, #:upper16:shizuku_armv8m_fp_dirty
+    mov.w r2, #0xd0000000         // SIO CPUID
+    ldr  r2, [r2]
+    movs r3, #1
+    strb r3, [r1, r2]
+#endif
+.endm
 
 // ---------------------------------------------------------------------------
 // CTX_SAVE — 現在スレッドの context_t へ {r4-r11, PSP, EXC_RETURN, 遅延 S16-S31}
@@ -82,12 +94,7 @@ shizuku_armv8m_fp_dirty:
     add.w r1, r0, #CTX_FP         // r1 = &ctx->fp[0]
     vstmia r1!, {s16-s31}
     // このコアの FP レジスタにはこのスレッドの値が残る。次に基本フレームへ復帰するとき消す。
-    movw r1, #:lower16:shizuku_armv8m_fp_dirty
-    movt r1, #:upper16:shizuku_armv8m_fp_dirty
-    mov.w r2, #0xd0000000         // SIO CPUID
-    ldr  r2, [r2]
-    movs r3, #1
-    strb r3, [r1, r2]
+    MARK_FP_DIRTY
 1:
 #endif
 .endm
@@ -200,6 +207,7 @@ shizuku_armv8m_pendsv_entry:
     CTX_SAVE
     bl   shizuku_pendsv_dispatch  // shizuku_pendsv_dispatch(context = r0)
     CTX_RESTORE
+.size shizuku_armv8m_pendsv_entry, .-shizuku_armv8m_pendsv_entry
 
 #if defined(SHIZUKU_SVC_IN_RAM) && SHIZUKU_SVC_IN_RAM
 .text
@@ -345,8 +353,10 @@ shizuku_armv8m_stub_image_end:
 .type shizuku_armv8m_debugmon_entry, %function
 shizuku_armv8m_debugmon_entry:
     CTX_SAVE
+    MARK_FP_DIRTY                // 診断コード自身が FP を使い得る
     bl   shizuku_debug_dispatch
     CTX_RESTORE
+.size shizuku_armv8m_debugmon_entry, .-shizuku_armv8m_debugmon_entry
 
 // ---------------------------------------------------------------------------
 // ブート時にスレッドスタック (PSP) へ移り、entry を呼ぶ。
@@ -402,8 +412,10 @@ shizuku_armv8m_fault_entry:
     pop  {r0-r3, r12, lr}
 #endif
     CTX_SAVE
+    MARK_FP_DIRTY                // 診断コード自身が FP を使い得る
     bl   shizuku_fault_dispatch   // 報告 + 停止 + 切替 (現在文脈を差し替える)
     CTX_RESTORE
+.size shizuku_armv8m_fault_entry, .-shizuku_armv8m_fault_entry
 
 // ---------------------------------------------------------------------------
 // ブート時にスレッドスタック (PSP) へ移り、entry を呼ぶ。

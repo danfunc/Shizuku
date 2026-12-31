@@ -422,7 +422,10 @@ cc_library(
         "source/kernel_object/handler.cpp",
         "source/kernel_object/memory.cpp",
     ],
-    copts = RV_KERNEL_COPTS + RP2350_KERNEL_LTO_COPTS,
+    copts = RV_KERNEL_COPTS + RP2350_KERNEL_LTO_COPTS + select({
+        "//configs:rp2350": ["-mgeneral-regs-only"],
+        "//conditions:default": [],
+    }),
     local_defines = select({
         "//configs:crash_record_enabled": [
             "SHIZUKU_CRASH_RECORD=1",

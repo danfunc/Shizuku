@@ -9,7 +9,7 @@ cc_library(
     name = "arch_glue",
     srcs = ["arch_glue.cpp"],
     # カーネルの .o と一緒に LTO する (SVC 経路の ensure_object_window を inline するため)。
-    copts = RP2350_KERNEL_LTO_COPTS,
+    copts = RP2350_KERNEL_LTO_COPTS + ["-mgeneral-regs-only"],
     alwayslink = True,
     target_compatible_with = ["@pico-sdk//bazel/constraint:rp2350"],
     deps = [
