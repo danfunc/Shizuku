@@ -554,6 +554,20 @@ void flash_stream_ladder() {
     // ---- 対照: 同じ extent の**中**なら読める (境界そのものを確かめる) ------
     const auto in_bounds_faults = kernel_instance.faults().count;
     FSTREAM_EVENT(47, extent_end - 1);
+    // ★終わった枠は、この thread が TERMINATED を見る前に回収されることがある (state は
+    //   UNINITIALIZED、世代は +1)。それを見分けるため、生成前の各枠の世代を控える。空きでない枠は
+    //   一度返されて (+1) からしか使われないので、新しい thread の世代は「控え + (空きでなければ 1)」。
+    //   状態を先に読む: 空きを見た後の世代は確定値で、ずれるときは大きい側 (= 落ちる側) へずれる。
+    static uint32_t born_generation[64];
+    const uint32_t threads = kernel_instance.thread_count();
+    const uint32_t watched = threads < 64 ? threads : 64;
+    for (uint32_t slot = 0; slot < watched; ++slot) {
+      const bool free_slot = kernel_instance.thread_state(slot) ==
+                             KERNEL::THREAD::state_t::UNINITIALIZED;
+      __atomic_thread_fence(__ATOMIC_ACQUIRE);
+      born_generation[slot] =
+          kernel_instance.thread_generation(slot) + (free_slot ? 0u : 1u);
+    }
     const auto in_bounds = ARCH::syscall((uintptr_t)object_api::SPAWN,
                                          OBJECT_TRESPASSER, 0,
                                          extent_end - 1);
@@ -566,8 +580,13 @@ void flash_stream_ladder() {
     if (in_bounds_spawned) {
       for (uint32_t guard = 0; guard < 200; ++guard) {
         ARCH::syscall((uintptr_t)object_api::YIELD);
-        if (kernel_instance.thread_state((uint32_t)in_bounds.value) ==
-            KERNEL::THREAD::state_t::TERMINATED) {
+        // 終了 = TERMINATED を見た、または生まれた世代より進んだ (終了して回収済み)。
+        const uint32_t probe = (uint32_t)in_bounds.value;
+        if (kernel_instance.thread_state(probe) ==
+                KERNEL::THREAD::state_t::TERMINATED ||
+            (probe < watched &&
+             (int32_t)(kernel_instance.thread_generation(probe) -
+                       born_generation[probe]) > 0)) {
           in_bounds_terminated = true;
           break;
         }
